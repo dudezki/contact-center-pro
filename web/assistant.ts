@@ -7,7 +7,7 @@ import { api, ApiError } from './api';
 
 export type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[] };
 export type ChatSummary = { id: string; title: string; updatedAt: string; turns: number };
-export type AssistantStatus = { available: boolean; sources: string[]; provider: { label: string; model: string; source: 'workspace' | 'platform' } | null };
+export type AssistantStatus = { available: boolean; mode: 'model' | 'basic'; sources: string[]; provider: { label: string; model: string; source: 'workspace' | 'platform' } | null };
 
 const blank = () => ({
   tenant: '',

@@ -13,6 +13,7 @@
 import { audit, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
 import { context, tenantAction, uuid, type Action } from './policy.ts';
 import { assistantConfig } from './integrations.ts';
+import { formatters, help, topicsFor, topicTools, type Topic } from './basic.ts';
 import { ProviderError, startChat, type Prompt, type ToolOutcome, type Turn } from './llm.ts';
 import { calls, performance, quality } from './callcenter.ts';
 import { campaigns } from './campaigns.ts';
@@ -110,8 +111,10 @@ async function workspaceFor(tenant: string, actor: Actor) {
 export async function assistantStatus(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'overview');
   const provider = await assistantConfig(db, tenant, false);
+  // Without a language model the assistant still answers in basic mode (server/basic.ts).
   return {
-    available: Boolean(provider),
+    available: true,
+    mode: provider ? 'model' as const : 'basic' as const,
     provider: provider ? { label: provider.label, model: provider.model, source: provider.source } : null,
     sources: tools.filter((tool) => workspace.permissions.includes(tool.action)).map((tool) => tool.label),
   };
@@ -192,15 +195,39 @@ export async function ask(tenant: string, actor: Actor, body: Record<string, unk
   return { ...result, chatId: saved };
 }
 
+// Basic mode: no model, fixed rules. The question picks topics, each topic runs its tool as the caller, and
+// the results are summarized with fixed templates. Only tools the caller's role and plan allow are run.
+async function basicAnswer(tenant: string, actor: Actor, agent: boolean, question: string, allowed: Tool[]) {
+  const available = new Set(allowed.map((tool) => tool.name));
+  const picked = topicsFor(question, available);
+  if (!picked.length) return { reply: help(available), sources: [], mode: 'basic' as const };
+  const topics = (picked[0] === 'briefing'
+    ? (['conversations', 'calls', 'campaigns', 'leads'] as const).filter((topic) => available.has(topicTools[topic]))
+    : picked) as Exclude<Topic, 'briefing'>[];
+  const parts: string[] = [];
+  const used = new Set<string>();
+  for (const topic of topics) {
+    const tool = allowed.find((item) => item.name === topicTools[topic])!;
+    try {
+      parts.push(formatters[topic](await transaction((db) => tool.run(db, tenant, actor)), agent));
+      used.add(tool.label);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      parts.push(`I couldn’t read ${tool.label.toLowerCase()} just now (${error.code}).`);
+    }
+  }
+  return { reply: parts.join('\n\n'), sources: [...used], mode: 'basic' as const };
+}
+
 async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: string) {
   const workspace = await workspaceFor(tenant, actor);
   // The workspace's own provider when an admin has chosen one, otherwise the platform's Anthropic key.
   const provider = await transaction((db) => assistantConfig(db, tenant));
-  if (!provider) return reject(503, 'assistant_unavailable');
   limit(actor.id);
-  await transaction((db) => audit(db, actor.id, tenant, 'assistant.ask', correlation));
+  await transaction((db) => audit(db, actor.id, tenant, provider ? 'assistant.ask' : 'assistant.ask_basic', correlation));
 
   const allowed = tools.filter((tool) => workspace.permissions.includes(tool.action));
+  if (!provider) return basicAnswer(tenant, actor, workspace.role === 'agent', turns.at(-1)!.content, allowed);
   const chat = startChat(provider, systemPrompt(workspace, actor, allowed), allowed, turns);
   const used = new Set<string>();
   const started = Date.now();

@@ -43,6 +43,7 @@ onMounted(() => { if (assistant.dock === 'open') void scrollDown(); });
     <section v-if="assistant.dock === 'open'" key="open" class="cc-float" aria-labelledby="cc-float-title" @keydown.esc.prevent="minimize">
       <header class="cc-float-head">
         <h2 id="cc-float-title"><Icon name="ai" />Assistant</h2>
+        <span v-if="assistant.status?.mode === 'basic'" class="cc-badge">Basic mode</span>
         <button class="icon-button cc-float-action" type="button" aria-label="Open full chat" data-tip="Open full chat" @click="emit('navigate', full())"><Icon name="expand" /></button>
         <button class="icon-button cc-float-action" type="button" aria-label="Minimize chat" data-tip="Minimize" @click="minimize"><Icon name="minus" /></button>
       </header>

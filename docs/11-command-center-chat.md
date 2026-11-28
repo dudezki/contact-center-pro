@@ -40,3 +40,13 @@ The open conversation lives in `web/assistant.ts`, a small reactive store with n
 - On desktop it opens as a small chat window. On phones it starts as a round chat button.
 - The window has a minimize button (back to the chat button) and an "Open full chat" button, which returns to the Command Center.
 - A question can be asked from the window. If an answer is still running when the person leaves, the chat button shows a pulsing dot.
+
+## Basic mode (no language model)
+
+If the workspace has no model, meaning no platform `ANTHROPIC_API_KEY` and no provider chosen in Settings, Integrations, the assistant still answers in basic mode (`server/basic.ts`). Without a model, answers come from fixed rules:
+
+- Keywords in the question pick topics: calls and queues, campaigns, leads, quality, team performance, prospecting, contacts, conversations, or a briefing. Only topics the caller's role and plan allow are considered.
+- Each topic runs the same read-only tool as the model would, as the caller, and fixed templates summarize the result. Contact details and ids are never included.
+- A question that matches no topic gets a list of what basic mode can answer.
+- The page and the floating chat show a "Basic mode" badge. Admins get a link to Settings, Integrations to connect a model.
+- Basic answers are audited as `assistant.ask_basic`, share the per-person rate limit, and are saved to chat sessions like any other answer.

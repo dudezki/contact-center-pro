@@ -691,7 +691,9 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .cc-start { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 14px; padding: 40px 0 32px; }
 .cc-greet { font: 500 clamp(28px, 3.4vw, 40px)/1.15 var(--serif); letter-spacing: -.02em; color: var(--ink-2); text-wrap: balance; }
 .cc-hi { background: linear-gradient(100deg, var(--signal), #d9822b 55%, var(--focus)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.cc-off { margin: 0; }
+.cc-badge { display: inline-flex; align-items: center; padding: 2px 8px; border: 1px solid #e7c9a0; border-radius: 99px; background: #fbf1e3; color: #8a4b12; font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+.cc-basic-note { font-size: 13px; color: var(--ink-2); line-height: 1.5; text-align: center; }
+.cc-basic-note .cc-badge { margin-right: 6px; }
 .cc-note { font-size: 12.5px; color: var(--muted); text-align: center; }
 .cc-suggestions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; }
 .cc-suggestions button { min-height: 64px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--sunk); color: var(--ink-2);

@@ -24,6 +24,7 @@ const can = (permission: string) => props.workspace.permissions.includes(permiss
 const agent = computed(() => props.workspace.role === 'agent');
 const chatting = computed(() => assistant.turns.length > 0 || assistant.thinking);
 const ready = computed(() => !!assistant.status?.available);
+const basic = computed(() => assistant.status?.mode === 'basic');
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const suggestions = computed(() => [
@@ -132,6 +133,7 @@ watch(() => assistant.chatId, () => void scrollDown());
   <div class="cc-page" :class="{ 'cc-chatting': chatting }">
     <h1 class="sr-only">Command Center</h1>
     <div class="cc-tools">
+      <span v-if="basic && chatting" class="cc-badge" title="Answers common questions with fixed rules. No language model is connected.">Basic mode</span>
       <span v-if="ready" class="cc-scope hide-sm" :title="'Can read ' + assistant.status!.sources.join(', ')">
         <Icon name="ai" />Reads {{ assistant.status!.sources.length }} sources<template v-if="assistant.status!.provider?.source === 'workspace'"> · {{ assistant.status!.provider.label }}</template>
       </span>
@@ -144,9 +146,11 @@ watch(() => assistant.chatId, () => void scrollDown());
     <template v-if="!chatting">
       <div class="cc-start">
         <p class="cc-greet"><span class="cc-hi">Hi {{ subject }},</span> what is your command?</p>
-        <p v-if="assistant.status && !ready" class="notice cc-off" role="status">
-          <template v-if="can('settings')">The assistant isn’t set up yet. Choose a language model provider in <a :href="`/workspaces/${workspace.id}/integrations`" @click.prevent="emit('navigate', `/workspaces/${workspace.id}/integrations`)">Settings, Integrations</a>.</template>
-          <template v-else>The assistant isn’t set up for this workspace yet. A workspace admin can turn it on in Settings.</template>
+        <p v-if="basic" class="cc-basic-note" role="status">
+          <span class="cc-badge">Basic mode</span>
+          No language model is connected, so the assistant answers common questions from your data with fixed rules.
+          <template v-if="can('settings')"> For full answers, connect a model in <a :href="`/workspaces/${workspace.id}/integrations`" @click.prevent="emit('navigate', `/workspaces/${workspace.id}/integrations`)">Settings, Integrations</a>.</template>
+          <template v-else> A workspace admin can connect a model in Settings for full answers.</template>
         </p>
         <form class="cc-compose cc-compose-hero" @submit.prevent="ask()">
           <label class="sr-only" for="assistant-input">Ask the assistant</label>
