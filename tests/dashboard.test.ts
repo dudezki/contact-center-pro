@@ -814,7 +814,14 @@ test('live updates: scoped tokens, post-commit publishing and notifications', as
   // A rejected write publishes nothing.
   const floors = async () => ((await (await fetch(mock + '/ably-log')).json()) as Published[])
     .flatMap((entry) => entry.url === '/ably/messages' ? entry.body : []).filter((spec) => spec.messages.some((item) => item.name === 'floor')).length;
-  const before = await floors();
+  // Let publishes from earlier writes (they go out after the response) finish first.
+  let before = await floors();
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const now = await floors();
+    if (now === before) break;
+    before = now;
+  }
   assert.equal((await call(N + '/calls/state', manager, 'PUT', { state: 'available' })).status, 403);
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.equal(await floors(), before);
