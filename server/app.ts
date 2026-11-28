@@ -216,6 +216,17 @@ async function catchUp() {
   await background;
 }
 
+// A short, non-sensitive label for why the runtime database check failed, for /api/health and the logs.
+function databaseProblem(error: unknown) {
+  if (!process.env.DATABASE_URL && serverless) return 'not_configured';
+  const code = (error as { code?: string }).code ?? '';
+  if (['28P01', '28000'].includes(code)) return 'login_failed';
+  if (code === '3D000') return 'database_not_found';
+  if (['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNRESET'].includes(code)) return 'unreachable';
+  if ((error as Error).message?.startsWith('Connect with a restricted')) return 'not_migrated_or_not_runtime_login';
+  return 'unavailable';
+}
+
 export async function handle(req: IncomingMessage, res: ServerResponse) {
   const correlation = randomUUID();
   res.setHeader('Cache-Control', 'no-store');
@@ -224,8 +235,18 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   try {
     const path = new URL(req.url ?? '/', origin).pathname;
+    if (path === '/api/health' && req.method === 'GET') {
+      // Unauthenticated deployment check: reports only whether the database is usable, never its details.
+      const database = await (verified ??= verifyRuntime()).then(() => 'ok', (error) => { verified = undefined; return databaseProblem(error); });
+      json(res, database === 'ok' ? 200 : 503, { database });
+      return;
+    }
     if (path.startsWith('/api/')) {
-      await (verified ??= verifyRuntime().catch((error) => { verified = undefined; throw error; }));
+      await (verified ??= verifyRuntime()).catch((error) => {
+        verified = undefined;
+        console.error('database_unavailable', databaseProblem(error));
+        reject(503, 'service_unavailable');
+      });
       if (serverless) await catchUp();
       const value = await api(req, res, path, correlation);
       if (!res.writableEnded) json(res, 200, value);

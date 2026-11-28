@@ -96,6 +96,7 @@ const messages: Record<string,string> = {
   invalid_agents: 'Choose active agents from this workspace.',
   invalid_teams: 'Choose teams from this workspace.',
   inbound_has_no_contacts: 'Inbound campaigns receive calls, so they have no contact list.',
+  service_unavailable: 'The dashboard cannot reach its database right now. Check the deployment\'s database settings, then retry.',
   team_exists: 'A team with that name already exists.',
   invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.'
 };

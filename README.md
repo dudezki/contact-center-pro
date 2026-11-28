@@ -40,7 +40,7 @@ The repository builds into Vercel's Build Output API with `npm run build:vercel`
    - `DATABASE_URL`: the `dashboard_runtime` connection string with `RUNTIME_PASSWORD` and `sslmode=require`. Never use the owner login here; the app refuses to start with it.
    - `DEMO_AUTH=1` and `DEMO_AUTH_PUBLIC=1` for the synthetic sign-in. Anyone who has a seeded password can sign in, so share them only with the people who should see the demo.
    - Optional: `DEMO_SIMULATION=1` to keep calls moving, `APP_ORIGIN` if you use a custom domain, and `PG_POOL_MAX` (default 3 per function instance).
-4. Deploy. Writes are accepted only from the production, branch and deployment URLs Vercel provides, plus `APP_ORIGIN`.
+4. Deploy, then open `/api/health` on the deployment. It answers `{"database":"ok"}` when the app can use the database. Otherwise it names the problem: `not_configured` (no `DATABASE_URL`), `unreachable`, `login_failed`, `database_not_found`, or `not_migrated_or_not_runtime_login` (migrations not applied, or `DATABASE_URL` uses the owner login). Environment variable changes take effect after a redeploy. Writes are accepted only from the production, branch and deployment URLs Vercel provides, plus `APP_ORIGIN`.
 
 On Vercel there are no background timers. The export worker runs at most once a second and the simulator at most once every 4 seconds, just before an API request is answered, so reports and calls advance while someone is using the app. Sign-in rate limiting is kept per function instance.
 
