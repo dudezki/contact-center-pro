@@ -69,6 +69,15 @@ try {
   await page.getByRole('heading', { name: 'Overview' }).waitFor();
   await page.goBack();
   await page.getByRole('heading', { name: 'Conversations' }).waitFor();
+  // The theme switch in the top bar flips light and dark and remembers the choice.
+  const surface = () => page.locator('.stage').evaluate((element) => getComputedStyle(element).backgroundColor);
+  const light = await surface();
+  await page.getByRole('button', { name: 'Switch to dark mode' }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+  assert.notEqual(await surface(), light);
+  await page.reload();
+  await page.getByRole('button', { name: 'Switch to light mode' }).click();
+  assert.equal(await surface(), light);
 
   const mobile = await browser.newContext({
     viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce'
@@ -82,6 +91,9 @@ try {
   await small.getByText('Checked 2 sources.').waitFor();
   await small.getByText('From Overview, Conversations').waitFor();
   assert.equal(await small.getByLabel('Ask the assistant').evaluate((element) => document.activeElement === element), true);
+  // A short chat still pins the input to the bottom of the view.
+  const composeGap = await small.locator('.cc-dock .cc-compose').evaluate((element) => innerHeight - element.getBoundingClientRect().bottom);
+  assert.ok(composeGap >= 0 && composeGap < 40, 'chat input is pinned to the bottom, gap ' + composeGap);
   assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   // On phones the sidebar is a drawer: closed it is out of the tab order, open it keeps focus and Escape closes it.
   assert.equal(await small.getByRole('link', { name: 'Conversations' }).count(), 0);
