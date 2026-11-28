@@ -11,6 +11,7 @@ const paths: Record<string, string> = {
   arrow: 'M5 12h14m0 0-5-5m5 5-5 5',
   operations: 'M4 19h16M6 15V9m4 6V5m4 10v-4m4 4V7',
   calls: 'M6.5 4h3l1.5 4-2 1.5a10 10 0 0 0 5.5 5.5l1.5-2 4 1.5v3a2 2 0 0 1-2 2A15 15 0 0 1 4.5 6a2 2 0 0 1 2-2z',
+  campaigns: 'M4 10v4h3l6 4V6l-6 4zM16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11',
   quality: 'M12 3.5l2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.6-4.8 2.6.9-5.4-3.9-3.8 5.4-.8z',
   performance: 'M4 17l5-5 4 3 7-8M15 7h5v5',
   inbound: 'M17 7 7 17m0 0h7m-7 0v-7',

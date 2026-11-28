@@ -10,6 +10,9 @@ const customer = () => `+1 (555) •••-${String(Math.floor(Math.random() * 1
 
 async function tick(db: Client, tenant: string) {
   await enterTenant(db, tenant);
+  // Some outbound campaign calls are never picked up.
+  await db.query(`UPDATE dashboard.calls SET status = 'ended', ended_at = now()
+    WHERE tenant_id = $1 AND status = 'ringing' AND campaign_id IS NOT NULL AND direction = 'outbound' AND random() < 0.25`, [tenant]);
   // Progress calls already on the floor. AI agents skip wrap-up.
   await db.query(`UPDATE dashboard.calls SET status = 'active', answered_at = now()
     WHERE tenant_id = $1 AND status = 'ringing' AND random() < 0.6`, [tenant]);
@@ -33,20 +36,26 @@ async function tick(db: Client, tenant: string) {
   const { rows: bots } = await db.query(`SELECT a.id FROM dashboard.ai_agents a WHERE a.tenant_id = $1 AND a.active
       AND NOT EXISTS (SELECT FROM dashboard.calls c WHERE c.tenant_id = a.tenant_id AND c.ai_agent_id = a.id AND c.status IN ${live})`, [tenant]);
   const free = { human: humans.map((row) => row.id as string), ai: bots.map((row) => row.id as string) };
-  const take = (): { kind: 'human' | 'ai'; id: string } | undefined => {
-    const kinds = (['human', 'ai'] as const).filter((kind) => free[kind].length);
+  const take = (allowed: readonly ('human' | 'ai')[] = ['human', 'ai']): { kind: 'human' | 'ai'; id: string } | undefined => {
+    const kinds = allowed.filter((kind) => free[kind].length);
     if (!kinds.length) return undefined;
     const kind = pick(kinds);
     return { kind, id: free[kind].splice(Math.floor(Math.random() * free[kind].length), 1)[0] };
   };
   const assign = (agent: { kind: 'human' | 'ai'; id: string }) => agent.kind === 'human' ? [agent.id, null] : [null, agent.id];
 
-  // Route waiting calls, oldest first.
-  const { rows: waiting } = await db.query(`SELECT id FROM dashboard.calls
-    WHERE tenant_id = $1 AND status = 'queued' ORDER BY created_at`, [tenant]);
+  const allowedFor = (mode: string | null) => mode === 'ai' ? ['ai'] as const : mode === 'human' ? ['human'] as const : undefined;
+
+  await campaignsTick(db, tenant, take);
+
+  // Route waiting calls, oldest first. An inbound campaign decides who may answer its calls.
+  const { rows: waiting } = await db.query(`SELECT c.id, k.agent_mode FROM dashboard.calls c
+    LEFT JOIN dashboard.campaigns k ON (k.tenant_id, k.id) = (c.tenant_id, c.campaign_id)
+    WHERE c.tenant_id = $1 AND c.status = 'queued' ORDER BY c.created_at`, [tenant]);
   for (const call of waiting) {
     if (Math.random() < 0.35) continue;
-    const agent = take();
+    const agent = take(allowedFor(call.agent_mode));
+    if (!agent && call.agent_mode) continue;
     if (!agent) break;
     await db.query(`UPDATE dashboard.calls SET status = 'ringing', agent_kind = $3, human_id = $4, ai_agent_id = $5
       WHERE tenant_id = $1 AND id = $2 AND status = 'queued'`, [tenant, call.id, agent.kind, ...assign(agent)]);
@@ -63,8 +72,48 @@ async function tick(db: Client, tenant: string) {
       await db.query(`INSERT INTO dashboard.calls (tenant_id, queue_id, direction, status, agent_kind, human_id, ai_agent_id, customer)
         VALUES ($1, $2, 'outbound', 'ringing', $3, $4, $5, $6)`, [tenant, pick(queues).id, outbound.kind, ...assign(outbound), customer()]);
     } else {
-      await db.query(`INSERT INTO dashboard.calls (tenant_id, queue_id, direction, status, customer)
-        VALUES ($1, $2, 'inbound', 'queued', $3)`, [tenant, pick(queues).id, customer()]);
+      // Calls to a queue with a live inbound campaign belong to that campaign.
+      await db.query(`INSERT INTO dashboard.calls (tenant_id, queue_id, direction, status, customer, campaign_id)
+        VALUES ($1, $2, 'inbound', 'queued', $3, (SELECT id FROM dashboard.campaigns WHERE tenant_id = $1 AND queue_id = $2
+          AND direction = 'inbound' AND status = 'active'))`, [tenant, pick(queues).id, customer()]);
+    }
+  }
+}
+
+type Take = (allowed?: readonly ('human' | 'ai')[]) => { kind: 'human' | 'ai'; id: string } | undefined;
+
+// Outbound campaigns: settle finished attempts, then dial pending contacts up to each campaign's pacing.
+async function campaignsTick(db: Client, tenant: string, take: Take) {
+  // A contact that was not reached gets one more attempt later.
+  await db.query(`UPDATE dashboard.campaign_contacts k SET updated_at = now(),
+      status = CASE WHEN c.answered_at IS NOT NULL THEN 'connected' WHEN k.attempts < 2 THEN 'pending' ELSE 'no_answer' END
+    FROM dashboard.calls c
+    WHERE k.tenant_id = $1 AND k.status = 'dialing' AND (c.tenant_id, c.id) = (k.tenant_id, k.call_id)
+      AND c.status IN ('wrap_up', 'ended', 'abandoned')`, [tenant]);
+  await db.query(`UPDATE dashboard.campaigns c SET status = 'completed', updated_at = now()
+    WHERE c.tenant_id = $1 AND c.direction = 'outbound' AND c.status = 'active'
+      AND NOT EXISTS (SELECT FROM dashboard.campaign_contacts k WHERE (k.tenant_id, k.campaign_id) = (c.tenant_id, c.id)
+        AND k.status IN ('pending', 'dialing'))`, [tenant]);
+  const { rows: running } = await db.query(`SELECT c.id, c.queue_id, c.agent_mode, c.ai_agent_id, c.pacing,
+      (SELECT count(*)::int FROM dashboard.calls l WHERE (l.tenant_id, l.campaign_id) = (c.tenant_id, c.id) AND l.status IN ${live}) AS lines
+    FROM dashboard.campaigns c WHERE c.tenant_id = $1 AND c.direction = 'outbound' AND c.status = 'active'`, [tenant]);
+  for (const campaign of running) {
+    for (let line = campaign.lines; line < campaign.pacing; line++) {
+      // An AI dialer runs many lines at once; a human takes one call at a time.
+      const human = campaign.agent_mode !== 'ai' ? take(['human']) : undefined;
+      if (!human && campaign.agent_mode === 'human') break;
+      const agent = human ?? { kind: 'ai' as const, id: campaign.ai_agent_id as string };
+      const { rows: [contact] } = await db.query(`SELECT id, phone FROM dashboard.campaign_contacts
+        WHERE tenant_id = $1 AND campaign_id = $2 AND status = 'pending' ORDER BY attempts, id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+        [tenant, campaign.id]);
+      if (!contact) break;
+      const { rows: [call] } = await db.query(`INSERT INTO dashboard.calls
+          (tenant_id, queue_id, direction, status, agent_kind, human_id, ai_agent_id, customer, campaign_id)
+        VALUES ($1, $2, 'outbound', 'ringing', $3, $4, $5, $6, $7) RETURNING id`,
+        [tenant, campaign.queue_id, agent.kind, agent.kind === 'human' ? agent.id : null, agent.kind === 'ai' ? agent.id : null,
+         contact.phone, campaign.id]);
+      await db.query(`UPDATE dashboard.campaign_contacts SET status = 'dialing', call_id = $3, attempts = attempts + 1, updated_at = now()
+        WHERE tenant_id = $1 AND id = $2`, [tenant, contact.id, call.id]);
     }
   }
 }

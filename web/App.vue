@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import SignIn from './SignIn.vue';
 import Icon from './Icon.vue';
-import { api, ApiError, type AgentPerformance, type CallFloor, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
+import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
 const workspaces = ref<Workspace[]>([]);
@@ -25,6 +25,10 @@ const floor = ref<CallFloor>();
 const evaluations = ref<Evaluation[]>([]);
 const reviewables = ref<Reviewable[]>([]);
 const team = ref<AgentPerformance[]>([]);
+const board = ref<CampaignBoard>();
+const creating = ref(false);
+const blankCampaign = () => ({ name: '', direction: 'inbound' as 'inbound' | 'outbound', queueId: '', agentMode: 'blended' as Campaign['agentMode'], number: '', aiAgentId: '', pacing: 3, contacts: '' });
+const campaignForm = ref(blankCampaign());
 const scoring = ref('');
 const scoreForm = ref<Scores & { notes: string }>({ greeting: 0, accuracy: 0, compliance: 0, empathy: 0, resolution: 0, notes: '' });
 const now = ref(Date.now());
@@ -62,7 +66,7 @@ const describe = (reason: unknown) => reason instanceof ApiError ? reason.messag
 
 function resetContent() {
   counts.value = []; queues.value = []; records.value = []; reports.value = []; members.value = [];
-  floor.value = undefined; evaluations.value = []; reviewables.value = []; team.value = []; scoring.value = '';
+  floor.value = undefined; board.value = undefined; creating.value = false; evaluations.value = []; reviewables.value = []; team.value = []; scoring.value = '';
   invitationToken.value = ''; bootstrapId.value = ''; memberForm.value = { invitee: '', role: 'agent' };
   filter.value = 'all';
 }
@@ -98,6 +102,9 @@ async function loadSection(controller: AbortController) {
     } else if (selected === 'calls') {
       const data = await api<CallFloor>(target, 'GET', {}, signal);
       if (!signal.aborted) { floor.value = data; clockOffset = Date.parse(data.serverTime) - Date.now(); }
+    } else if (selected === 'campaigns') {
+      const data = await api<CampaignBoard>(target, 'GET', {}, signal);
+      if (!signal.aborted) { board.value = data; clockOffset = 0; }
     } else if (selected === 'quality') {
       const data = await api<{ evaluations: Evaluation[]; pending: Reviewable[] }>(target, 'GET', {}, signal);
       if (!signal.aborted) { evaluations.value = data.evaluations; reviewables.value = data.pending; }
@@ -406,11 +413,73 @@ async function submitScore(item: Reviewable) {
   });
 }
 
+// Campaigns
+const campaignStatus: Record<Campaign['status'], string> = { draft: 'Draft', active: 'Running', paused: 'Paused', completed: 'Completed' };
+const nextStatus: Record<Campaign['status'], Campaign['status'][]> = { draft: ['active', 'completed'], active: ['paused', 'completed'], paused: ['active', 'completed'], completed: [] };
+const modeLabels = {
+  inbound: { ai: 'AI agents answer', human: 'Human agents answer', blended: 'AI and human agents answer' },
+  outbound: { ai: 'AI dialer', human: 'Human agents dial', blended: 'Humans first, AI overflow' }
+} as const;
+const inboundCampaigns = computed(() => board.value?.campaigns.filter((item) => item.direction === 'inbound') ?? []);
+const outboundCampaigns = computed(() => board.value?.campaigns.filter((item) => item.direction === 'outbound') ?? []);
+const contactCount = computed(() => new Set(campaignForm.value.contacts.split(/[\n,;]+/).map((line) => line.replace(/\D/g, '')).filter((digits) => digits.length >= 7)).size);
+const campaignTotals = computed(() => {
+  const list = board.value?.campaigns ?? [];
+  const inbound = inboundCampaigns.value, outbound = outboundCampaigns.value;
+  const attempted = outbound.reduce((sum, item) => sum + item.connected + item.noAnswer, 0);
+  const received = inbound.reduce((sum, item) => sum + item.calls - item.live, 0);
+  return {
+    running: list.filter((item) => item.status === 'active').length,
+    live: list.reduce((sum, item) => sum + item.live, 0),
+    reached: pct(outbound.reduce((sum, item) => sum + item.connected, 0), attempted), attempted,
+    answered: pct(inbound.reduce((sum, item) => sum + item.answered, 0), inbound.reduce((sum, item) => sum + item.calls, 0)),
+    received,
+    pending: outbound.reduce((sum, item) => sum + item.pending, 0)
+  };
+});
+function openCampaignForm(direction: 'inbound' | 'outbound') {
+  campaignForm.value = { ...blankCampaign(), direction, agentMode: direction === 'inbound' ? 'blended' : 'ai',
+    queueId: board.value?.queues[0]?.id ?? '', aiAgentId: board.value?.aiAgents[0]?.id ?? '' };
+  creating.value = true;
+}
+async function createCampaign() {
+  const controller = pending.value;
+  const form = campaignForm.value;
+  const body = form.direction === 'inbound'
+    ? { name: form.name, direction: form.direction, queueId: form.queueId, agentMode: form.agentMode, number: form.number }
+    : { name: form.name, direction: form.direction, queueId: form.queueId, agentMode: form.agentMode, pacing: form.pacing,
+        contacts: form.contacts, ...(form.agentMode !== 'human' ? { aiAgentId: form.aiAgentId } : {}) };
+  await run(async () => {
+    const created = await api<{ contacts: number }>(path('campaigns'), 'POST', body);
+    if (controller && controller === pending.value) {
+      creating.value = false; dirty.value = false;
+      await loadSection(controller);
+      notice.value = form.direction === 'inbound'
+        ? `${form.name} saved as a draft. Set it to Running to start taking calls on ${form.number}.`
+        : `${form.name} saved as a draft with ${created.contacts} contacts. Set it to Running to start dialing.`;
+    }
+  });
+}
+async function setCampaignStatus(item: Campaign, event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const status = select.value as Campaign['status'];
+  select.value = item.status;
+  if (status === item.status) return;
+  const controller = pending.value;
+  await run(async () => {
+    await api(path('campaigns/' + item.id), 'PATCH', { status });
+    if (controller && controller === pending.value) {
+      await loadSection(controller);
+      notice.value = `${item.name} is now ${campaignStatus[status].toLowerCase()}.`;
+    }
+  });
+}
+
 // The Call dashboard refreshes every five seconds while it is open; durations tick every second.
 let refreshing = false;
 async function refreshCalls() {
   const controller = pending.value;
-  if (refreshing || busy.value || !controller || view.value !== 'workspace' || section.value !== 'calls' || document.hidden) return;
+  if (refreshing || busy.value || !controller || view.value !== 'workspace' || !['calls', 'campaigns'].includes(section.value) || creating.value || document.hidden) return;
   refreshing = true;
   try { await loadSection(controller); } finally { refreshing = false; }
 }
@@ -441,7 +510,7 @@ async function recheckAccess() {
 }
 
 const filter = ref<'all'|'open'|'pending'|'closed'>('all');
-const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'calls', 'quality', 'performance'];
+const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'calls', 'campaigns', 'quality', 'performance'];
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
 const sectionLabels: Record<string, string> = { calls: 'Call dashboard', performance: 'Team performance' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
@@ -541,7 +610,7 @@ const inlineSections = computed(() => {
   return shown;
 });
 // Contact center operations modules sit under one Operations group in the sidebar.
-const operations = ['calls', 'quality', 'performance'];
+const operations = ['calls', 'campaigns', 'quality', 'performance'];
 const operationSections = computed(() => sections.value.filter((item) => operations.includes(item)));
 const operationsOpen = ref(true);
 const overflowSections = computed(() => sections.value.filter((item) => !inlineSections.value.includes(item)));
@@ -669,9 +738,14 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access.</p>
             <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. Refreshes every 5 seconds.' }}</p>
             <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
+            <p v-else-if="section === 'campaigns'" class="subtitle">Inbound numbers that queue callers, and outbound lists that AI or human agents dial in bulk.</p>
             <p v-else-if="section === 'performance'" class="subtitle">Volume, resolution, handle time and quality for every agent.</p>
           </div>
           <a v-if="section === 'overview' && sections.includes('conversations')" class="text-action" :href="'/workspaces/' + current.id + '/conversations'" @click.prevent="navigate('/workspaces/' + current.id + '/conversations')">Open inbox <Icon name="arrow" /></a>
+          <div v-else-if="section === 'campaigns' && board?.canManage && !creating" class="actions">
+            <button class="ghost" type="button" @click="openCampaignForm('inbound')">New inbound</button>
+            <button class="primary" type="button" @click="openCampaignForm('outbound')">New outbound</button>
+          </div>
           <div v-else-if="section === 'exports'" class="actions">
             <button class="ghost" type="button" @click="route()">Refresh</button>
             <button class="primary" type="button" :disabled="busy" @click="requestExport">Request report</button>
@@ -898,6 +972,92 @@ onBeforeUnmount(() => {
             </tr></tbody>
           </table></div>
           <p v-else class="empty">No scorecards yet.</p>
+        </template>
+
+        <template v-else-if="section === 'campaigns' && board">
+          <form v-if="creating" class="campaign-form" @input="dirty = true" @submit.prevent="createCampaign">
+            <fieldset class="direction-pick">
+              <legend>Campaign type</legend>
+              <label :class="{ chosen: campaignForm.direction === 'inbound' }"><input v-model="campaignForm.direction" class="sr-only" type="radio" value="inbound" @change="campaignForm.agentMode = 'blended'">
+                <span class="direction-title"><Icon name="inbound" />Inbound</span><span class="direction-note">Callers dial your number and wait in a queue. Nothing is dialed out.</span></label>
+              <label :class="{ chosen: campaignForm.direction === 'outbound' }"><input v-model="campaignForm.direction" class="sr-only" type="radio" value="outbound" @change="campaignForm.agentMode = 'ai'">
+                <span class="direction-title"><Icon name="outbound" />Outbound</span><span class="direction-note">Agents call a contact list in bulk, at the pace you set.</span></label>
+            </fieldset>
+            <div class="form-grid">
+              <label>Campaign name<input v-model="campaignForm.name" required maxlength="80" :placeholder="campaignForm.direction === 'inbound' ? 'Billing hotline' : 'Plan renewal reminders'"></label>
+              <label>{{ campaignForm.direction === 'inbound' ? 'Queue that answers' : 'Report under queue' }}
+                <select v-model="campaignForm.queueId" required><option v-for="queue in board.queues" :key="queue.id" :value="queue.id">{{ queue.name }}</option></select></label>
+              <label v-if="campaignForm.direction === 'inbound'">Number callers dial<input v-model="campaignForm.number" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-2400"></label>
+              <label v-else>Lines at once<input v-model.number="campaignForm.pacing" required type="number" min="1" max="20"></label>
+            </div>
+            <fieldset class="mode-pick">
+              <legend>{{ campaignForm.direction === 'inbound' ? 'Who answers' : 'Who dials' }}</legend>
+              <div class="filters">
+                <label v-for="mode in (['ai', 'human', 'blended'] as const)" :key="mode" class="filter pick" :class="{ chosen: campaignForm.agentMode === mode }">
+                  <input v-model="campaignForm.agentMode" class="sr-only" type="radio" name="agent-mode" :value="mode">{{ modeLabels[campaignForm.direction][mode] }}
+                </label>
+              </div>
+            </fieldset>
+            <template v-if="campaignForm.direction === 'outbound'">
+              <label v-if="campaignForm.agentMode !== 'human'">AI agent that dials
+                <select v-model="campaignForm.aiAgentId" required><option v-for="bot in board.aiAgents" :key="bot.id" :value="bot.id">{{ bot.name }} · {{ bot.purpose }}</option></select></label>
+              <label class="notes">Contacts, one phone number per line
+                <textarea v-model="campaignForm.contacts" rows="5" placeholder="+1 555 010 3311&#10;+1 555 010 3312"></textarea>
+                <span class="hint">{{ contactCount }} {{ contactCount === 1 ? 'number' : 'numbers' }}. Up to 500. Numbers are masked when saved; only the last four digits are kept.</span></label>
+            </template>
+            <div class="actions"><button class="primary" :disabled="busy">Save as draft</button><button class="ghost" type="button" @click="creating = false; dirty = false">Cancel</button></div>
+          </form>
+
+          <dl class="kpis">
+            <div class="kpi"><dt>Running</dt><dd>{{ campaignTotals.running }}</dd><span class="kpi-note">of {{ board.campaigns.length }} campaigns</span></div>
+            <div class="kpi kpi-open"><dt>Live campaign calls</dt><dd>{{ campaignTotals.live }}</dd><span class="kpi-note">ringing or talking now</span></div>
+            <div class="kpi"><dt>Inbound answered</dt><dd>{{ campaignTotals.answered ?? '–' }}<small v-if="campaignTotals.answered !== null">%</small></dd><span class="kpi-note">{{ campaignTotals.received }} calls received</span></div>
+            <div class="kpi"><dt>Outbound reached</dt><dd>{{ campaignTotals.reached ?? '–' }}<small v-if="campaignTotals.reached !== null">%</small></dd><span class="kpi-note">{{ campaignTotals.attempted }} dialed · {{ campaignTotals.pending }} to go</span></div>
+          </dl>
+
+          <div class="block-head section-gap"><h2><Icon name="inbound" class="head-icon" />Inbound</h2><span>queues receive calls</span></div>
+          <div v-if="inboundCampaigns.length" class="table-wrap bleed"><table class="inbox campaigns">
+            <thead><tr><th scope="col">Campaign</th><th scope="col" class="hide-sm">Queue</th><th scope="col" class="hide-sm">Answered by</th><th scope="col" class="numeric">Answered</th><th scope="col" class="numeric hide-sm">Avg wait</th><th scope="col" class="numeric hide-sm">Abandoned</th><th scope="col" class="status-col">Status</th></tr></thead>
+            <tbody><tr v-for="item in inboundCampaigns" :key="item.id">
+              <td><span class="subject">{{ item.name }}</span><span class="meta"><span class="mono">{{ item.number }}</span><span v-if="item.live" class="live-dot">{{ item.live }} live</span></span></td>
+              <td class="hide-sm"><span class="queue-tag">{{ item.queue }}</span></td>
+              <td class="hide-sm"><span class="mode-icons"><span v-if="item.agentMode !== 'human'" class="kind kind-ai" role="img" tabindex="0" aria-label="AI agents" data-tip="AI agents"><Icon name="ai" /></span><span v-if="item.agentMode !== 'ai'" class="kind kind-human" role="img" tabindex="0" aria-label="Human agents" data-tip="Human agents"><Icon name="human" /></span></span></td>
+              <td class="numeric">{{ item.answered }}<span class="muted"> / {{ item.calls }}</span></td>
+              <td class="numeric mono hide-sm">{{ clock(item.avgWait) }}</td>
+              <td class="numeric hide-sm">{{ pct(item.abandoned, item.calls) ?? '–' }}{{ item.calls ? '%' : '' }}</td>
+              <td v-if="board.canManage && nextStatus[item.status].length" class="cell-select with-dot" :class="'camp-' + item.status">
+                <select :value="item.status" :disabled="busy" :aria-label="'Status of ' + item.name" @change="setCampaignStatus(item, $event)">
+                  <option :value="item.status">{{ campaignStatus[item.status] }}</option>
+                  <option v-for="next in nextStatus[item.status]" :key="next" :value="next">{{ campaignStatus[next] }}</option>
+                </select></td>
+              <td v-else><span class="status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No inbound campaigns yet.</p>
+
+          <div class="block-head section-gap"><h2><Icon name="outbound" class="head-icon" />Outbound</h2><span>contact lists dialed in bulk</span></div>
+          <div v-if="outboundCampaigns.length" class="table-wrap bleed"><table class="inbox campaigns">
+            <thead><tr><th scope="col">Campaign</th><th scope="col">Progress</th><th scope="col" class="hide-sm">Dialed by</th><th scope="col" class="numeric hide-sm">Lines</th><th scope="col" class="numeric hide-sm">Avg talk</th><th scope="col" class="status-col">Status</th></tr></thead>
+            <tbody><tr v-for="item in outboundCampaigns" :key="item.id">
+              <td><span class="subject">{{ item.name }}</span><span class="meta"><span>{{ modeLabels.outbound[item.agentMode] }}</span><span v-if="item.aiAgent" class="hide-sm">{{ item.aiAgent }}</span><span class="hide-sm">{{ item.queue }}</span></span></td>
+              <td>
+                <span class="progress" role="img" :aria-label="`${item.connected} reached, ${item.noAnswer} no answer, ${item.dialing} dialing, ${item.pending} to dial`">
+                  <span class="p-connected" :style="{ flexGrow: item.connected }"></span><span class="p-dialing" :style="{ flexGrow: item.dialing }"></span><span class="p-missed" :style="{ flexGrow: item.noAnswer }"></span><span class="p-pending" :style="{ flexGrow: item.pending }"></span>
+                </span>
+                <span class="meta"><span class="hide-sm">{{ item.connected }} reached</span><span class="hide-sm">{{ item.noAnswer }} no answer</span><span>{{ item.pending + item.dialing }} of {{ item.contacts }} left</span></span>
+              </td>
+              <td class="hide-sm"><span class="mode-icons"><span v-if="item.agentMode !== 'human'" class="kind kind-ai" role="img" tabindex="0" aria-label="AI dialer" data-tip="AI dialer"><Icon name="ai" /></span><span v-if="item.agentMode !== 'ai'" class="kind kind-human" role="img" tabindex="0" aria-label="Human agents" data-tip="Human agents"><Icon name="human" /></span></span></td>
+              <td class="numeric hide-sm"><span :class="{ 'live-dot': item.live }">{{ item.live }}</span><span class="muted"> / {{ item.pacing }}</span></td>
+              <td class="numeric mono hide-sm">{{ clock(item.avgTalk) }}</td>
+              <td v-if="board.canManage && nextStatus[item.status].length" class="cell-select with-dot" :class="'camp-' + item.status">
+                <select :value="item.status" :disabled="busy" :aria-label="'Status of ' + item.name" @change="setCampaignStatus(item, $event)">
+                  <option :value="item.status">{{ campaignStatus[item.status] }}</option>
+                  <option v-for="next in nextStatus[item.status]" :key="next" :value="next">{{ campaignStatus[next] }}</option>
+                </select></td>
+              <td v-else><span class="status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No outbound campaigns yet.</p>
         </template>
 
         <template v-else-if="section === 'performance'">

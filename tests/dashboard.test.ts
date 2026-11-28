@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { parseContacts } from '../server/campaigns.ts';
 
 const origin = process.env.CHECK_URL ?? 'http://127.0.0.1:4173';
 if (!process.env.TEST_CREDENTIALS) throw new Error('Use scripts/check-local.sh to create disposable demo credentials');
@@ -154,7 +155,7 @@ test('call center modules, roles and isolation', async () => {
   const B = '/tenants/' + beacon.id;
 
   assert.deepEqual((await call(N + '/context', manager)).data.modules,
-    ['overview','conversations','analytics','exports','calls','quality','performance']);
+    ['overview','conversations','analytics','exports','calls','campaigns','quality','performance']);
   assert.deepEqual((await call(N + '/context', quality)).data.modules, ['overview','conversations','calls','quality']);
   assert.deepEqual((await call(N + '/context', agent)).data.modules, ['overview','conversations','calls','quality']);
   // Plans without the call center modules deny them even to a role that holds the permission.
@@ -190,6 +191,44 @@ test('call center modules, roles and isolation', async () => {
   // Another tenant's call id never resolves, whatever the caller's role there.
   assert.ok([403, 404].includes((await call(B + '/calls/' + live('Aria').id + '/barge', jordan, 'POST')).status));
   assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', jordan, 'POST')).status, 404);
+  // Campaigns: managers create and run them, supervisors read them, agents and quality analysts have no access.
+  assert.equal((await call(N + '/campaigns', quality)).status, 403);
+  assert.equal((await call(N + '/campaigns', agent)).status, 403);
+  assert.ok(!(await call(N + '/context', agent)).data.modules.includes('campaigns'));
+  const plan = (await call(N + '/campaigns', manager)).data;
+  assert.equal(plan.canManage, true);
+  assert.ok(plan.campaigns.some((item: { direction: string; status: string }) => item.direction === 'inbound' && item.status === 'active'));
+  const renewal = plan.campaigns.find((item: { name: string }) => item.name === 'Plan renewal reminders');
+  assert.equal(renewal.agentMode, 'ai');
+  assert.ok(renewal.contacts > renewal.pending && renewal.live >= 1);
+  const tech = plan.queues.find((queue: { name: string }) => queue.name === 'Tech support line').id;
+  const billing = plan.queues.find((queue: { name: string }) => queue.name === 'Billing line').id;
+  const bot = plan.aiAgents[0].id;
+  const outbound = { name: 'Survey', direction: 'outbound', queueId: tech, agentMode: 'blended', aiAgentId: bot, pacing: 2,
+    contacts: '+1 555 010 3311\n(555) 010-3312\n+1 555 010 3311' };
+  for (const bad of [{ ...outbound, name: ' ' }, { ...outbound, pacing: 40 }, { ...outbound, contacts: '12ab' }, { ...outbound, aiAgentId: undefined },
+    { ...outbound, direction: 'sideways' }, { name: 'Line', direction: 'inbound', queueId: tech, agentMode: 'ai', number: 'call us' }]) {
+    assert.equal((await call(N + '/campaigns', manager, 'POST', bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await call(N + '/campaigns', quality, 'POST', outbound)).status, 403);
+  const created = (await call(N + '/campaigns', manager, 'POST', outbound)).data;
+  assert.equal(created.contacts, 2, 'duplicate numbers are dropped');
+  const saved = (await call(N + '/campaigns', manager)).data.campaigns.find((item: { id: string }) => item.id === created.id);
+  assert.equal(saved.status, 'draft');
+  assert.equal((await call(N + '/campaigns/' + created.id, manager, 'PATCH', { status: 'paused' })).status, 409);
+  assert.equal((await call(N + '/campaigns/' + created.id, manager, 'PATCH', { status: 'active' })).data.status, 'active');
+  assert.equal((await call(N + '/campaigns/' + created.id, manager, 'PATCH', { status: 'completed' })).data.status, 'completed');
+  assert.equal((await call(N + '/campaigns/' + created.id, manager, 'PATCH', { status: 'active' })).status, 409);
+  const empty = (await call(N + '/campaigns', manager, 'POST', { ...outbound, agentMode: 'human', contacts: '' })).data;
+  assert.equal((await call(N + '/campaigns/' + empty.id, manager, 'PATCH', { status: 'active' })).status, 409, 'no contacts to dial');
+  // One live inbound campaign per queue.
+  const line = (await call(N + '/campaigns', manager, 'POST', { name: 'Second billing line', direction: 'inbound', queueId: billing, agentMode: 'human', number: '+1 (555) 010-2401' })).data;
+  assert.equal((await call(N + '/campaigns/' + line.id, manager, 'PATCH', { status: 'active' })).status, 409);
+  assert.equal((await call(N + '/campaigns/' + line.id, admin, 'PATCH', { status: 'completed' })).status, 200);
+  // Stored numbers keep only their last four digits, and other tenants cannot see or change campaigns.
+  assert.deepEqual(parseContacts('+1 555 010 3311\n555-010-9900'), ['+1 •••-•••-3311', '•••-•••-9900']);
+  assert.ok([403, 404].includes((await call(B + '/campaigns/' + created.id, jordan, 'PATCH', { status: 'paused' })).status));
+  assert.equal((await call(N + '/campaigns', jordan)).status, 404);
   const own = (await call(N + '/calls', agent)).data;
   assert.equal(own.me.state, 'available');
   assert.ok(own.calls.every((item: { agent: string }) => item.agent === 'ns-agent'));

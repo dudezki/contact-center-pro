@@ -21,6 +21,21 @@ Northstar Contact Solutions is a fictional call center company on Enterprise pla
 
 An agent's status is one of Available, Break, Training or Offline. On a call and Wrap-up come from the agent's live calls and are not stored. The dashboard refreshes every 5 seconds while open.
 
+## Campaigns
+
+The Campaigns page (`campaigns` module, Enterprise v2, requires the Call dashboard) sits under Operations. Admins and managers create and run campaigns, supervisors can view them, and agents and quality analysts have no access.
+
+| Type | What it does | Settings |
+| --- | --- | --- |
+| Inbound | Puts a published number on a queue. Callers dial in and wait in the queue; nothing is dialed out. Calls the queue receives while the campaign is running belong to it. | Queue that answers, the number callers dial, and who answers: AI agents, human agents, or both. |
+| Outbound | Dials a contact list in bulk at a set pace. | Who dials (AI dialer, human agents, or humans first with AI overflow), the AI agent that dials, lines at once (1 to 20), and a contact list of up to 500 numbers. |
+
+Campaigns start as drafts. Status moves Draft → Running ⇄ Paused → Completed, and Completed is final. An outbound campaign needs contacts left to dial before it can run, and a queue can have only one running inbound campaign. Every create and status change is audited.
+
+Contact numbers are masked before they are stored, keeping only the last four digits, because this demo has no telephony. Real numbers will need an encrypted store when live voice arrives. Duplicate numbers in one list are dropped.
+
+With `DEMO_SIMULATION=1`, running outbound campaigns dial pending contacts up to their line limit. An AI dialer runs every line at once, and human agents dial only when they are Available. About a quarter of attempts go unanswered, and an unreached contact is tried once more before it is marked No answer. A campaign completes itself when no contacts are left. Inbound calls to a queue with a running campaign are tagged with it and are answered only by the agent type the campaign allows.
+
 ## Barge
 
 A manager or admin can barge into a live call (talking or on hold) when they are the human agent's manager, set by the member's `reports_to` reporting line, or the owner of the AI agent on the call. Tenant role alone is not enough: the server checks the reporting line or ownership inside the tenant-scoped transaction, so an admin cannot barge a call that belongs to another manager's team. The Call dashboard shows a Barge button only on calls the signed-in person may join, marks joined calls with who joined, and offers Leave. Joining twice is idempotent, a second manager cannot join a call someone else already joined (409), and each join and leave is audited as `call.barge` and `call.barge.leave`. Barge records the supervision state only; live audio arrives with the voice milestone.
@@ -29,7 +44,7 @@ In the seed, ns-agent, maya.reyes and leo.tan report to ns-manager and ana.cruz 
 
 ## Navigation
 
-The Call dashboard, Quality and Team performance sit under an Operations group in the sidebar, which can be collapsed. On narrow screens they appear under an Operations heading in the More menu. The signed-in user menu stays pinned to the bottom of the sidebar, and only the page area scrolls.
+The Call dashboard, Campaigns, Quality and Team performance sit under an Operations group in the sidebar, which can be collapsed. On narrow screens they appear under an Operations heading in the More menu. The signed-in user menu stays pinned to the bottom of the sidebar, and only the page area scrolls.
 
 ## Demo activity
 

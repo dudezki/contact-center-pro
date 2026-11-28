@@ -145,6 +145,31 @@ try {
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now()-make_interval(secs=>$9::int),CASE WHEN $4::text='queued' THEN NULL ELSE now()-make_interval(secs=>$9::int-8) END)`,
         [ns,choose(queueIds),direction,status,kind || null,human,bot,customer(),age]);
     }
+    // Campaigns: an inbound hotline on the billing queue, an AI renewal drive that is dialing, and a human draft.
+    const campaign = async (name: string, direction: string, status: string, queue: string, mode: string, number: string | null, bot: string | null, pacing: number | null, by: string) =>
+      (await db.query(`INSERT INTO dashboard.campaigns (tenant_id,name,direction,status,queue_id,agent_mode,number,ai_agent_id,pacing,created_by,created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()-interval '2 days') RETURNING id`, [ns,name,direction,status,queue,mode,number,bot,pacing,users[by]])).rows[0].id as string;
+    const hotline = await campaign('Billing hotline','inbound','active',queueIds[0],'blended','+1 (555) 010-2400',null,null,'ns-manager');
+    await campaign('After-hours tech line','inbound','paused',queueIds[2],'ai','+1 (555) 010-2477',null,null,'ns-manager');
+    const renewals = await campaign('Plan renewal reminders','outbound','active',queueIds[1],'ai',null,bots[1],4,'ns-admin');
+    const winback = await campaign('Win-back follow-ups','outbound','draft',queueIds[1],'human',null,null,2,'ns-manager');
+    await db.query(`UPDATE dashboard.calls SET campaign_id=$2 WHERE tenant_id=$1 AND queue_id=$3 AND direction='inbound'`, [ns,hotline,queueIds[0]]);
+    await db.query(`UPDATE dashboard.calls SET campaign_id=$2 WHERE tenant_id=$1 AND direction='outbound' AND ai_agent_id=$3`, [ns,renewals,bots[1]]);
+    const { rows: renewalCalls } = await db.query(`SELECT id, customer, status, answered_at IS NOT NULL AS answered FROM dashboard.calls
+      WHERE tenant_id=$1 AND campaign_id=$2`, [ns,renewals]);
+    for (const call of renewalCalls) {
+      await db.query(`INSERT INTO dashboard.campaign_contacts (tenant_id,campaign_id,phone,status,attempts,call_id) VALUES ($1,$2,$3,$4,1,$5)`,
+        [ns,renewals,call.customer,call.status === 'active' || call.status === 'ringing' ? 'dialing' : call.answered ? 'connected' : 'no_answer',call.id]);
+    }
+    for (let i = 0; i < 5; i++) {
+      await db.query(`INSERT INTO dashboard.campaign_contacts (tenant_id,campaign_id,phone,status,attempts) VALUES ($1,$2,$3,'no_answer',2)`,
+        [ns,renewals,`•••-•••-${String(Math.floor(random() * 10000)).padStart(4,'0')}`]);
+    }
+    for (const [id,count] of [[renewals,24],[winback,18]] as const) {
+      for (let i = 0; i < count; i++) {
+        await db.query('INSERT INTO dashboard.campaign_contacts (tenant_id,campaign_id,phone) VALUES ($1,$2,$3)', [ns,id,`•••-•••-${String(Math.floor(random() * 10000)).padStart(4,'0')}`]);
+      }
+    }
   }
   await db.query('COMMIT');
   console.log(JSON.stringify(credentials, null, 2));

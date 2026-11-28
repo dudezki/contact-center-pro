@@ -7,6 +7,7 @@ import { accept, cancelBootstrap, invite, membership, platformGrants, provision,
 import { audit, HttpError, pool, reject, transaction, verifyRuntime } from './db.ts';
 import { context, platform, uuid } from './policy.ts';
 import { barge, calls, evaluate, performance, quality, setState } from './callcenter.ts';
+import { campaigns, createCampaign, updateCampaign } from './campaigns.ts';
 import { simulateCalls } from './simulator.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
@@ -117,6 +118,11 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'calls' && !suffix) {
         if (method === 'GET' && !child) return calls(db, tenant, actor);
         if (method === 'PUT' && child === 'state') return setState(db, tenant, actor, body, correlation);
+      }
+      if (module === 'campaigns' && !suffix) {
+        if (method === 'GET' && !child) return campaigns(db, tenant, actor);
+        if (method === 'POST' && !child) return createCampaign(db, tenant, actor, body, correlation);
+        if (method === 'PATCH' && child) return updateCampaign(db, tenant, actor, uuid(child), body, correlation);
       }
       if (module === 'quality' && !child) {
         if (method === 'GET') return quality(db, tenant, actor);

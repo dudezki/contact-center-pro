@@ -16,6 +16,14 @@ export type Scores = { greeting: number; accuracy: number; compliance: number; e
 export type Evaluation = Scores & { id: string; conversationId: string; subject: string; queue: string; channel: string;
   agentId: string; agent: string; reviewer: string; score: number; notes: string; createdAt: string };
 export type Reviewable = { id: string; subject: string; queue: string; channel: string; agentId: string; agent: string; handleSeconds: number | null; openedAt: string };
+export type Campaign = {
+  id: string; name: string; direction: 'inbound' | 'outbound'; status: 'draft' | 'active' | 'paused' | 'completed';
+  agentMode: 'ai' | 'human' | 'blended'; number: string | null; pacing: number | null; queueId: string; queue: string;
+  aiAgent: string | null; createdBy: string; createdAt: string;
+  contacts: number; pending: number; dialing: number; connected: number; noAnswer: number;
+  calls: number; live: number; answered: number; abandoned: number; ai: number; avgWait: number | null; avgTalk: number | null;
+};
+export type CampaignBoard = { canManage: boolean; campaigns: Campaign[]; queues: { id: string; name: string }[]; aiAgents: { id: string; name: string; purpose: string }[] };
 export type AgentPerformance = { id: string; subject: string; state: string; handled: number; closed: number; handleSeconds: number | null; score: number | null; evaluations: number };
 export type Count = { status: string; count: number };
 export type Report = { id: string; status: string };
@@ -42,6 +50,17 @@ const messages: Record<string,string> = {
   already_barged: 'Another manager has already joined this call.',
   not_barged: 'You are not on this call.',
   call_not_found: 'That call is no longer on the floor.',
+  invalid_name: 'Give the campaign a name of up to 80 characters.',
+  invalid_number: 'Enter the phone number callers dial, using digits, spaces, brackets or dashes.',
+  invalid_pacing: 'Set between 1 and 20 lines.',
+  invalid_contacts: 'Each contact needs a phone number of 7 to 15 digits, one per line.',
+  too_many_contacts: 'Add up to 500 contacts at a time.',
+  invalid_queue: 'Choose a queue.',
+  invalid_ai_agent: 'Choose an active AI agent.',
+  invalid_transition: 'This campaign cannot move to that status.',
+  no_contacts: 'This campaign has no contacts left to dial.',
+  queue_in_use: 'Another live inbound campaign already uses this queue. Pause it first.',
+  campaign_not_found: 'That campaign no longer exists.',
   invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.'
 };
 export class ApiError extends Error {
