@@ -1,7 +1,21 @@
 export type Identity = { id: string; subject: string; platform: string[] };
 export type Workspace = { id: string; displayName: string; role: string; available: boolean };
-export type Context = Workspace & { plan: string; modules: string[]; permissions: string[]; seats: number };
-export type Conversation = { id: string; status: string; queue: string; subject: string; openedAt: string; assignedUserId: string | null };
+export type Context = Workspace & { plan: string; modules: string[]; planModules: string[]; permissions: string[]; seats: number };
+export type Conversation = { id: string; status: string; queue: string; subject: string; openedAt: string; assignedUserId: string | null; channel?: string };
+export type CallAgent = { id: string; name: string; kind: 'human' | 'ai'; detail: string; state: string; since: string | null };
+export type Call = { id: string; direction: 'inbound' | 'outbound'; status: string; kind: 'human' | 'ai' | null; agent: string | null;
+  queue: string; customer: string; createdAt: string; answeredAt: string | null; endedAt: string | null };
+export type CallQueue = { name: string; waiting: number; active: number; longestWait: number; answered: number; withinTarget: number; abandoned: number; averageWait: number | null };
+export type CallFloor = {
+  serverTime: string; me: { state: string; since: string | null; onCall: boolean } | null;
+  agents: CallAgent[]; calls: Call[]; queues: CallQueue[];
+  totals: { inbound: number; outbound: number; answered: number; ai: number; abandoned: number; inboundAnswered: number; withinTarget: number; averageTalk: number | null };
+};
+export type Scores = { greeting: number; accuracy: number; compliance: number; empathy: number; resolution: number };
+export type Evaluation = Scores & { id: string; conversationId: string; subject: string; queue: string; channel: string;
+  agentId: string; agent: string; reviewer: string; score: number; notes: string; createdAt: string };
+export type Reviewable = { id: string; subject: string; queue: string; channel: string; agentId: string; agent: string; handleSeconds: number | null; openedAt: string };
+export type AgentPerformance = { id: string; subject: string; state: string; handled: number; closed: number; handleSeconds: number | null; score: number | null; evaluations: number };
 export type Count = { status: string; count: number };
 export type Report = { id: string; status: string };
 export type Member = { id: string; subject: string; role: string; active: boolean };
@@ -19,6 +33,10 @@ const messages: Record<string,string> = {
   final_admin: 'Keep at least one active administrator.',
   seat_limit: 'The workspace has reached its seat limit.',
   slug_taken: 'That workspace slug is already in use.',
+  already_evaluated: 'Someone already scored this conversation.',
+  not_ready_for_review: 'Only closed, assigned conversations can be scored.',
+  invalid_scores: 'Score every criterion from 1 to 5.',
+  invalid_state: 'Choose a valid status.',
   invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.'
 };
 export class ApiError extends Error {

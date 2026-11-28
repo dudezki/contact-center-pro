@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import SignIn from './SignIn.vue';
 import Icon from './Icon.vue';
-import { api, ApiError, type Catalog, type Context, type Conversation, type Count, type Grant, type Identity, type Member, type Report, type Workspace } from './api';
+import { api, ApiError, type AgentPerformance, type CallFloor, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
 const workspaces = ref<Workspace[]>([]);
@@ -21,6 +21,14 @@ const reports = ref<Report[]>([]);
 const members = ref<Member[]>([]);
 const catalog = ref<Catalog[]>([]);
 const grants = ref<Grant[]>([]);
+const floor = ref<CallFloor>();
+const evaluations = ref<Evaluation[]>([]);
+const reviewables = ref<Reviewable[]>([]);
+const team = ref<AgentPerformance[]>([]);
+const scoring = ref('');
+const scoreForm = ref<Scores & { notes: string }>({ greeting: 0, accuracy: 0, compliance: 0, empathy: 0, resolution: 0, notes: '' });
+const now = ref(Date.now());
+let clockOffset = 0;
 const grantForm = ref({ user: '', role: 'provisioner', active: true });
 const dirty = ref(false);
 let lastRoute = location.pathname + location.search;
@@ -54,6 +62,7 @@ const describe = (reason: unknown) => reason instanceof ApiError ? reason.messag
 
 function resetContent() {
   counts.value = []; queues.value = []; records.value = []; reports.value = []; members.value = [];
+  floor.value = undefined; evaluations.value = []; reviewables.value = []; team.value = []; scoring.value = '';
   invitationToken.value = ''; bootstrapId.value = ''; memberForm.value = { invitee: '', role: 'agent' };
   filter.value = 'all';
 }
@@ -80,12 +89,21 @@ async function loadSection(controller: AbortController) {
       if (!signal.aborted) { counts.value = data.counts; queues.value = data.queues; }
     } else if (selected === 'conversations') {
       const data = await api<Conversation[]>(target, 'GET', {}, signal);
-      const assignees = current.value?.role === 'admin'
+      const assignees = current.value?.permissions.includes('assign')
         ? await api<Member[]>(path('members'), 'GET', {}, signal) : [];
       if (!signal.aborted) { records.value = data; members.value = assignees.filter((member) => member.active); }
     } else if (selected === 'exports') {
       const data = await api<Report[]>(target, 'GET', {}, signal);
       if (!signal.aborted) reports.value = data;
+    } else if (selected === 'calls') {
+      const data = await api<CallFloor>(target, 'GET', {}, signal);
+      if (!signal.aborted) { floor.value = data; clockOffset = Date.parse(data.serverTime) - Date.now(); }
+    } else if (selected === 'quality') {
+      const data = await api<{ evaluations: Evaluation[]; pending: Reviewable[] }>(target, 'GET', {}, signal);
+      if (!signal.aborted) { evaluations.value = data.evaluations; reviewables.value = data.pending; }
+    } else if (selected === 'performance') {
+      const data = await api<AgentPerformance[]>(target, 'GET', {}, signal);
+      if (!signal.aborted) team.value = data;
     } else if (selected === 'members') {
       const data = await api<Member[]>(target, 'GET', {}, signal);
       if (!signal.aborted) members.value = data;
@@ -349,6 +367,44 @@ async function changeGrant() {
   });
 }
 
+async function setMyState(state: string) {
+  const controller = pending.value;
+  await run(async () => {
+    await api(path('calls/state'), 'PUT', { state });
+    if (controller && controller === pending.value) { await loadSection(controller); notice.value = `Status set to ${stateLabels[state]}.`; }
+  });
+}
+
+function startScoring(item: Reviewable) {
+  scoring.value = item.id;
+  scoreForm.value = { greeting: 0, accuracy: 0, compliance: 0, empathy: 0, resolution: 0, notes: '' };
+}
+
+async function submitScore(item: Reviewable) {
+  const controller = pending.value;
+  const { notes, ...scores } = scoreForm.value;
+  if (Object.values(scores).some((value) => !value)) { error.value = 'Score every criterion from 1 to 5.'; return; }
+  await run(async () => {
+    await api(path('quality'), 'POST', { conversationId: item.id, scores, notes });
+    if (controller && controller === pending.value) {
+      scoring.value = ''; dirty.value = false;
+      await loadSection(controller);
+      notice.value = `Scorecard saved for ${item.agent}.`;
+    }
+  });
+}
+
+// The Call dashboard refreshes every five seconds while it is open; durations tick every second.
+let refreshing = false;
+async function refreshCalls() {
+  const controller = pending.value;
+  if (refreshing || busy.value || !controller || view.value !== 'workspace' || section.value !== 'calls' || document.hidden) return;
+  refreshing = true;
+  try { await loadSection(controller); } finally { refreshing = false; }
+}
+let callTimer: number | undefined;
+let clockTimer: number | undefined;
+
 async function recheckAccess() {
   const controller = pending.value;
   const active = current.value;
@@ -373,8 +429,57 @@ async function recheckAccess() {
 }
 
 const filter = ref<'all'|'open'|'pending'|'closed'>('all');
-const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports'];
-const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !current.value.modules.includes(item)));
+const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'calls', 'quality', 'performance'];
+const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
+const sectionLabels: Record<string, string> = { calls: 'Call dashboard', performance: 'Team performance' };
+const label = (value: string) => sectionLabels[value] ?? title(value);
+const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer'];
+const roleLabels: Record<string, string> = { quality: 'Quality analyst' };
+const roleLabel = (value: string) => roleLabels[value] ?? title(value);
+const stateLabels: Record<string, string> = {
+  available: 'Available', on_call: 'On a call', wrap_up: 'Wrap-up', break: 'Break', training: 'Training', offline: 'Offline'
+};
+const callLabels: Record<string, string> = { queued: 'Waiting', ringing: 'Ringing', active: 'Talking', hold: 'On hold', wrap_up: 'Wrap-up' };
+const criteria = ['greeting', 'accuracy', 'compliance', 'empathy', 'resolution'] as const;
+function clock(seconds: number | null | undefined) {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '–';
+  const value = Math.max(0, Math.round(seconds));
+  const h = Math.floor(value / 3600), m = Math.floor(value % 3600 / 60), sec = value % 60;
+  return (h ? `${h}:${String(m).padStart(2, '0')}` : String(m)) + ':' + String(sec).padStart(2, '0');
+}
+const since = (value: string | null) => value ? (now.value + clockOffset - Date.parse(value)) / 1000 : null;
+const pct = (part: number, whole: number) => whole ? Math.round(part / whole * 100) : null;
+const floorStats = computed(() => {
+  const data = floor.value;
+  if (!data) return undefined;
+  const waiting = data.calls.filter((call) => call.status === 'queued');
+  return {
+    talking: data.calls.filter((call) => call.status !== 'queued').length,
+    waiting: waiting.length,
+    longest: Math.max(0, ...data.queues.map((queue) => queue.longestWait)),
+    humans: data.agents.filter((agent) => agent.kind === 'human'),
+    bots: data.agents.filter((agent) => agent.kind === 'ai'),
+    serviceLevel: pct(data.totals.withinTarget, data.totals.inboundAnswered),
+    aiShare: pct(data.totals.ai, data.totals.answered),
+    abandonRate: pct(data.totals.abandoned, data.totals.inbound)
+  };
+});
+const scoreAverage = computed(() => evaluations.value.length
+  ? Math.round(evaluations.value.reduce((sum, item) => sum + item.score, 0) / evaluations.value.length) : null);
+const criterionAverage = (key: typeof criteria[number]) => evaluations.value.length
+  ? (evaluations.value.reduce((sum, item) => sum + item[key], 0) / evaluations.value.length).toFixed(1) : '–';
+const band = (score: number | null) => score === null ? '' : score >= 85 ? 'is-closed' : score >= 70 ? 'is-pending' : 'is-open';
+const teamTotals = computed(() => {
+  const handled = team.value.reduce((sum, row) => sum + row.handled, 0);
+  const closed = team.value.reduce((sum, row) => sum + row.closed, 0);
+  const scored = team.value.filter((row) => row.score !== null);
+  const timed = team.value.filter((row) => row.handleSeconds !== null);
+  return {
+    handled, resolution: pct(closed, handled),
+    score: scored.length ? Math.round(scored.reduce((sum, row) => sum + (row.score ?? 0), 0) / scored.length) : null,
+    handle: timed.length ? timed.reduce((sum, row) => sum + (row.handleSeconds ?? 0), 0) / timed.length : null
+  };
+});
 const visibleRecords = computed(() => filter.value === 'all' ? records.value : records.value.filter((item) => item.status === filter.value));
 const recordTotals = computed(() => ({
   all: records.value.length,
@@ -455,6 +560,8 @@ onMounted(() => {
   document.addEventListener('visibilitychange',recheckAccess);
   accessTimer = window.setInterval(recheckAccess, 8000);
   syncNarrow();
+  callTimer = window.setInterval(refreshCalls, 5000);
+  clockTimer = window.setInterval(() => { if (section.value === 'calls') now.value = Date.now(); }, 1000);
   narrowQuery.addEventListener('change', syncNarrow);
   document.addEventListener('pointerdown', closeMore);
   void route();
@@ -466,6 +573,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload',beforeUnload);
   document.removeEventListener('visibilitychange',recheckAccess);
   narrowQuery.removeEventListener('change', syncNarrow);
+  window.clearInterval(callTimer);
+  window.clearInterval(clockTimer);
   document.removeEventListener('pointerdown', closeMore);
 });
 </script>
@@ -489,7 +598,7 @@ onBeforeUnmount(() => {
       </label>
       <nav aria-label="Workspace">
         <a v-for="item in inlineSections" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
-          @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ title(item) }}</a>
+          @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
         <a v-if="person?.platform.length && !narrow" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
         <div v-if="hasOverflow" class="more">
           <button ref="moreButton" type="button" class="more-button" aria-haspopup="true" :aria-expanded="moreOpen" aria-controls="more-menu" @click="toggleMore">
@@ -497,7 +606,7 @@ onBeforeUnmount(() => {
           </button>
           <div v-if="moreOpen" id="more-menu" ref="moreMenu" class="more-menu" @keydown="moreKeydown">
             <a v-for="item in overflowSections" :key="item" :href="'/workspaces/' + current.id + '/' + item"
-              @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ title(item) }}</a>
+              @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
             <a v-if="person?.platform.length" href="/platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
           </div>
         </div>
@@ -506,7 +615,7 @@ onBeforeUnmount(() => {
         <p class="plan-name">{{ title(current.plan) }} plan</p>
         <p class="plan-meta">Up to {{ current.seats }} active members</p>
         <ul v-if="lockedModules.length" class="plan-locked" aria-label="Not included in this plan">
-          <li v-for="item in lockedModules" :key="item"><Icon name="lock" />{{ title(item) }}</li>
+          <li v-for="item in lockedModules" :key="item"><Icon name="lock" />{{ label(item) }}</li>
         </ul>
         <p v-else class="plan-meta">Every module is included.</p>
       </div>
@@ -518,19 +627,22 @@ onBeforeUnmount(() => {
 
     <div class="stage">
       <header class="stage-head">
-        <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ title(section) }}</span></p>
-        <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ title(current.role) }} · {{ title(current.plan) }}</p>
+        <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span></p>
+        <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p>
       </header>
 
       <main id="main" ref="main" tabindex="-1" class="content">
         <div class="page-head">
           <div>
-            <h1>{{ title(section) }}</h1>
+            <h1>{{ label(section) }}</h1>
             <p v-if="section === 'overview'" class="subtitle">{{ current.role === 'agent' ? 'Counts include only the conversations assigned to you.' : 'Current workload across every queue in this workspace.' }}</p>
             <p v-else-if="section === 'analytics'" class="subtitle">How conversations are distributed by status and queue.</p>
             <p v-else-if="section === 'conversations'" class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned to you' : 'in this workspace' }}</p>
             <p v-else-if="section === 'exports'" class="subtitle">CSV snapshots of conversation totals. Only you can download the reports you request.</p>
             <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access.</p>
+            <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. Refreshes every 5 seconds.' }}</p>
+            <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
+            <p v-else-if="section === 'performance'" class="subtitle">Volume, resolution, handle time and quality for every agent.</p>
           </div>
           <a v-if="section === 'overview' && sections.includes('conversations')" class="text-action" :href="'/workspaces/' + current.id + '/conversations'" @click.prevent="navigate('/workspaces/' + current.id + '/conversations')">Open inbox <Icon name="arrow" /></a>
           <div v-else-if="section === 'exports'" class="actions">
@@ -610,10 +722,10 @@ onBeforeUnmount(() => {
           <div v-if="visibleRecords.length" class="table-wrap bleed"><table class="inbox">
             <thead><tr>
               <th scope="col">Conversation</th><th scope="col">Queue</th><th scope="col" class="hide-sm">Opened</th>
-              <th scope="col">Status</th><th v-if="current.role === 'admin'" scope="col">Assignee</th>
+              <th scope="col">Status</th><th v-if="current.permissions.includes('assign')" scope="col">Assignee</th>
             </tr></thead>
             <tbody><tr v-for="record in visibleRecords" :key="record.id">
-              <td><span class="subject">{{ record.subject }}</span><span class="meta"><span class="mono">#{{ record.id.slice(0,8) }}</span><span class="show-sm">{{ ago(record.openedAt) }}</span></span></td>
+              <td><span class="subject">{{ record.subject }}</span><span class="meta"><span class="mono">#{{ record.id.slice(0,8) }}</span><span v-if="record.channel">{{ title(record.channel) }}</span><span class="show-sm">{{ ago(record.openedAt) }}</span></span></td>
               <td><span class="queue-tag">{{ record.queue }}</span></td>
               <td class="hide-sm muted"><time :datetime="record.openedAt" :title="stamp(record.openedAt)">{{ ago(record.openedAt) }}</time></td>
               <td>
@@ -624,7 +736,7 @@ onBeforeUnmount(() => {
                 </span>
                 <span v-else class="status" :class="'is-' + record.status">{{ title(record.status) }}</span>
               </td>
-              <td v-if="current.role === 'admin'">
+              <td v-if="current.permissions.includes('assign')">
                 <select class="plain-select" :aria-label="'Assignee for ' + record.id.slice(0,8)" :title="assigneeName(record.assignedUserId)" :value="record.assignedUserId ?? ''" :disabled="busy" @change="saveAssignment($event,record)">
                   <option value="">Unassigned</option>
                   <option v-for="member in members" :key="member.id" :value="member.id">{{ member.subject }}</option>
@@ -648,6 +760,139 @@ onBeforeUnmount(() => {
           <p v-else-if="!error" class="empty">No reports yet. Request one to get a CSV of conversation totals by status.</p>
         </template>
 
+        <template v-else-if="section === 'calls' && floor && floorStats">
+          <div v-if="floor.me" class="my-status">
+            <div>
+              <p class="label-sm">Your status</p>
+              <p class="my-state"><span class="state" :class="'st-' + floor.me.state">{{ stateLabels[floor.me.state] }}</span><span class="muted">{{ clock(since(floor.me.since)) }}</span></p>
+            </div>
+            <div class="filters" role="group" aria-label="Set your status">
+              <button v-for="state in ['available','break','training','offline']" :key="state" type="button" class="filter"
+                :aria-pressed="floor.me.state === state" :disabled="busy || floor.me.onCall" @click="setMyState(state)">{{ stateLabels[state] }}</button>
+            </div>
+            <p v-if="floor.me.onCall" class="muted small-text">You can change your status after this call.</p>
+          </div>
+
+          <dl class="kpis six">
+            <div class="kpi"><dt>Live calls</dt><dd>{{ floorStats.talking }}</dd><span class="kpi-note">{{ floorStats.humans.filter((a) => a.state === 'available').length }} humans free</span></div>
+            <div class="kpi" :class="{ 'kpi-open': floorStats.waiting }"><dt>Waiting</dt><dd>{{ floorStats.waiting }}</dd><span class="kpi-note">longest {{ clock(floorStats.longest) }}</span></div>
+            <div class="kpi"><dt>Service level</dt><dd>{{ floorStats.serviceLevel ?? '–' }}<small v-if="floorStats.serviceLevel !== null">%</small></dd><span class="kpi-note">answered in 20s</span></div>
+            <div class="kpi"><dt>Handled by AI</dt><dd>{{ floorStats.aiShare ?? '–' }}<small v-if="floorStats.aiShare !== null">%</small></dd><span class="kpi-note">{{ floor.totals.ai }} of {{ floor.totals.answered }} answered</span></div>
+            <div class="kpi"><dt>Inbound · Outbound</dt><dd>{{ floor.totals.inbound }}<small> · {{ floor.totals.outbound }}</small></dd><span class="kpi-note">last 12 hours</span></div>
+            <div class="kpi"><dt>Abandoned</dt><dd>{{ floorStats.abandonRate ?? '–' }}<small v-if="floorStats.abandonRate !== null">%</small></dd><span class="kpi-note">avg talk {{ clock(floor.totals.averageTalk) }}</span></div>
+          </dl>
+
+          <div class="block-head section-gap"><h2>{{ current.role === 'agent' ? 'Your live calls' : 'Live calls' }}</h2><span>{{ floor.calls.length }} on the floor</span></div>
+          <div v-if="floor.calls.length" class="table-wrap bleed"><table class="calls-table">
+            <thead><tr><th scope="col">Call</th><th scope="col">Queue</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col" class="numeric">Time</th></tr></thead>
+            <tbody><tr v-for="call in floor.calls" :key="call.id">
+              <td><span class="direction" :class="call.direction"><Icon :name="call.direction" />{{ title(call.direction) }}</span><span class="meta mono">{{ call.customer }}</span></td>
+              <td><span class="queue-tag">{{ call.queue }}</span></td>
+              <td>
+                <span v-if="call.agent" class="agent-cell"><span class="kind" :class="'kind-' + call.kind"><Icon :name="call.kind ?? 'human'" />{{ call.kind === 'ai' ? 'AI' : 'Human' }}</span>{{ call.agent }}</span>
+                <span v-else class="muted">In queue</span>
+              </td>
+              <td><span class="status" :class="'call-' + call.status">{{ callLabels[call.status] ?? title(call.status) }}</span></td>
+              <td class="numeric mono">{{ clock(since(call.status === 'queued' ? call.createdAt : call.status === 'wrap_up' ? call.endedAt : call.answeredAt ?? call.createdAt)) }}</td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No live calls right now.</p>
+
+          <div class="split">
+            <section class="block" aria-labelledby="call-queues">
+              <div class="block-head"><h2 id="call-queues">Queues</h2><span>last 12 hours</span></div>
+              <div class="table-wrap"><table class="legend queue-stats">
+                <thead><tr><th scope="col">Queue</th><th scope="col" class="numeric">Waiting</th><th scope="col" class="numeric">Longest</th><th scope="col" class="numeric">Live</th><th scope="col" class="numeric">SLA</th><th scope="col" class="numeric">Avg wait</th><th scope="col" class="numeric">Abandoned</th></tr></thead>
+                <tbody><tr v-for="queue in floor.queues" :key="queue.name">
+                  <td>{{ queue.name }}</td>
+                  <td class="numeric"><strong :class="{ 'text-signal': queue.waiting }">{{ queue.waiting }}</strong></td>
+                  <td class="numeric mono">{{ queue.waiting ? clock(queue.longestWait) : '–' }}</td>
+                  <td class="numeric">{{ queue.active }}</td>
+                  <td class="numeric">{{ pct(queue.withinTarget, queue.answered) ?? '–' }}{{ queue.answered ? '%' : '' }}</td>
+                  <td class="numeric mono">{{ clock(queue.averageWait) }}</td>
+                  <td class="numeric">{{ queue.abandoned }}</td>
+                </tr></tbody>
+              </table></div>
+            </section>
+            <section class="block" aria-labelledby="call-agents">
+              <div class="block-head"><h2 id="call-agents">Agents</h2><span>{{ floorStats.humans.length }} human · {{ floorStats.bots.length }} AI</span></div>
+              <ul class="agent-list">
+                <li v-for="agent in floor.agents" :key="agent.id">
+                  <span class="agent-avatar" :class="'kind-' + agent.kind" aria-hidden="true"><Icon v-if="agent.kind === 'ai'" name="ai" /><template v-else>{{ agent.name.slice(0,1).toUpperCase() }}</template></span>
+                  <span class="agent-name"><strong>{{ agent.name }}</strong><span class="muted">{{ agent.kind === 'ai' ? 'AI · ' + agent.detail : 'Human agent' }}</span></span>
+                  <span class="state" :class="'st-' + agent.state">{{ stateLabels[agent.state] ?? agent.state }}</span>
+                  <span class="mono muted agent-time">{{ agent.since ? clock(since(agent.since)) : '' }}</span>
+                </li>
+              </ul>
+            </section>
+          </div>
+        </template>
+
+        <template v-else-if="section === 'quality'">
+          <dl class="kpis six">
+            <div class="kpi"><dt>{{ current.role === 'agent' ? 'Your average' : 'Team average' }}</dt><dd>{{ scoreAverage ?? '–' }}<small v-if="scoreAverage !== null">%</small></dd><span class="kpi-note">{{ evaluations.length }} scorecards</span></div>
+            <div v-for="key in criteria" :key="key" class="kpi"><dt>{{ title(key) }}</dt><dd>{{ criterionAverage(key) }}<small>/5</small></dd><span class="kpi-note">average</span></div>
+          </dl>
+
+          <section v-if="current.permissions.includes('evaluate')" class="block" aria-labelledby="to-score">
+            <div class="block-head"><h2 id="to-score">Ready to score</h2><span>{{ reviewables.length }} closed {{ reviewables.length === 1 ? 'conversation' : 'conversations' }}</span></div>
+            <ul v-if="reviewables.length" class="rows">
+              <li v-for="item in reviewables" :key="item.id" :class="{ open: scoring === item.id }">
+                <span class="row-main"><span><strong>{{ item.subject }}</strong><span class="meta"><span>{{ item.agent }}</span><span>{{ item.queue }}</span><span>{{ title(item.channel) }}</span><span v-if="item.handleSeconds" class="mono">{{ clock(item.handleSeconds) }}</span></span></span></span>
+                <button v-if="scoring !== item.id" class="ghost small" type="button" @click="startScoring(item)">Score</button>
+                <form v-else class="scorecard" @input="dirty = true" @submit.prevent="submitScore(item)">
+                  <fieldset v-for="key in criteria" :key="key" class="criterion">
+                    <legend>{{ title(key) }}</legend>
+                    <div class="filters">
+                      <label v-for="value in 5" :key="value" class="filter pick" :class="{ chosen: scoreForm[key] === value }">
+                        <input v-model.number="scoreForm[key]" class="sr-only" type="radio" :name="item.id + key" :value="value">{{ value }}
+                      </label>
+                    </div>
+                  </fieldset>
+                  <label class="notes">Notes for the agent<textarea v-model="scoreForm.notes" maxlength="1000" rows="2"></textarea></label>
+                  <div class="actions"><button class="primary" :disabled="busy">Save scorecard</button><button class="ghost" type="button" @click="scoring = ''; dirty = false">Cancel</button></div>
+                </form>
+              </li>
+            </ul>
+            <p v-else class="empty">Every closed conversation has a scorecard.</p>
+          </section>
+
+          <div class="block-head section-gap"><h2>{{ current.role === 'agent' ? 'Your scorecards' : 'Scorecards' }}</h2><span>latest first</span></div>
+          <div v-if="evaluations.length" class="table-wrap bleed"><table class="inbox">
+            <thead><tr><th scope="col">Conversation</th><th v-if="current.role !== 'agent'" scope="col">Agent</th><th scope="col" class="hide-sm">Breakdown</th><th scope="col" class="hide-sm">Reviewer</th><th scope="col" class="numeric">Score</th></tr></thead>
+            <tbody><tr v-for="item in evaluations" :key="item.id">
+              <td><span class="subject">{{ item.subject }}</span><span class="meta"><span>{{ item.queue }}</span><span>{{ ago(item.createdAt) }}</span></span><span v-if="item.notes" class="note">“{{ item.notes }}”</span></td>
+              <td v-if="current.role !== 'agent'">{{ item.agent }}</td>
+              <td class="hide-sm"><span class="breakdown"><span v-for="key in criteria" :key="key" :title="title(key) + ': ' + item[key] + '/5'"><i :style="{ height: item[key] * 20 + '%' }"></i></span></span></td>
+              <td class="hide-sm muted">{{ item.reviewer }}</td>
+              <td class="numeric"><span class="status" :class="band(item.score)">{{ item.score }}%</span></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No scorecards yet.</p>
+        </template>
+
+        <template v-else-if="section === 'performance'">
+          <dl class="kpis">
+            <div class="kpi"><dt>Handled</dt><dd>{{ teamTotals.handled }}</dd><span class="kpi-note">assigned conversations</span></div>
+            <div class="kpi"><dt>Resolution</dt><dd>{{ teamTotals.resolution ?? '–' }}<small v-if="teamTotals.resolution !== null">%</small></dd><span class="kpi-note">closed share</span></div>
+            <div class="kpi"><dt>Avg handle time</dt><dd class="mono-num">{{ clock(teamTotals.handle) }}</dd><span class="kpi-note">per closed conversation</span></div>
+            <div class="kpi"><dt>Quality</dt><dd>{{ teamTotals.score ?? '–' }}<small v-if="teamTotals.score !== null">%</small></dd><span class="kpi-note">average scorecard</span></div>
+          </dl>
+          <div class="block-head section-gap"><h2>Agents</h2><span>{{ team.length }} people</span></div>
+          <div v-if="team.length" class="table-wrap bleed"><table class="inbox">
+            <thead><tr><th scope="col">Agent</th><th scope="col" class="hide-sm">Now</th><th scope="col" class="numeric">Handled</th><th scope="col" class="numeric hide-sm">Resolution</th><th scope="col" class="numeric hide-sm">Avg handle</th><th scope="col">Quality</th></tr></thead>
+            <tbody><tr v-for="row in team" :key="row.id">
+              <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ row.subject.slice(0,1).toUpperCase() }}</span><strong>{{ row.subject }}</strong></span></td>
+              <td class="hide-sm"><span class="state" :class="'st-' + row.state">{{ stateLabels[row.state] ?? row.state }}</span></td>
+              <td class="numeric">{{ row.handled }}</td>
+              <td class="numeric hide-sm">{{ pct(row.closed, row.handled) ?? '–' }}{{ row.handled ? '%' : '' }}</td>
+              <td class="numeric mono hide-sm">{{ clock(row.handleSeconds) }}</td>
+              <td><span v-if="row.score !== null" class="quality-cell"><span class="bar-track" aria-hidden="true"><span :class="band(row.score)" :style="{ width: row.score + '%' }"></span></span><span class="status" :class="band(row.score)">{{ row.score }}%</span><span class="muted hide-sm" :title="row.evaluations + ' scorecards'">{{ row.evaluations }}</span></span><span v-else class="muted">Not scored</span></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No agents in this workspace yet.</p>
+        </template>
+
         <template v-else-if="section === 'members'">
           <div class="seat-meter">
             <p><strong>{{ activeSeats }}</strong> of {{ current.seats }} seats in use</p>
@@ -663,7 +908,7 @@ onBeforeUnmount(() => {
               <h2>Invite a member</h2>
               <div class="pair">
                 <label>Demo username<input v-model="memberForm.invitee" required spellcheck="false"></label>
-                <label>Role<select v-model="memberForm.role"><option v-for="role in ['admin','supervisor','agent','viewer']" :key="role" :value="role">{{ title(role) }}</option></select></label>
+                <label>Role<select v-model="memberForm.role"><option v-for="role in roleOptions" :key="role" :value="role">{{ roleLabel(role) }}</option></select></label>
               </div>
               <button class="primary" :disabled="busy">Create invitation</button>
               <label v-if="invitationToken">Invitation token<input class="mono" readonly :value="invitationToken" @focus="($event.target as HTMLInputElement).select()"></label>
@@ -675,7 +920,7 @@ onBeforeUnmount(() => {
               <li v-for="member in members" :key="member.id" :class="{ inactive: !member.active }">
                 <form class="member-form" @input="dirty = true" @submit.prevent="changeMember(member,$event)">
                   <span class="row-main"><span class="avatar" aria-hidden="true">{{ member.subject.slice(0,1).toUpperCase() }}</span><strong>{{ member.subject }}</strong><span v-if="member.id === person?.id" class="muted">You</span></span>
-                  <label><span class="sr-only">Role for {{ member.subject }}</span><select name="role" :value="member.role"><option v-for="role in ['admin','supervisor','agent','viewer']" :key="role" :value="role">{{ title(role) }}</option></select></label>
+                  <label><span class="sr-only">Role for {{ member.subject }}</span><select name="role" :value="member.role"><option v-for="role in roleOptions" :key="role" :value="role">{{ roleLabel(role) }}</option></select></label>
                   <label class="check"><input name="active" type="checkbox" :checked="member.active" :disabled="!member.active"> Active</label>
                   <button class="ghost small" :disabled="busy || !member.active">Save access</button>
                 </form>

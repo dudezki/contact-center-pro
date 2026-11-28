@@ -2,7 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { passwordHash } from '../server/auth.ts';
 import { pool } from '../server/db.ts';
 
-const identities = ['jordan', 'atlas-agent', 'atlas-admin', 'beacon-admin', 'provisioner', 'subscription-admin', 'platform-admin', 'invitee'];
+const identities = ['jordan', 'atlas-agent', 'atlas-admin', 'beacon-admin', 'provisioner', 'subscription-admin', 'platform-admin', 'invitee',
+  'ns-admin', 'ns-manager', 'ns-quality', 'ns-agent'];
+// Synthetic floor colleagues for the call center tenant. They have no credentials and cannot sign in.
+const colleagues = ['maya.reyes', 'leo.tan', 'ana.cruz'];
 const db = await pool.connect();
 const credentials: { user: string; password: string }[] = [];
 try {
@@ -50,6 +53,92 @@ try {
             [tenant.id,created.id,i % 2 ? (slug === 'atlas' ? users['atlas-agent'] : null) : users.jordan,status,subjects[queue][i],(i + 1) * (slug === 'atlas' ? 3 : 2)]);
         }
       }
+    }
+  }
+
+  // Northstar Contact Solutions: a call center company on Enterprise version 2 with the call center modules.
+  for (const user of colleagues) {
+    const { rows: [account] } = await db.query(`INSERT INTO dashboard.users (issuer,subject) VALUES ('local-synthetic',$1)
+      ON CONFLICT (issuer,subject) DO UPDATE SET subject=excluded.subject RETURNING id`, [user]);
+    users[user] = account.id;
+  }
+  const { rows: [northstar] } = await db.query(`
+    INSERT INTO dashboard.tenants (slug,display_name,status) VALUES ('northstar','Northstar Contact Solutions','operational')
+    ON CONFLICT (slug) DO UPDATE SET display_name=excluded.display_name RETURNING id`);
+  const ns = northstar.id;
+  await db.query("INSERT INTO dashboard.subscriptions VALUES ($1,'enterprise',2,'active',1) ON CONFLICT DO NOTHING", [ns]);
+  for (const [user,role] of [['ns-admin','admin'],['ns-manager','manager'],['ns-quality','quality'],['ns-agent','agent'],
+    ['maya.reyes','agent'],['leo.tan','agent'],['ana.cruz','agent']]) {
+    await db.query('INSERT INTO dashboard.memberships VALUES ($1,$2,$3,true) ON CONFLICT DO NOTHING', [ns,users[user],role]);
+  }
+  const seeded = await db.query('SELECT 1 FROM dashboard.queues WHERE tenant_id=$1 LIMIT 1', [ns]);
+  if (!seeded.rowCount) {
+    let seed = 42;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const choose = <T>(items: T[]) => items[Math.floor(random() * items.length)];
+    const agents = ['ns-agent','maya.reyes','leo.tan','ana.cruz'];
+    for (const [user,state] of [['ns-agent','available'],['maya.reyes','available'],['leo.tan','available'],['ana.cruz','break']]) {
+      await db.query('INSERT INTO dashboard.agent_states (tenant_id,user_id,state) VALUES ($1,$2,$3)', [ns,users[user],state]);
+    }
+    const bots: string[] = [];
+    for (const [name,purpose] of [['Aria','Billing voice assistant'],['Orion','Outbound payment reminders'],['Iris','Technical triage']]) {
+      const { rows: [bot] } = await db.query('INSERT INTO dashboard.ai_agents (tenant_id,name,purpose) VALUES ($1,$2,$3) RETURNING id', [ns,name,purpose]);
+      bots.push(bot.id);
+    }
+    const queueIds: string[] = [];
+    const topics: Record<string,string[]> = {
+      'Billing line': ['Dispute a late fee','Update a payment card','Explain a prorated charge','Set up autopay','Request a refund'],
+      'Sales line': ['Upgrade a service plan','Quote a business line','Add a second device','Compare plan options'],
+      'Tech support line': ['Restore dropped calls','Reset voicemail access','Fix a SIM activation','Troubleshoot slow data','Port a number in']
+    };
+    for (const queue of Object.keys(topics)) {
+      const { rows: [created] } = await db.query('INSERT INTO dashboard.queues (tenant_id,name) VALUES ($1,$2) RETURNING id', [ns,queue]);
+      queueIds.push(created.id);
+      for (const [i,subject] of topics[queue].entries()) {
+        const status = i < 3 ? 'closed' : i === 3 ? 'pending' : 'open';
+        await db.query(`INSERT INTO dashboard.conversations (tenant_id,queue_id,assigned_user_id,status,subject,opened_at,channel,handle_seconds)
+          VALUES ($1,$2,$3,$4,$5,now()-make_interval(mins=>$6),$7,$8) RETURNING id`,
+          [ns,created.id,users[agents[(i + queueIds.length) % agents.length]],status,subject,30 + Math.floor(random() * 500),
+           random() < 0.75 ? 'voice' : choose(['chat','email']),status === 'closed' ? 180 + Math.floor(random() * 420) : null]);
+      }
+    }
+    // Score most closed conversations so Quality and Team performance have history.
+    const { rows: closed } = await db.query(`SELECT id, assigned_user_id FROM dashboard.conversations
+      WHERE tenant_id=$1 AND status='closed' ORDER BY opened_at`, [ns]);
+    const remarks = ['Clear verification and a confident close.','Missed the recap before ending the call.',
+      'Good empathy on a frustrated caller.','Quoted the policy accurately.','Hold was longer than needed.'];
+    for (const conversation of closed.slice(0, -2)) {
+      const score = () => 3 + Math.floor(random() * 3);
+      await db.query(`INSERT INTO dashboard.evaluations (tenant_id,conversation_id,agent_id,reviewer_id,greeting,accuracy,compliance,empathy,resolution,notes,created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()-make_interval(mins=>$11))`,
+        [ns,conversation.id,conversation.assigned_user_id,users['ns-quality'],score(),score(),score(),score(),score(),choose(remarks),Math.floor(random() * 300)]);
+    }
+    // Ten hours of finished calls, then a few live ones.
+    const customer = () => `+1 (555) •••-${String(Math.floor(random() * 10000)).padStart(4,'0')}`;
+    for (let i = 0; i < 120; i++) {
+      const started = 5 + Math.floor(random() * 595);
+      const outbound = random() < 0.3;
+      const abandoned = !outbound && random() < 0.06;
+      const ai = !abandoned && random() < 0.4;
+      const wait = outbound ? 3 : Math.floor(random() < 0.8 ? random() * 20 : 20 + random() * 120);
+      const talk = 60 + Math.floor(random() * 420);
+      await db.query(`INSERT INTO dashboard.calls (tenant_id,queue_id,direction,status,agent_kind,human_id,ai_agent_id,customer,created_at,answered_at,ended_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now()-make_interval(mins=>$9::int),
+          CASE WHEN $4::text='abandoned' THEN NULL ELSE now()-make_interval(mins=>$9::int)+make_interval(secs=>$10::int) END,
+          now()-make_interval(mins=>$9::int)+make_interval(secs=>$10::int+$11::int))`,
+        [ns,choose(queueIds),outbound ? 'outbound' : 'inbound',abandoned ? 'abandoned' : 'ended',
+         abandoned ? null : ai ? 'ai' : 'human',abandoned || ai ? null : users[choose(agents)],ai ? choose(bots) : null,
+         customer(),started,wait,abandoned ? 0 : talk]);
+    }
+    const liveCalls: [string,string,string,string|null,string|null,number][] = [
+      ['inbound','active','human',users['maya.reyes'],null,240],['inbound','hold','human',users['leo.tan'],null,410],
+      ['inbound','active','ai',null,bots[0],95],['outbound','active','ai',null,bots[1],50],
+      ['inbound','queued','',null,null,35],['inbound','queued','',null,null,12]
+    ];
+    for (const [direction,status,kind,human,bot,age] of liveCalls) {
+      await db.query(`INSERT INTO dashboard.calls (tenant_id,queue_id,direction,status,agent_kind,human_id,ai_agent_id,customer,created_at,answered_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now()-make_interval(secs=>$9::int),CASE WHEN $4::text='queued' THEN NULL ELSE now()-make_interval(secs=>$9::int-8) END)`,
+        [ns,choose(queueIds),direction,status,kind || null,human,bot,customer(),age]);
     }
   }
   await db.query('COMMIT');

@@ -91,3 +91,57 @@ DELETE FROM dashboard.queues WHERE tenant_id IN
 DELETE FROM dashboard.tenants WHERE id IN
     ('10000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000002');
 COMMIT;
+
+-- Call center tables follow the same tenant scope.
+BEGIN;
+INSERT INTO dashboard.tenants (id, slug, display_name) VALUES
+    ('50000000-0000-0000-0000-000000000005', 'iso-a', 'Isolation A'),
+    ('60000000-0000-0000-0000-000000000006', 'iso-b', 'Isolation B');
+INSERT INTO dashboard.queues (tenant_id, id, name) VALUES
+    ('50000000-0000-0000-0000-000000000005', '70000000-0000-0000-0000-000000000007', 'A line'),
+    ('60000000-0000-0000-0000-000000000006', '80000000-0000-0000-0000-000000000008', 'B line');
+INSERT INTO dashboard.ai_agents (tenant_id, id, name, purpose) VALUES
+    ('50000000-0000-0000-0000-000000000005', '90000000-0000-0000-0000-000000000009', 'A bot', 'Test'),
+    ('60000000-0000-0000-0000-000000000006', 'a0000000-0000-0000-0000-00000000000a', 'B bot', 'Test');
+INSERT INTO dashboard.calls (tenant_id, queue_id, direction, status, agent_kind, ai_agent_id, customer) VALUES
+    ('50000000-0000-0000-0000-000000000005', '70000000-0000-0000-0000-000000000007', 'inbound', 'active', 'ai', '90000000-0000-0000-0000-000000000009', 'A'),
+    ('60000000-0000-0000-0000-000000000006', '80000000-0000-0000-0000-000000000008', 'inbound', 'queued', NULL, NULL, 'B');
+DO $$
+BEGIN
+    INSERT INTO dashboard.calls (tenant_id, queue_id, direction, status, agent_kind, ai_agent_id, customer) VALUES
+        ('50000000-0000-0000-0000-000000000005', '70000000-0000-0000-0000-000000000007', 'inbound', 'active', 'ai', 'a0000000-0000-0000-0000-00000000000a', 'X');
+    RAISE EXCEPTION 'Cross-tenant AI agent reference was accepted';
+EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+END
+$$;
+DO $$
+BEGIN
+    INSERT INTO dashboard.plans VALUES ('invalid', 2, ARRAY['overview','conversations','performance'], 5, 0);
+    RAISE EXCEPTION 'Performance without quality and analytics was accepted';
+EXCEPTION WHEN check_violation THEN
+    NULL;
+END
+$$;
+SET LOCAL ROLE dashboard_tenant;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM dashboard.calls) OR EXISTS (SELECT FROM dashboard.ai_agents) THEN
+        RAISE EXCEPTION 'Missing tenant context exposed call rows';
+    END IF;
+END
+$$;
+SELECT set_config('dashboard.tenant_id', '50000000-0000-0000-0000-000000000005', true);
+DO $$
+BEGIN
+    IF (SELECT array_agg(customer) FROM dashboard.calls) IS DISTINCT FROM ARRAY['A']
+       OR (SELECT array_agg(name) FROM dashboard.ai_agents) IS DISTINCT FROM ARRAY['A bot'] THEN
+        RAISE EXCEPTION 'Wrong call rows visible under tenant A context';
+    END IF;
+    UPDATE dashboard.calls SET status = 'ended';
+    IF (SELECT count(*) FROM dashboard.calls WHERE status = 'ended') <> 1 THEN
+        RAISE EXCEPTION 'Expected to update exactly one visible call';
+    END IF;
+END
+$$;
+ROLLBACK;

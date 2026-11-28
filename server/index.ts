@@ -6,6 +6,8 @@ import { authenticate, hash, signIn } from './auth.ts';
 import { accept, cancelBootstrap, invite, membership, platformGrants, provision, subscribe, updateSettings, type Input } from './control.ts';
 import { audit, HttpError, pool, reject, transaction, verifyRuntime } from './db.ts';
 import { context, platform, uuid } from './policy.ts';
+import { calls, evaluate, performance, quality, setState } from './callcenter.ts';
+import { simulateCalls } from './simulator.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 const port = Number(process.env.PORT ?? 4173);
@@ -109,10 +111,21 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'POST' && !child) return queueExport(db, tenant, actor, body.requestKey, correlation);
         if (method === 'GET' && child && suffix) return download(db, tenant, actor, uuid(child), correlation);
       }
+      if (module === 'calls' && !suffix) {
+        if (method === 'GET' && !child) return calls(db, tenant, actor);
+        if (method === 'PUT' && child === 'state') return setState(db, tenant, actor, body, correlation);
+      }
+      if (module === 'quality' && !child) {
+        if (method === 'GET') return quality(db, tenant, actor);
+        if (method === 'POST') return evaluate(db, tenant, actor, body, correlation);
+      }
+      if (module === 'performance' && method === 'GET' && !child) return performance(db, tenant, actor);
       if (module === 'settings' && method === 'PATCH' && !child) return updateSettings(db, actor, tenant, body, correlation);
       if (module === 'members' && !suffix) {
         if (method === 'GET' && !child) {
-          await context(db, tenant, actor.id, 'members');
+          // Admins manage the roster; managers read it to assign conversations.
+          const workspace = await context(db, tenant, actor.id);
+          if (!workspace.permissions.includes('members') && !workspace.permissions.includes('assign')) reject(403, 'forbidden');
           return (await db.query(`SELECT m.user_id AS id,u.subject,m.role,m.active FROM dashboard.memberships m
             JOIN dashboard.users u ON u.id=m.user_id WHERE m.tenant_id=$1 ORDER BY u.subject`, [tenant])).rows;
         }
@@ -185,7 +198,17 @@ const worker = setInterval(async () => {
   catch (error) { console.error('export_worker_failed', (error as { code?: string }).code ?? 'internal'); }
   finally { working = false; }
 }, 1000);
+// Local demo only: keeps synthetic call activity moving for tenants with the Call dashboard.
+let simulating = false;
+const simulator = process.env.DEMO_SIMULATION === '1' ? setInterval(async () => {
+  if (simulating) return;
+  simulating = true;
+  try { await simulateCalls(); }
+  catch (error) { console.error('call_simulator_failed', (error as { code?: string }).code ?? 'internal'); }
+  finally { simulating = false; }
+}, 4000) : undefined;
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => {
   clearInterval(worker);
+  clearInterval(simulator);
   server.close(() => void pool.end());
 });

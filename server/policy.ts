@@ -7,20 +7,25 @@ export const uuid = (value: unknown): string => {
   return value.toLowerCase();
 };
 
+// Each role lists the actions it may take. An action also needs its module in the tenant's plan.
 const roles = {
-  admin: ['overview', 'conversations', 'update', 'analytics', 'exports', 'members'],
-  supervisor: ['overview', 'conversations', 'analytics', 'exports'],
-  agent: ['overview', 'conversations', 'update'],
+  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'calls', 'quality', 'evaluate', 'performance'],
+  manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'calls', 'quality', 'evaluate', 'performance'],
+  supervisor: ['overview', 'conversations', 'analytics', 'exports', 'calls', 'quality'],
+  quality: ['overview', 'conversations', 'calls', 'quality', 'evaluate'],
+  agent: ['overview', 'conversations', 'update', 'calls', 'presence', 'quality'],
   viewer: ['overview', 'conversations', 'analytics']
 } as const;
 
 type Role = keyof typeof roles;
-type Action = (typeof roles)[Role][number];
+export type Action = (typeof roles)[Role][number];
 export const isRole = (value: unknown): value is Role => typeof value === 'string' && Object.hasOwn(roles, value);
+export const canExport = (role: unknown) => isRole(role) && (roles[role] as readonly Action[]).includes('exports');
 
 const requiredModule: Record<Action, string | null> = {
-  overview: 'overview', conversations: 'conversations', update: 'conversations',
-  analytics: 'analytics', exports: 'exports', members: null
+  overview: 'overview', conversations: 'conversations', update: 'conversations', assign: 'conversations',
+  analytics: 'analytics', exports: 'exports', members: null,
+  calls: 'calls', presence: 'calls', quality: 'quality', evaluate: 'quality', performance: 'performance'
 };
 
 export async function platform(db: Client, actor: string, role: string) {
@@ -52,6 +57,7 @@ export async function context(db: Client, tenant: string, actor: string, action?
     id: tenant, displayName: row.display_name as string, role: row.role as Role,
     plan: row.plan_key as string, seats: row.seats as number,
     modules: (row.modules as string[]).filter((module) => module !== 'voice' && permissions.includes(module as Action)),
+    planModules: (row.modules as string[]).filter((module) => module !== 'voice'),
     permissions
   };
 }

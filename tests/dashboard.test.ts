@@ -139,3 +139,70 @@ test('workspace permissions, isolation, provisioning, and export revocation', as
   assert.equal((await call('/sign-out',jordan,'POST')).status, 200);
   assert.equal((await call('/me',jordan)).status, 401);
 });
+
+test('call center modules, roles and isolation', async () => {
+  const manager = await signIn('ns-manager');
+  const quality = await signIn('ns-quality');
+  const agent = await signIn('ns-agent');
+  const admin = await signIn('ns-admin');
+  const jordan = await signIn('jordan');
+  const atlasOnly = await signIn('atlas-agent');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  assert.equal(northstar.displayName, 'Northstar Contact Solutions');
+  const N = '/tenants/' + northstar.id;
+  const beacon = (await call('/me/tenants', jordan)).data.find((item: { displayName: string }) => item.displayName === 'Beacon CX');
+  const B = '/tenants/' + beacon.id;
+
+  assert.deepEqual((await call(N + '/context', manager)).data.modules,
+    ['overview','conversations','analytics','exports','calls','quality','performance']);
+  assert.deepEqual((await call(N + '/context', quality)).data.modules, ['overview','conversations','calls','quality']);
+  assert.deepEqual((await call(N + '/context', agent)).data.modules, ['overview','conversations','calls','quality']);
+  // Plans without the call center modules deny them even to a role that holds the permission.
+  const atlas = (await call('/me/tenants', atlasOnly)).data.find((item: { displayName: string }) => item.displayName === 'Atlas Support');
+  assert.ok(!(await call('/tenants/' + atlas.id + '/context', atlasOnly)).data.planModules.includes('calls'));
+  assert.equal((await call('/tenants/' + atlas.id + '/calls', atlasOnly)).status, 403);
+  for (const [path, cookie] of [[N + '/calls', atlasOnly], [N + '/quality', jordan], [N + '/performance', jordan]] as const) {
+    assert.equal((await call(path, cookie)).status, 404);
+  }
+
+  const floor = (await call(N + '/calls', manager)).data;
+  assert.equal(floor.me, null);
+  assert.ok(floor.agents.some((item: { kind: string }) => item.kind === 'ai'));
+  assert.ok(floor.agents.some((item: { name: string }) => item.name === 'ns-agent'));
+  assert.ok(floor.calls.length > 0 && floor.queues.length === 3);
+  const own = (await call(N + '/calls', agent)).data;
+  assert.equal(own.me.state, 'available');
+  assert.ok(own.calls.every((item: { agent: string }) => item.agent === 'ns-agent'));
+  assert.equal((await call(N + '/calls/state', agent, 'PUT', { state: 'break' })).data.state, 'break');
+  assert.equal((await call(N + '/calls/state', agent, 'PUT', { state: 'on_call' })).status, 400);
+  assert.equal((await call(N + '/calls/state', manager, 'PUT', { state: 'available' })).status, 403);
+
+  assert.equal((await call(N + '/performance', quality)).status, 403);
+  assert.equal((await call(N + '/performance', agent)).status, 403);
+  const team = (await call(N + '/performance', manager)).data;
+  assert.ok(team.find((row: { subject: string }) => row.subject === 'ns-agent'));
+
+  const agentId = (await call('/me', agent)).data.id;
+  const mine = (await call(N + '/quality', agent)).data;
+  assert.equal(mine.pending.length, 0);
+  assert.ok(mine.evaluations.every((item: { agentId: string }) => item.agentId === agentId));
+  const review = (await call(N + '/quality', quality)).data;
+  assert.ok(review.pending.length > 0);
+  const target = review.pending[0];
+  const scores = { greeting: 5, accuracy: 4, compliance: 5, empathy: 4, resolution: 5 };
+  assert.equal((await call(N + '/quality', agent, 'POST', { conversationId: target.id, scores })).status, 403);
+  assert.equal((await call(N + '/quality', quality, 'POST', { conversationId: target.id, scores: { ...scores, empathy: 7 } })).status, 400);
+  assert.equal((await call(N + '/quality', quality, 'POST', { conversationId: target.id, scores, notes: 'Clear close.' })).status, 200);
+  assert.equal((await call(N + '/quality', manager, 'POST', { conversationId: target.id, scores })).status, 409);
+  const open = (await call(N + '/conversations', manager)).data.find((item: { status: string }) => item.status === 'open');
+  assert.equal((await call(N + '/quality', quality, 'POST', { conversationId: open.id, scores })).status, 409);
+  assert.equal((await call(N + '/quality', quality, 'POST', { conversationId: (await call(B + '/conversations', jordan)).data[0].id, scores })).status, 404);
+
+  // Managers assign work and read the roster; only admins change memberships.
+  assert.equal((await call(N + '/members', manager)).status, 200);
+  assert.equal((await call(N + '/conversations/' + open.id, manager, 'PATCH', { assignedUserId: agentId })).data.assignedUserId, agentId);
+  assert.equal((await call(N + '/conversations/' + open.id, quality, 'PATCH', { status: 'closed' })).status, 403);
+  const qualityId = (await call('/me', quality)).data.id;
+  assert.equal((await call(N + '/members/' + qualityId, manager, 'PATCH', { role: 'quality', active: true })).status, 403);
+  assert.equal((await call(N + '/members/' + qualityId, admin, 'PATCH', { role: 'quality', active: true })).status, 200);
+});

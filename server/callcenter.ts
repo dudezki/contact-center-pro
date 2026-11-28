@@ -1,0 +1,194 @@
+// Call center modules: Call dashboard, Quality and Team performance.
+// Every handler authorizes through policy.context first, reads the roster with the control role
+// (user names live outside tenant scope), then switches to the tenant role for tenant-owned rows.
+import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
+import { context, uuid } from './policy.ts';
+
+const states = ['available', 'break', 'training', 'offline'] as const;
+const criteria = ['greeting', 'accuracy', 'compliance', 'empathy', 'resolution'] as const;
+const scoreSql = '(e.greeting + e.accuracy + e.compliance + e.empathy + e.resolution) * 4';
+const live = "('ringing', 'active', 'hold', 'wrap_up')";
+const window = "interval '12 hours'";
+
+async function roster(db: Client, tenant: string, agentsOnly: boolean) {
+  const { rows } = await db.query(`SELECT m.user_id AS id, u.subject, m.role FROM dashboard.memberships m
+    JOIN dashboard.users u ON u.id = m.user_id
+    WHERE m.tenant_id = $1 AND m.active AND ($2::boolean IS FALSE OR m.role = 'agent')
+    ORDER BY u.subject`, [tenant, agentsOnly]);
+  return rows as { id: string; subject: string; role: string }[];
+}
+
+// A human's effective state: a live call wins over the availability they set themselves.
+async function humanStates(db: Client, tenant: string) {
+  const stored = await db.query('SELECT user_id, state, changed_at FROM dashboard.agent_states WHERE tenant_id = $1', [tenant]);
+  const busy = await db.query(`SELECT DISTINCT ON (human_id) human_id, id, status, coalesce(answered_at, created_at) AS since, ended_at
+    FROM dashboard.calls WHERE tenant_id = $1 AND agent_kind = 'human' AND status IN ${live}
+    ORDER BY human_id, created_at DESC`, [tenant]);
+  const result = new Map<string, { state: string; since: string | null; callId: string | null }>();
+  for (const row of stored.rows) result.set(row.user_id, { state: row.state, since: row.changed_at, callId: null });
+  for (const row of busy.rows) {
+    result.set(row.human_id, {
+      state: row.status === 'wrap_up' ? 'wrap_up' : 'on_call',
+      since: row.status === 'wrap_up' ? row.ended_at : row.since, callId: row.id
+    });
+  }
+  return result;
+}
+
+export async function calls(db: Client, tenant: string, actor: Actor) {
+  const workspace = await context(db, tenant, actor.id, 'calls');
+  const humans = await roster(db, tenant, true);
+  await enterTenant(db, tenant);
+  const stateOf = await humanStates(db, tenant);
+  const { rows: bots } = await db.query(`SELECT a.id, a.name, a.purpose, a.active, c.id AS "callId",
+      coalesce(c.answered_at, c.created_at) AS since
+    FROM dashboard.ai_agents a LEFT JOIN dashboard.calls c
+      ON (c.tenant_id, c.ai_agent_id) = (a.tenant_id, a.id) AND c.status IN ${live}
+    WHERE a.tenant_id = $1 ORDER BY a.name`, [tenant]);
+  const names = new Map<string, string>([
+    ...humans.map((human) => [human.id, human.subject] as [string, string]),
+    ...bots.map((bot) => [bot.id, bot.name] as [string, string])
+  ]);
+  // Agents see only the calls they are handling; everyone else sees the whole floor.
+  const { rows: active } = await db.query(`SELECT c.id, c.direction, c.status, c.agent_kind AS kind,
+      coalesce(c.human_id, c.ai_agent_id) AS "agentId", q.name AS queue, c.customer,
+      c.created_at AS "createdAt", c.answered_at AS "answeredAt", c.ended_at AS "endedAt"
+    FROM dashboard.calls c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
+    WHERE c.tenant_id = $1 AND c.status IN ('queued', 'ringing', 'active', 'hold', 'wrap_up')
+      AND ($2::uuid IS NULL OR c.human_id = $2)
+    ORDER BY c.created_at LIMIT 200`, [tenant, workspace.role === 'agent' ? actor.id : null]);
+  const { rows: queues } = await db.query(`SELECT q.name,
+      count(c.id) FILTER (WHERE c.status = 'queued')::int AS waiting,
+      count(c.id) FILTER (WHERE c.status IN ${live})::int AS active,
+      coalesce(extract(epoch FROM now() - min(c.created_at) FILTER (WHERE c.status = 'queued')), 0)::int AS "longestWait",
+      count(c.id) FILTER (WHERE c.direction = 'inbound' AND c.answered_at IS NOT NULL)::int AS answered,
+      count(c.id) FILTER (WHERE c.direction = 'inbound' AND c.answered_at - c.created_at <= interval '20 seconds')::int AS "withinTarget",
+      count(c.id) FILTER (WHERE c.status = 'abandoned')::int AS abandoned,
+      round(avg(extract(epoch FROM c.answered_at - c.created_at)) FILTER (WHERE c.direction = 'inbound'))::int AS "averageWait"
+    FROM dashboard.queues q LEFT JOIN dashboard.calls c
+      ON (c.tenant_id, c.queue_id) = (q.tenant_id, q.id) AND c.created_at > now() - ${window}
+    WHERE q.tenant_id = $1 GROUP BY q.id, q.name ORDER BY q.name`, [tenant]);
+  const { rows: [totals] } = await db.query(`SELECT
+      count(*) FILTER (WHERE direction = 'inbound')::int AS inbound,
+      count(*) FILTER (WHERE direction = 'outbound')::int AS outbound,
+      count(*) FILTER (WHERE answered_at IS NOT NULL)::int AS answered,
+      count(*) FILTER (WHERE answered_at IS NOT NULL AND agent_kind = 'ai')::int AS ai,
+      count(*) FILTER (WHERE status = 'abandoned')::int AS abandoned,
+      count(*) FILTER (WHERE direction = 'inbound' AND answered_at IS NOT NULL)::int AS "inboundAnswered",
+      count(*) FILTER (WHERE direction = 'inbound' AND answered_at - created_at <= interval '20 seconds')::int AS "withinTarget",
+      round(avg(extract(epoch FROM ended_at - answered_at)) FILTER (WHERE answered_at IS NOT NULL AND ended_at IS NOT NULL))::int AS "averageTalk"
+    FROM dashboard.calls WHERE tenant_id = $1 AND created_at > now() - ${window}`, [tenant]);
+  const mine = stateOf.get(actor.id);
+  return {
+    serverTime: new Date().toISOString(),
+    me: workspace.permissions.includes('presence')
+      ? { state: mine?.state ?? 'offline', since: mine?.since ?? null, onCall: Boolean(mine?.callId) } : null,
+    agents: [
+      ...humans.map((human) => ({
+        id: human.id, name: human.subject, kind: 'human', detail: 'Agent',
+        state: stateOf.get(human.id)?.state ?? 'offline', since: stateOf.get(human.id)?.since ?? null
+      })),
+      ...bots.map((bot) => ({
+        id: bot.id, name: bot.name, kind: 'ai', detail: bot.purpose,
+        state: !bot.active ? 'offline' : bot.callId ? 'on_call' : 'available', since: bot.callId ? bot.since : null
+      }))
+    ],
+    calls: active.map((call) => ({ ...call, agent: call.agentId ? names.get(call.agentId) ?? 'Unknown' : null })),
+    queues,
+    totals
+  };
+}
+
+export async function setState(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+  await context(db, tenant, actor.id, 'presence');
+  const state = body.state;
+  if (typeof state !== 'string' || !(states as readonly string[]).includes(state)) reject(400, 'invalid_state');
+  await audit(db, actor.id, tenant, 'agent.state', correlation, actor.id);
+  await enterTenant(db, tenant);
+  const { rows: [row] } = await db.query(`INSERT INTO dashboard.agent_states (tenant_id, user_id, state)
+    VALUES ($1, $2, $3) ON CONFLICT (tenant_id, user_id) DO UPDATE SET state = excluded.state, changed_at = now()
+    RETURNING state, changed_at AS since`, [tenant, actor.id, state]);
+  return row;
+}
+
+export async function quality(db: Client, tenant: string, actor: Actor) {
+  const workspace = await context(db, tenant, actor.id, 'quality');
+  const people = new Map((await roster(db, tenant, false)).map((member) => [member.id, member.subject]));
+  const evaluator = workspace.permissions.includes('evaluate');
+  await enterTenant(db, tenant);
+  // Agents see only their own scorecards.
+  const { rows: evaluations } = await db.query(`SELECT e.id, e.conversation_id AS "conversationId", c.subject, q.name AS queue,
+      c.channel, e.agent_id AS "agentId", e.reviewer_id AS "reviewerId",
+      e.greeting, e.accuracy, e.compliance, e.empathy, e.resolution, ${scoreSql} AS score, e.notes, e.created_at AS "createdAt"
+    FROM dashboard.evaluations e
+    JOIN dashboard.conversations c ON (c.tenant_id, c.id) = (e.tenant_id, e.conversation_id)
+    JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
+    WHERE e.tenant_id = $1 AND ($2::uuid IS NULL OR e.agent_id = $2)
+    ORDER BY e.created_at DESC LIMIT 100`, [tenant, workspace.role === 'agent' ? actor.id : null]);
+  const pending = evaluator ? (await db.query(`SELECT c.id, c.subject, q.name AS queue, c.channel,
+      c.assigned_user_id AS "agentId", c.handle_seconds AS "handleSeconds", c.opened_at AS "openedAt"
+    FROM dashboard.conversations c
+    JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
+    LEFT JOIN dashboard.evaluations e ON (e.tenant_id, e.conversation_id) = (c.tenant_id, c.id)
+    WHERE c.tenant_id = $1 AND c.status = 'closed' AND c.assigned_user_id IS NOT NULL
+      AND c.assigned_user_id <> $2 AND e.id IS NULL
+    ORDER BY c.opened_at DESC LIMIT 50`, [tenant, actor.id])).rows : [];
+  const named = <T extends Record<string, unknown>>(row: T) => ({
+    ...row,
+    agent: people.get(row.agentId as string) ?? 'Former member',
+    ...(row.reviewerId ? { reviewer: people.get(row.reviewerId as string) ?? 'Former member' } : {})
+  });
+  return { evaluations: evaluations.map(named), pending: pending.map(named) };
+}
+
+export async function evaluate(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+  await context(db, tenant, actor.id, 'evaluate');
+  const conversation = uuid(body.conversationId);
+  const scores = body.scores as Record<string, unknown> | undefined;
+  const values = criteria.map((key) => scores?.[key]);
+  if (!scores || typeof scores !== 'object' || values.some((value) => !Number.isInteger(value) || (value as number) < 1 || (value as number) > 5)) {
+    reject(400, 'invalid_scores');
+  }
+  const notes = body.notes ?? '';
+  if (typeof notes !== 'string' || notes.length > 1000) reject(400, 'invalid_input');
+  await enterTenant(db, tenant);
+  const { rows: [target] } = await db.query(`SELECT status, assigned_user_id FROM dashboard.conversations
+    WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenant, conversation]);
+  if (!target) reject(404, 'conversation_not_found');
+  if (target.status !== 'closed' || !target.assigned_user_id) reject(409, 'not_ready_for_review');
+  if (target.assigned_user_id === actor.id) reject(403, 'forbidden');
+  const { rows: [created] } = await db.query(`INSERT INTO dashboard.evaluations
+      (tenant_id, conversation_id, agent_id, reviewer_id, greeting, accuracy, compliance, empathy, resolution, notes)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    ON CONFLICT (tenant_id, conversation_id) DO NOTHING RETURNING id`,
+    [tenant, conversation, target.assigned_user_id, actor.id, ...values, (notes as string).trim()]);
+  if (!created) reject(409, 'already_evaluated');
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'quality.evaluate', correlation, created.id);
+  return { id: created.id };
+}
+
+export async function performance(db: Client, tenant: string, actor: Actor) {
+  await context(db, tenant, actor.id, 'performance');
+  const agents = await roster(db, tenant, true);
+  await enterTenant(db, tenant);
+  const stateOf = await humanStates(db, tenant);
+  const { rows: work } = await db.query(`SELECT assigned_user_id AS id, count(*)::int AS handled,
+      count(*) FILTER (WHERE status = 'closed')::int AS closed,
+      round(avg(handle_seconds))::int AS "handleSeconds"
+    FROM dashboard.conversations WHERE tenant_id = $1 AND assigned_user_id IS NOT NULL GROUP BY assigned_user_id`, [tenant]);
+  const { rows: scores } = await db.query(`SELECT e.agent_id AS id, count(*)::int AS evaluations,
+      round(avg(${scoreSql}))::int AS score
+    FROM dashboard.evaluations e WHERE e.tenant_id = $1 GROUP BY e.agent_id`, [tenant]);
+  const workOf = new Map(work.map((row) => [row.id as string, row]));
+  const scoreOf = new Map(scores.map((row) => [row.id as string, row]));
+  return agents.map((agent) => {
+    const done = workOf.get(agent.id);
+    const quality = scoreOf.get(agent.id);
+    return {
+      id: agent.id, subject: agent.subject, state: stateOf.get(agent.id)?.state ?? 'offline',
+      handled: done?.handled ?? 0, closed: done?.closed ?? 0, handleSeconds: done?.handleSeconds ?? null,
+      score: quality?.score ?? null, evaluations: quality?.evaluations ?? 0
+    };
+  });
+}

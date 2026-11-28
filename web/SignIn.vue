@@ -15,6 +15,12 @@ const groups: { label: string; accounts: Account[] }[] = [
     { user: 'beacon-admin', detail: 'Administrator on the Enterprise plan', scope: 'Beacon' },
     { user: 'invitee', detail: 'No memberships until an invitation is accepted', scope: 'None' }
   ] },
+  { label: 'Northstar call center', accounts: [
+    { user: 'ns-manager', detail: 'Manager: call dashboard, quality and team performance', scope: 'Northstar' },
+    { user: 'ns-quality', detail: 'Quality analyst who scores closed calls', scope: 'Northstar' },
+    { user: 'ns-agent', detail: 'Agent who takes calls and sets their status', scope: 'Northstar' },
+    { user: 'ns-admin', detail: 'Administrator of the call center workspace', scope: 'Northstar' }
+  ] },
   { label: 'Platform staff', accounts: [
     { user: 'provisioner', detail: 'Creates workspaces, no tenant access', scope: 'Platform' },
     { user: 'subscription-admin', detail: 'Assigns plans, suspends and restores', scope: 'Platform' },
