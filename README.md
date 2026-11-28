@@ -28,7 +28,7 @@ Re-running the seed rotates demo passwords and ends those accounts’ sessions. 
 
 ## Walkthrough
 
-1. Sign in as `jordan`. Atlas Support shows Agent, Starter and assigned conversations. Beacon CX shows Supervisor, Enterprise, Analytics and Exports.
+1. Sign in as `jordan`. The `…` button beside the username lists every seeded demo account and fills the username. Passwords still come from the seed output. Atlas Support shows Agent, Starter and assigned conversations. Beacon CX shows Supervisor, Enterprise, Analytics and Exports.
 2. In Beacon, request a report. Refresh the export list and download the CSV when ready.
 3. As `provisioner`, create a workspace, then create its bootstrap invitation for `invitee`. Sign in as `invitee` in another browser context and accept the token. As `subscription-admin`, assign an active plan to enable the workspace.
 4. Sign in as `atlas-agent` and open a previously copied Beacon link. The app denies the route while retaining access to Atlas.

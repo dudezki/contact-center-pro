@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import SignIn from './SignIn.vue';
+import Icon from './Icon.vue';
 import { api, ApiError, type Catalog, type Context, type Conversation, type Count, type Grant, type Identity, type Member, type Report, type Workspace } from './api';
 
 const person = ref<Identity>();
@@ -24,6 +26,7 @@ const dirty = ref(false);
 let lastRoute = location.pathname + location.search;
 let accessTimer: number | undefined;
 let checkingAccess = false;
+let signingOut = false;
 const main = ref<HTMLElement>();
 const pending = ref<AbortController>();
 const loadingSection = ref(false);
@@ -52,6 +55,7 @@ const describe = (reason: unknown) => reason instanceof ApiError ? reason.messag
 function resetContent() {
   counts.value = []; queues.value = []; records.value = []; reports.value = []; members.value = [];
   invitationToken.value = ''; bootstrapId.value = ''; memberForm.value = { invitee: '', role: 'agent' };
+  filter.value = 'all';
 }
 
 function showError(reason: unknown) {
@@ -99,6 +103,7 @@ async function loadSection(controller: AbortController) {
 }
 
 async function route(moveFocus = false) {
+  const previous = view.value;
   pending.value?.abort();
   const controller = new AbortController();
   pending.value = controller;
@@ -156,8 +161,14 @@ async function route(moveFocus = false) {
       }
     }
   } catch (reason) {
-    if (!controller.signal.aborted) { view.value = 'error'; showError(reason); }
+    if (!controller.signal.aborted) {
+      view.value = 'error';
+      showError(reason);
+      // A missing session on first load or right after sign-out is the normal signed-out state, not an expiry.
+      if (reason instanceof ApiError && reason.status === 401 && (signingOut || previous === 'loading' || previous === 'login')) error.value = '';
+    }
   } finally {
+    signingOut = false;
     if (!controller.signal.aborted) {
       loadingSection.value = false;
       if (moveFocus) { await nextTick(); main.value?.focus(); }
@@ -196,6 +207,7 @@ async function logout() {
   await run(async () => {
     if (!canLeave()) return;
     await api('/api/sign-out','POST');
+    signingOut = true;
     exportRequests.clear();
     dirty.value = false;
     navigate('/');
@@ -359,6 +371,44 @@ async function recheckAccess() {
   }
 }
 
+const filter = ref<'all'|'open'|'pending'|'closed'>('all');
+const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports'];
+const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !current.value.modules.includes(item)));
+const visibleRecords = computed(() => filter.value === 'all' ? records.value : records.value.filter((item) => item.status === filter.value));
+const recordTotals = computed(() => ({
+  all: records.value.length,
+  open: records.value.filter((item) => item.status === 'open').length,
+  pending: records.value.filter((item) => item.status === 'pending').length,
+  closed: records.value.filter((item) => item.status === 'closed').length
+}));
+const share = (count: number) => total.value ? Math.round(count / total.value * 100) : 0;
+const resolved = computed(() => share(statusTotals.value.find((item) => item.status === 'closed')?.count ?? 0));
+const queueTotal = computed(() => queues.value.reduce((sum, item) => sum + item.count, 0));
+const donut = computed(() => {
+  let offset = 25;
+  return statusTotals.value.map((item) => {
+    const length = total.value ? item.count / total.value * 100 : 0;
+    const segment = { status: item.status, length, offset };
+    offset -= length;
+    return segment;
+  });
+});
+const activeSeats = computed(() => members.value.filter((member) => member.active).length);
+const monogram = (name: string) => name.split(/\s+/).filter(Boolean).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
+const tone = (id: string) => [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
+const assigneeName = (id: string | null) => members.value.find((member) => member.id === id)?.subject ?? 'Unassigned';
+function ago(value: string) {
+  const minutes = Math.round((Date.now() - Date.parse(value)) / 60_000);
+  if (!Number.isFinite(minutes)) return '';
+  if (minutes < 60) return `${Math.max(1, minutes)}m ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
+}
+const stamp = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : '';
+const platformLabels: Record<string, string> = {
+  provisioner: 'Tenant Provisioner', subscription_admin: 'Subscription Administrator', platform_admin: 'Platform Administrator'
+};
+
 const historyChanged = () => {
   if (canLeave()) void route(true);
   else history.pushState(null, '', lastRoute);
@@ -382,172 +432,318 @@ onBeforeUnmount(() => {
 });
 </script>
 
+
 <template>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="top">
-    <a class="wordmark" :href="person ? '/?choose=1' : '/'" @click.prevent="navigate(person ? '/?choose=1' : '/')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
-    <div v-if="person" class="top-actions">
-      <label v-if="workspaces.length" class="workspace-select">
+
+  <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
+
+  <div v-else-if="view === 'workspace' && current" class="shell">
+    <aside class="rail">
+      <a class="wordmark rail-brand" href="/?choose=1" @click.prevent="navigate('/?choose=1')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
+      <label class="switcher">
+        <span class="chip-mono" :class="'tone-' + tone(current.id)" aria-hidden="true">{{ monogram(current.displayName) }}</span>
         <span class="sr-only">Switch workspace</span>
-        <select :value="current?.id ?? ''" @change="navigate('/workspaces/' + ($event.target as HTMLSelectElement).value + '/overview')">
-          <option value="" disabled>Choose workspace</option>
+        <select :value="current.id" @change="navigate('/workspaces/' + ($event.target as HTMLSelectElement).value + '/overview')">
           <option v-for="item in workspaces" :key="item.id" :value="item.id">{{ item.displayName }}</option>
         </select>
+        <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
       </label>
-      <button class="secondary" type="button" :disabled="busy" @click="logout">Sign out</button>
-    </div>
-  </header>
-
-  <div v-if="view === 'workspace' && current" class="layout">
-    <aside class="sidebar">
-      <div class="workspace-meta"><strong>{{ current.displayName }}</strong><span>{{ title(current.role) }} · {{ title(current.plan) }}</span></div>
       <nav aria-label="Workspace">
         <a v-for="item in sections" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
-          @click.prevent="navigate('/workspaces/' + current.id + '/' + item)">{{ title(item) }}</a>
-        <a v-if="person?.platform.length" href="/platform" @click.prevent="navigate('/platform')">Platform console</a>
+          @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ title(item) }}</a>
+        <a v-if="person?.platform.length" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
       </nav>
-    </aside>
-    <main id="main" ref="main" tabindex="-1" class="content">
-      <div class="section-heading">
-        <h1>{{ title(section) }}</h1>
-        <a v-if="section === 'overview' && sections.includes('conversations')" class="text-action" :href="'/workspaces/' + current.id + '/conversations'" @click.prevent="navigate('/workspaces/' + current.id + '/conversations')">Open conversations <span aria-hidden="true">→</span></a>
+      <div class="plan-card">
+        <p class="plan-name">{{ title(current.plan) }} plan</p>
+        <p class="plan-meta">Up to {{ current.seats }} active members</p>
+        <ul v-if="lockedModules.length" class="plan-locked" aria-label="Not included in this plan">
+          <li v-for="item in lockedModules" :key="item"><Icon name="lock" />{{ title(item) }}</li>
+        </ul>
+        <p v-else class="plan-meta">Every module is included.</p>
       </div>
-      <p v-if="error" class="alert" role="alert">{{ error }} <button class="secondary" @click="route()">Retry</button></p>
-      <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-      <p v-if="loadingSection" role="status">Loading {{ section }}…</p>
-      <template v-else-if="section === 'overview' || section === 'analytics'">
-        <dl v-if="!error" class="metrics">
-          <div><dt>Total conversations</dt><dd>{{ total }}</dd></div>
-          <div v-for="item in statusTotals" :key="item.status"><dt>{{ title(item.status) }}</dt><dd :class="{ 'metric-open': item.status === 'open' && item.count }">{{ item.count }}</dd></div>
-        </dl>
-        <section v-if="!error" class="queue-load" aria-labelledby="queue-counts">
-          <h2 id="queue-counts">Queue workload</h2>
-          <table v-if="queues.length">
-            <thead><tr><th scope="col">Queue</th><th scope="col" class="numeric">Conversations</th></tr></thead>
-            <tbody><tr v-for="queue in queues" :key="queue.name">
-              <td>{{ queue.name }}</td>
-              <td class="numeric"><span class="queue-value"><meter aria-hidden="true" min="0" :max="largestQueue" :value="queue.count"></meter><strong>{{ queue.count }}</strong></span></td>
+      <div class="rail-user">
+        <span class="avatar" aria-hidden="true">{{ person?.subject.slice(0,1).toUpperCase() }}</span><span class="rail-name">{{ person?.subject }}</span>
+        <button class="ghost icon-button" type="button" aria-label="Sign out" title="Sign out" :disabled="busy" @click="logout"><Icon name="out" /></button>
+      </div>
+    </aside>
+
+    <div class="stage">
+      <header class="stage-head">
+        <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ title(section) }}</span></p>
+        <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ title(current.role) }} · {{ title(current.plan) }}</p>
+      </header>
+
+      <main id="main" ref="main" tabindex="-1" class="content">
+        <div class="page-head">
+          <div>
+            <h1>{{ title(section) }}</h1>
+            <p v-if="section === 'overview'" class="subtitle">{{ current.role === 'agent' ? 'Counts include only the conversations assigned to you.' : 'Current workload across every queue in this workspace.' }}</p>
+            <p v-else-if="section === 'analytics'" class="subtitle">How conversations are distributed by status and queue.</p>
+            <p v-else-if="section === 'conversations'" class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned to you' : 'in this workspace' }}</p>
+            <p v-else-if="section === 'exports'" class="subtitle">CSV snapshots of conversation totals. Only you can download the reports you request.</p>
+            <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access.</p>
+          </div>
+          <a v-if="section === 'overview' && sections.includes('conversations')" class="text-action" :href="'/workspaces/' + current.id + '/conversations'" @click.prevent="navigate('/workspaces/' + current.id + '/conversations')">Open inbox <Icon name="arrow" /></a>
+          <div v-else-if="section === 'exports'" class="actions">
+            <button class="ghost" type="button" @click="route()">Refresh</button>
+            <button class="primary" type="button" :disabled="busy" @click="requestExport">Request report</button>
+          </div>
+        </div>
+
+        <p v-if="error" class="alert" role="alert">{{ error }} <button class="ghost small" @click="route()">Retry</button></p>
+        <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+
+        <div v-if="loadingSection" class="skeleton" role="status"><span class="sr-only">Loading {{ section }}…</span><i></i><i></i><i></i></div>
+
+        <template v-else-if="section === 'overview' && !error">
+          <dl class="kpis">
+            <div class="kpi kpi-open"><dt>Open</dt><dd>{{ statusTotals[0].count }}</dd><span class="kpi-note">waiting on the team</span></div>
+            <div class="kpi"><dt>Pending</dt><dd>{{ statusTotals[1].count }}</dd><span class="kpi-note">waiting on the customer</span></div>
+            <div class="kpi"><dt>Closed</dt><dd>{{ statusTotals[2].count }}</dd><span class="kpi-note">of {{ total }} total</span></div>
+            <div class="kpi"><dt>Resolved</dt><dd>{{ resolved }}<small>%</small></dd><span class="kpi-note">closed share</span></div>
+          </dl>
+          <div v-if="total" class="mix" aria-hidden="true">
+            <span v-for="item in statusTotals" :key="item.status" :class="'seg-' + item.status" :style="{ flexGrow: item.count }"></span>
+          </div>
+          <section class="block" aria-labelledby="queue-counts">
+            <div class="block-head"><h2 id="queue-counts">Queue workload</h2><span>{{ queues.length }} {{ queues.length === 1 ? 'queue' : 'queues' }}</span></div>
+            <ul v-if="queues.length" class="bars">
+              <li v-for="queue in queues" :key="queue.name">
+                <span class="bar-label">{{ queue.name }}</span>
+                <span class="bar-track" aria-hidden="true"><span :style="{ width: (queue.count / largestQueue * 100) + '%' }"></span></span>
+                <strong>{{ queue.count }}</strong>
+              </li>
+            </ul>
+            <p v-else class="empty">No conversations yet. New conversations will appear here once they reach a queue.</p>
+          </section>
+        </template>
+
+        <template v-else-if="section === 'analytics' && !error">
+          <div class="analytics">
+            <section class="block" aria-labelledby="status-share">
+              <div class="block-head"><h2 id="status-share">Status share</h2><span>{{ total }} conversations</span></div>
+              <div class="donut-row">
+                <svg class="donut" viewBox="0 0 42 42" aria-hidden="true">
+                  <circle class="donut-base" cx="21" cy="21" r="15.915" />
+                  <circle v-for="item in donut" :key="item.status" :class="'ring-' + item.status" cx="21" cy="21" r="15.915"
+                    :stroke-dasharray="item.length + ' ' + (100 - item.length)" :stroke-dashoffset="item.offset" />
+                  <text x="21" y="22.5">{{ resolved }}%</text>
+                </svg>
+                <table class="legend">
+                  <thead><tr><th scope="col">Status</th><th scope="col" class="numeric">Count</th><th scope="col" class="numeric">Share</th></tr></thead>
+                  <tbody><tr v-for="item in statusTotals" :key="item.status">
+                    <td><span class="swatch" :class="'seg-' + item.status" aria-hidden="true"></span>{{ title(item.status) }}</td>
+                    <td class="numeric">{{ item.count }}</td><td class="numeric">{{ share(item.count) }}%</td>
+                  </tr></tbody>
+                </table>
+              </div>
+            </section>
+            <section class="block" aria-labelledby="queue-share">
+              <div class="block-head"><h2 id="queue-share">Queue share</h2><span>{{ queues.length }} {{ queues.length === 1 ? 'queue' : 'queues' }}</span></div>
+              <table v-if="queues.length" class="legend">
+                <thead><tr><th scope="col">Queue</th><th scope="col" class="numeric">Conversations</th><th scope="col" class="numeric">Share</th></tr></thead>
+                <tbody><tr v-for="queue in queues" :key="queue.name">
+                  <td>{{ queue.name }}</td><td class="numeric">{{ queue.count }}</td>
+                  <td class="numeric">{{ queueTotal ? Math.round(queue.count / queueTotal * 100) : 0 }}%</td>
+                </tr></tbody>
+              </table>
+              <p v-else class="empty">No conversations are available to analyze.</p>
+            </section>
+          </div>
+        </template>
+
+        <template v-else-if="section === 'conversations'">
+          <div v-if="records.length" class="filters" role="group" aria-label="Filter by status">
+            <button v-for="key in (['all','open','pending','closed'] as const)" :key="key" type="button" class="filter" :aria-pressed="filter === key" @click="filter = key">
+              {{ key === 'all' ? 'All' : title(key) }}<span>{{ recordTotals[key] }}</span>
+            </button>
+          </div>
+          <div v-if="visibleRecords.length" class="table-wrap"><table class="inbox">
+            <thead><tr>
+              <th scope="col">Conversation</th><th scope="col">Queue</th><th scope="col" class="hide-sm">Opened</th>
+              <th scope="col">Status</th><th v-if="current.role === 'admin'" scope="col">Assignee</th>
+            </tr></thead>
+            <tbody><tr v-for="record in visibleRecords" :key="record.id">
+              <td><span class="subject">{{ record.subject }}</span><span class="meta"><span class="mono">#{{ record.id.slice(0,8) }}</span><span class="show-sm">{{ ago(record.openedAt) }}</span></span></td>
+              <td><span class="queue-tag">{{ record.queue }}</span></td>
+              <td class="hide-sm muted"><time :datetime="record.openedAt" :title="stamp(record.openedAt)">{{ ago(record.openedAt) }}</time></td>
+              <td>
+                <span v-if="current.permissions.includes('update')" class="status-select" :class="'is-' + record.status">
+                  <select :aria-label="'Status for ' + record.id.slice(0,8)" :value="record.status" :disabled="busy" @change="saveStatus($event,record)">
+                    <option v-for="status in ['open','pending','closed']" :key="status" :value="status">{{ title(status) }}</option>
+                  </select>
+                </span>
+                <span v-else class="status" :class="'is-' + record.status">{{ title(record.status) }}</span>
+              </td>
+              <td v-if="current.role === 'admin'">
+                <select class="plain-select" :aria-label="'Assignee for ' + record.id.slice(0,8)" :title="assigneeName(record.assignedUserId)" :value="record.assignedUserId ?? ''" :disabled="busy" @change="saveAssignment($event,record)">
+                  <option value="">Unassigned</option>
+                  <option v-for="member in members" :key="member.id" :value="member.id">{{ member.subject }}</option>
+                </select>
+              </td>
             </tr></tbody>
-          </table>
-          <p v-else class="empty-row">No conversations are available.</p>
-        </section>
-      </template>
-      <template v-else-if="section === 'conversations'">
-        <p class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned' : 'visible' }}</p>
-        <div v-if="records.length" class="table-wrap"><table class="conversation-table">
-          <thead><tr><th scope="col">Conversation</th><th scope="col" class="queue-column">Queue</th><th scope="col">Status</th><th v-if="current.role === 'admin'" scope="col">Assignee</th></tr></thead>
-          <tbody><tr v-for="record in records" :key="record.id">
-            <td><strong>{{ record.subject }}</strong><br><small class="mono">{{ record.id.slice(0,8) }}</small><small class="queue-mobile">{{ record.queue }}</small></td><td class="queue-column">{{ record.queue }}</td>
-            <td><select v-if="current.permissions.includes('update')" :aria-label="'Status for ' + record.id.slice(0,8)" :value="record.status" :disabled="busy" @change="saveStatus($event,record)">
-              <option v-for="status in ['open','pending','closed']" :key="status" :value="status">{{ title(status) }}</option>
-            </select><span v-else>{{ title(record.status) }}</span></td>
-            <td v-if="current.role === 'admin'">
-              <select :aria-label="'Assignee for ' + record.id.slice(0,8)" :value="record.assignedUserId ?? ''" :disabled="busy" @change="saveAssignment($event,record)">
-                <option value="">Unassigned</option>
-                <option v-for="member in members" :key="member.id" :value="member.id">{{ member.subject }}</option>
-              </select>
-            </td>
-          </tr></tbody>
-        </table></div>
-        <p v-else-if="!error" class="panel">No conversations are available.</p>
-      </template>
-      <template v-else-if="section === 'exports'">
-        <p class="subtitle">Download conversation totals as CSV.</p>
-        <div class="actions"><button :disabled="busy" @click="requestExport">Request report</button><button class="secondary" @click="route()">Refresh</button></div>
-        <ul v-if="reports.length" class="panel list"><li v-for="report in reports" :key="report.id">
-          <span>Report {{ report.id.slice(0,8) }} · {{ title(report.status) }}</span>
-          <a v-if="report.status === 'ready'" :href="path('exports/' + report.id + '/download')" download>Download CSV</a>
-        </li></ul>
-        <p v-else-if="!error" class="panel">No reports requested.</p>
-      </template>
-      <template v-else-if="section === 'members'">
-        <p class="subtitle">Invite members and manage workspace access. Plan limit: {{ current.seats }} active members.</p>
-        <form class="panel inline-form" @input="dirty = true" @submit.prevent="saveSettings">
-          <label>Workspace name<input v-model="workspaceName" maxlength="100" required></label>
-          <button class="secondary" :disabled="busy">Save name</button>
-        </form>
-        <form class="panel inline-form" @input="dirty = true" @submit.prevent="issueInvite(false)">
-          <label>Demo username<input v-model="memberForm.invitee" required></label>
-          <label>Role<select v-model="memberForm.role"><option v-for="role in ['admin','supervisor','agent','viewer']" :key="role" :value="role">{{ title(role) }}</option></select></label>
-          <button :disabled="busy">Create invitation</button>
-          <label v-if="invitationToken">Invitation token<input readonly :value="invitationToken"></label>
-        </form>
-        <ul class="panel list"><li v-for="member in members" :key="member.id">
-          <form class="inline-form" @input="dirty = true" @submit.prevent="changeMember(member,$event)">
-            <strong>{{ member.subject }}</strong>
-            <label>Role<select name="role" :value="member.role"><option v-for="role in ['admin','supervisor','agent','viewer']" :key="role" :value="role">{{ title(role) }}</option></select></label>
-            <label class="check"><input name="active" type="checkbox" :checked="member.active" :disabled="!member.active"> Active</label>
-            <button class="secondary" :disabled="busy || !member.active">Save access</button>
-          </form>
-        </li></ul>
-      </template>
-    </main>
+          </table></div>
+          <p v-else-if="records.length" class="empty">No {{ filter }} conversations right now.</p>
+          <p v-else-if="!error" class="empty">No conversations are available. {{ current.role === 'agent' ? 'Nothing is assigned to you yet.' : '' }}</p>
+        </template>
+
+        <template v-else-if="section === 'exports'">
+          <ul v-if="reports.length" class="rows">
+            <li v-for="report in reports" :key="report.id">
+              <span class="row-main"><strong>Conversation totals</strong><span class="mono">#{{ report.id.slice(0,8) }}</span></span>
+              <span class="status" :class="'is-' + report.status">{{ title(report.status) }}</span>
+              <a v-if="report.status === 'ready'" class="text-action" :href="path('exports/' + report.id + '/download')" download>Download CSV</a>
+              <span v-else class="muted row-action">{{ report.status === 'queued' ? 'Generating' : 'Request again' }}</span>
+            </li>
+          </ul>
+          <p v-else-if="!error" class="empty">No reports yet. Request one to get a CSV of conversation totals by status.</p>
+        </template>
+
+        <template v-else-if="section === 'members'">
+          <div class="seat-meter">
+            <p><strong>{{ activeSeats }}</strong> of {{ current.seats }} seats in use</p>
+            <span class="bar-track" aria-hidden="true"><span :style="{ width: Math.min(100, activeSeats / current.seats * 100) + '%' }"></span></span>
+          </div>
+          <div class="cards">
+            <form class="card" @input="dirty = true" @submit.prevent="saveSettings">
+              <h2>Workspace</h2>
+              <label>Workspace name<input v-model="workspaceName" maxlength="100" required></label>
+              <button class="ghost" :disabled="busy">Save name</button>
+            </form>
+            <form class="card" @input="dirty = true" @submit.prevent="issueInvite(false)">
+              <h2>Invite a member</h2>
+              <div class="pair">
+                <label>Demo username<input v-model="memberForm.invitee" required spellcheck="false"></label>
+                <label>Role<select v-model="memberForm.role"><option v-for="role in ['admin','supervisor','agent','viewer']" :key="role" :value="role">{{ title(role) }}</option></select></label>
+              </div>
+              <button class="primary" :disabled="busy">Create invitation</button>
+              <label v-if="invitationToken">Invitation token<input class="mono" readonly :value="invitationToken" @focus="($event.target as HTMLInputElement).select()"></label>
+            </form>
+          </div>
+          <section class="block" aria-labelledby="member-list">
+            <div class="block-head"><h2 id="member-list">People</h2><span>{{ members.length }} total</span></div>
+            <ul class="rows members">
+              <li v-for="member in members" :key="member.id" :class="{ inactive: !member.active }">
+                <form class="member-form" @input="dirty = true" @submit.prevent="changeMember(member,$event)">
+                  <span class="row-main"><span class="avatar" aria-hidden="true">{{ member.subject.slice(0,1).toUpperCase() }}</span><strong>{{ member.subject }}</strong><span v-if="member.id === person?.id" class="muted">You</span></span>
+                  <label><span class="sr-only">Role for {{ member.subject }}</span><select name="role" :value="member.role"><option v-for="role in ['admin','supervisor','agent','viewer']" :key="role" :value="role">{{ title(role) }}</option></select></label>
+                  <label class="check"><input name="active" type="checkbox" :checked="member.active" :disabled="!member.active"> Active</label>
+                  <button class="ghost small" :disabled="busy || !member.active">Save access</button>
+                </form>
+              </li>
+            </ul>
+          </section>
+        </template>
+      </main>
+    </div>
   </div>
 
-  <main v-else id="main" ref="main" tabindex="-1" class="standalone" :class="{ narrow: view === 'login' }">
-    <p v-if="view === 'loading'" role="status">Loading workspace…</p>
-    <template v-if="view === 'login'">
-      <h1>Sign in</h1><p class="subtitle">Use a local demo account to open your workspace.</p>
-      <form class="panel stack" @submit.prevent="login">
-        <label>Username<input v-model="signIn.user" autocomplete="username" required maxlength="100"></label>
-        <label>Password<input v-model="signIn.password" autocomplete="current-password" type="password" required maxlength="256"></label>
-        <button :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
-      </form>
-    </template>
-    <template v-if="view === 'select' || view === 'error'">
-      <h1>{{ view === 'error' ? 'Workspace unavailable' : 'Your workspaces' }}</h1>
-      <ul v-if="workspaces.length" class="panel list">
-        <li v-for="item in workspaces" :key="item.id"><a :href="'/workspaces/' + item.id + '/overview'" @click.prevent="navigate('/workspaces/' + item.id + '/overview')">{{ item.displayName }}</a>
-          <span>{{ item.available ? title(item.role) : 'Pending or suspended' }}</span></li>
-      </ul>
-      <p v-else-if="view === 'select'" class="subtitle">You have no workspace memberships.</p>
-      <div v-if="view === 'error'" class="actions"><button class="secondary" @click="route()">Retry</button><a href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a></div>
-      <a v-if="person?.platform.length" href="/platform" @click.prevent="navigate('/platform')">Open platform console</a>
-      <form v-if="person" class="panel inline-form" @input="dirty = true" @submit.prevent="acceptInvite">
-        <label>Invitation token<input v-model="invitation" required></label><button :disabled="busy">Accept invitation</button>
-      </form>
-    </template>
-    <template v-if="view === 'platform'">
-      <h1>Platform console</h1>
-      <div v-if="person?.platform.includes('provisioner')" class="platform-grid">
-        <form class="panel stack" @input="dirty = true" @submit.prevent="createTenant">
-          <h2>Create workspace</h2><label>Name<input v-model="provisionForm.name" required maxlength="100"></label>
-          <label>Slug<input v-model="provisionForm.slug" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64"></label>
-          <button :disabled="busy">Create workspace</button>
-        </form>
-        <form class="panel stack" @input="dirty = true" @submit.prevent="issueInvite(true)">
-          <h2>Invite first administrator</h2><label>Workspace ID<input v-model="bootstrapForm.tenant" required></label>
-          <label>Demo username<input v-model="bootstrapForm.invitee" required></label><button :disabled="busy">Create invitation</button>
-          <label v-if="invitationToken">Invitation token<input readonly :value="invitationToken"></label>
-          <button v-if="bootstrapId" class="secondary" :disabled="busy" type="button" @click="cancelInvitation">Cancel invitation</button>
-        </form>
+  <template v-else>
+    <header class="top">
+      <a class="wordmark" :href="person ? '/?choose=1' : '/'" @click.prevent="navigate(person ? '/?choose=1' : '/')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
+      <div v-if="person" class="top-actions">
+        <label v-if="workspaces.length" class="switcher compact">
+          <span class="sr-only">Switch workspace</span>
+          <select :value="''" @change="navigate('/workspaces/' + ($event.target as HTMLSelectElement).value + '/overview')">
+            <option value="" disabled>Choose workspace</option>
+            <option v-for="item in workspaces" :key="item.id" :value="item.id">{{ item.displayName }}</option>
+          </select>
+          <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
+        </label>
+        <span class="muted hide-sm">{{ person.subject }}</span>
+        <button class="ghost" type="button" :disabled="busy" @click="logout">Sign out</button>
       </div>
-      <template v-if="person?.platform.includes('subscription_admin')">
-        <h2>Subscriptions</h2>
-        <ul class="panel list"><li v-for="item in catalog" :key="item.id">
-          <form class="inline-form" @input="dirty = true" @submit.prevent="changeSubscription(item,$event)">
-            <strong>{{ item.displayName }}</strong>
-            <label>Plan<select name="plan" :value="item.plan ?? 'starter'"><option v-for="plan in ['starter','professional','enterprise']" :key="plan" :value="plan">{{ title(plan) }}</option></select></label>
-            <label>Status<select name="status" :value="item.status ?? 'active'"><option value="active">Active</option><option value="suspended">Suspended</option></select></label>
-            <button class="secondary" :disabled="busy">Save subscription</button>
+    </header>
+
+    <main id="main" ref="main" tabindex="-1" class="standalone">
+      <div v-if="view === 'loading'" class="skeleton" role="status"><span class="sr-only">Loading workspace…</span><i></i><i></i><i></i></div>
+
+      <template v-if="view === 'select' || view === 'error'">
+        <div class="page-head">
+          <div>
+            <h1>{{ view === 'error' ? 'Workspace unavailable' : 'Your workspaces' }}</h1>
+            <p class="subtitle">{{ view === 'error' ? 'This page is outside what your account can open right now. Choose a workspace you can access.' : workspaces.length ? 'Pick where you are working. Each workspace has its own role, plan and data.' : 'You are not a member of any workspace yet.' }}</p>
+          </div>
+          <div v-if="view === 'error'" class="actions"><button class="ghost" @click="route()">Retry</button><a class="text-action" href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a></div>
+        </div>
+        <ul v-if="workspaces.length" class="tiles">
+          <li v-for="item in workspaces" :key="item.id">
+            <a class="tile" :class="{ off: !item.available }" :href="'/workspaces/' + item.id + '/overview'" @click.prevent="navigate('/workspaces/' + item.id + '/overview')">
+              <span class="chip-mono large" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span>
+              <span class="tile-name">{{ item.displayName }}</span>
+              <span class="tile-meta">{{ item.available ? title(item.role) : 'Pending or suspended' }}</span>
+            </a>
+          </li>
+        </ul>
+        <div class="cards">
+          <form v-if="person" class="card" @input="dirty = true" @submit.prevent="acceptInvite">
+            <h2>Have an invitation?</h2>
+            <label>Invitation token<input v-model="invitation" class="mono" required spellcheck="false"></label>
+            <button class="primary" :disabled="busy">Accept invitation</button>
           </form>
-        </li></ul>
+          <div v-if="person?.platform.length" class="card">
+            <h2>Platform staff</h2>
+            <p class="muted">{{ person.platform.map((item) => platformLabels[item] ?? item).join(', ') }}</p>
+            <a class="text-action" href="/platform" @click.prevent="navigate('/platform')">Open platform console <Icon name="arrow" /></a>
+          </div>
+        </div>
       </template>
-      <template v-if="person?.platform.includes('platform_admin')">
-        <h2>Platform grants</h2>
-        <form class="panel inline-form" @input="dirty = true" @submit.prevent="changeGrant">
-          <label>Demo username<input v-model="grantForm.user" required></label>
-          <label>Grant<select v-model="grantForm.role"><option value="provisioner">Tenant Provisioner</option><option value="subscription_admin">Subscription Administrator</option><option value="platform_admin">Platform Administrator</option></select></label>
-          <label class="check"><input v-model="grantForm.active" type="checkbox"> Active</label>
-          <button :disabled="busy">Save grant</button>
-        </form>
-        <ul class="panel list"><li v-for="grant in grants" :key="grant.subject + grant.role">
-          <strong>{{ grant.subject }}</strong><span>{{ grant.role.replaceAll('_',' ') }} · {{ grant.active ? 'Active' : 'Inactive' }}</span>
-        </li></ul>
+
+      <template v-if="view === 'platform'">
+        <div class="page-head">
+          <div><h1>Platform console</h1><p class="subtitle">Platform actions never grant access to a workspace's data.</p></div>
+          <a class="text-action" href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a>
+        </div>
+        <div v-if="person?.platform.includes('provisioner')" class="cards">
+          <form class="card" @input="dirty = true" @submit.prevent="createTenant">
+            <h2>Create workspace</h2>
+            <label>Name<input v-model="provisionForm.name" required maxlength="100"></label>
+            <label>Slug<input v-model="provisionForm.slug" class="mono" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" spellcheck="false"></label>
+            <button class="primary" :disabled="busy">Create workspace</button>
+          </form>
+          <form class="card" @input="dirty = true" @submit.prevent="issueInvite(true)">
+            <h2>Invite first administrator</h2>
+            <label>Workspace ID<input v-model="bootstrapForm.tenant" class="mono" required spellcheck="false"></label>
+            <label>Demo username<input v-model="bootstrapForm.invitee" required spellcheck="false"></label>
+            <button class="primary" :disabled="busy">Create invitation</button>
+            <label v-if="invitationToken">Invitation token<input class="mono" readonly :value="invitationToken" @focus="($event.target as HTMLInputElement).select()"></label>
+            <button v-if="bootstrapId" class="ghost" :disabled="busy" type="button" @click="cancelInvitation">Cancel invitation</button>
+          </form>
+        </div>
+        <section v-if="person?.platform.includes('subscription_admin')" class="block" aria-labelledby="subscriptions">
+          <div class="block-head"><h2 id="subscriptions">Subscriptions</h2><span>{{ catalog.length }} workspaces</span></div>
+          <ul class="rows">
+            <li v-for="item in catalog" :key="item.id">
+              <form class="member-form" @input="dirty = true" @submit.prevent="changeSubscription(item,$event)">
+                <span class="row-main"><span class="chip-mono" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span><strong>{{ item.displayName }}</strong></span>
+                <label>Plan<select name="plan" :value="item.plan ?? 'starter'"><option v-for="plan in ['starter','professional','enterprise']" :key="plan" :value="plan">{{ title(plan) }}</option></select></label>
+                <label>Status<select name="status" :value="item.status ?? 'active'"><option value="active">Active</option><option value="suspended">Suspended</option></select></label>
+                <button class="ghost small" :disabled="busy">Save subscription</button>
+              </form>
+            </li>
+          </ul>
+        </section>
+        <section v-if="person?.platform.includes('platform_admin')" class="block" aria-labelledby="grants">
+          <div class="block-head"><h2 id="grants">Platform grants</h2><span>{{ grants.length }} grants</span></div>
+          <form class="card inline" @input="dirty = true" @submit.prevent="changeGrant">
+            <label>Demo username<input v-model="grantForm.user" required spellcheck="false"></label>
+            <label>Grant<select v-model="grantForm.role"><option value="provisioner">Tenant Provisioner</option><option value="subscription_admin">Subscription Administrator</option><option value="platform_admin">Platform Administrator</option></select></label>
+            <label class="check"><input v-model="grantForm.active" type="checkbox"> Active</label>
+            <button class="primary" :disabled="busy">Save grant</button>
+          </form>
+          <ul class="rows">
+            <li v-for="grant in grants" :key="grant.subject + grant.role">
+              <span class="row-main"><span class="avatar" aria-hidden="true">{{ grant.subject.slice(0,1).toUpperCase() }}</span><strong>{{ grant.subject }}</strong></span>
+              <span class="muted">{{ platformLabels[grant.role] ?? grant.role }}</span>
+              <span class="status" :class="grant.active ? 'is-ready' : 'is-canceled'">{{ grant.active ? 'Active' : 'Inactive' }}</span>
+            </li>
+          </ul>
+        </section>
       </template>
-      <a href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a>
-    </template>
-    <p v-if="error" class="alert" role="alert">{{ error }}</p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-  </main>
+
+      <p v-if="error && view !== 'loading'" class="alert" role="alert">{{ error }}</p>
+      <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    </main>
+  </template>
 </template>

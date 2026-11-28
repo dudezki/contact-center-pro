@@ -4,7 +4,7 @@ The dashboard follows the global UI engineering requirements and this project's 
 
 | Surface | Loading | Empty or restricted | Recovery |
 | --- | --- | --- | --- |
-| Sign-in | Submit acknowledges sign-in and blocks duplicate requests. | Expired sessions clear protected views. | Re-enter credentials and continue to the requested route. |
+| Sign-in | Submit acknowledges sign-in and blocks duplicate requests. The demo account picker opens downward, or upward when the space below is short, and supports arrow keys, Home, End, Enter and Escape. It fills only the username. | Expired sessions clear protected views. | Re-enter credentials and continue to the requested route. |
 | Workspace selection | Membership and identity load before workspace content. | No-membership accounts see invitation acceptance and any granted platform actions. | Select a current membership or accept an invitation. |
 | Workspace modules | A navigation aborts the preceding requests and clears old content. | Empty sections explain the missing data. Denied or suspended routes show a neutral page. | Retry or switch to a workspace that is available. |
 | Conversations | Status and assignment changes wait for server confirmation. | Agents see only assigned conversations. Read-only roles see plain status text. | Retry failed changes. |

@@ -1,0 +1,172 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+
+const user = defineModel<string>('user', { required: true });
+const password = defineModel<string>('password', { required: true });
+defineProps<{ busy: boolean; error: string }>();
+const emit = defineEmits<{ submit: [] }>();
+
+type Account = { user: string; detail: string; scope: string };
+const groups: { label: string; accounts: Account[] }[] = [
+  { label: 'Workspace operators', accounts: [
+    { user: 'jordan', detail: 'Agent in Atlas, Supervisor in Beacon', scope: '2 workspaces' },
+    { user: 'atlas-agent', detail: 'Agent, assigned conversations only', scope: 'Atlas' },
+    { user: 'atlas-admin', detail: 'Administrator on the Starter plan', scope: 'Atlas' },
+    { user: 'beacon-admin', detail: 'Administrator on the Enterprise plan', scope: 'Beacon' },
+    { user: 'invitee', detail: 'No memberships until an invitation is accepted', scope: 'None' }
+  ] },
+  { label: 'Platform staff', accounts: [
+    { user: 'provisioner', detail: 'Creates workspaces, no tenant access', scope: 'Platform' },
+    { user: 'subscription-admin', detail: 'Assigns plans, suspends and restores', scope: 'Platform' },
+    { user: 'platform-admin', detail: 'Manages platform grants', scope: 'Platform' }
+  ] }
+];
+const accounts = groups.flatMap((group) => group.accounts);
+
+const open = ref(false);
+const upward = ref(false);
+const maxHeight = ref(440);
+const active = ref(0);
+const picker = ref<HTMLElement>();
+const trigger = ref<HTMLButtonElement>();
+const passwordField = ref<HTMLInputElement>();
+const options = ref<HTMLElement[]>([]);
+
+async function show() {
+  const bounds = trigger.value?.getBoundingClientRect();
+  if (bounds) {
+    const below = innerHeight - bounds.bottom;
+    upward.value = below < 420 && bounds.top > below;
+    // Keep the whole menu on screen: the dropup opens above the label, the dropdown below the field.
+    maxHeight.value = Math.max(180, Math.min(440, (upward.value ? bounds.top - 32 : below) - 16));
+  }
+  active.value = Math.max(0, accounts.findIndex((item) => item.user === user.value.trim().toLowerCase()));
+  open.value = true;
+  await nextTick();
+  options.value[active.value]?.focus();
+}
+
+function hide(returnFocus = true) {
+  open.value = false;
+  if (returnFocus) trigger.value?.focus();
+}
+
+async function choose(account: Account) {
+  user.value = account.user;
+  open.value = false;
+  await nextTick();
+  passwordField.value?.focus();
+}
+
+function move(step: number) {
+  active.value = (active.value + step + accounts.length) % accounts.length;
+  options.value[active.value]?.focus();
+}
+
+function keydown(event: KeyboardEvent) {
+  const keys: Record<string, () => void> = {
+    ArrowDown: () => move(1),
+    ArrowUp: () => move(-1),
+    Home: () => move(-active.value),
+    End: () => move(accounts.length - 1 - active.value),
+    Enter: () => void choose(accounts[active.value]),
+    ' ': () => void choose(accounts[active.value]),
+    Escape: () => hide()
+  };
+  if (event.key === 'Tab') { hide(false); return; }
+  const action = keys[event.key];
+  if (action) { event.preventDefault(); action(); }
+}
+
+function outside(event: PointerEvent) {
+  if (open.value && !picker.value?.contains(event.target as Node)) hide(false);
+}
+onMounted(() => document.addEventListener('pointerdown', outside));
+onBeforeUnmount(() => document.removeEventListener('pointerdown', outside));
+const index = (account: Account) => accounts.indexOf(account);
+</script>
+
+<template>
+  <div class="auth">
+    <section class="promo" aria-labelledby="promo-title">
+      <div class="promo-top">
+        <span class="wordmark light"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</span>
+        <span class="promo-tag">Local synthetic environment</span>
+      </div>
+
+      <div class="promo-body">
+        <p class="eyebrow">Multi-tenant operations</p>
+        <h2 id="promo-title" class="promo-title">Every client floor runs behind its own wall.</h2>
+        <p class="promo-lede">One account can work several client workspaces. Each one brings its own role, plan and queues, and the server checks all three again on every request.</p>
+
+        <figure class="floors" aria-label="Example: jordan's two workspaces">
+          <div class="floor">
+            <div class="floor-head"><span class="chip-mono tone-0">AS</span><div><strong>Atlas Support</strong><span>Agent · Starter</span></div></div>
+            <ul>
+              <li><span>Account support</span><b>4</b></li>
+              <li><span>Order support</span><b>4</b></li>
+            </ul>
+            <p class="floor-mods"><span>Overview</span><span>Conversations</span><span class="off">Analytics</span><span class="off">Exports</span></p>
+          </div>
+          <div class="floor-switch" aria-hidden="true"><span>jordan</span><svg viewBox="0 0 48 12"><path d="M0 6h44m0 0-5-4m5 4-5 4" /></svg></div>
+          <div class="floor">
+            <div class="floor-head"><span class="chip-mono tone-2">BC</span><div><strong>Beacon CX</strong><span>Supervisor · Enterprise</span></div></div>
+            <ul>
+              <li><span>Priority care</span><b>4</b></li>
+              <li><span>Technical support</span><b>4</b></li>
+            </ul>
+            <p class="floor-mods"><span>Overview</span><span>Conversations</span><span>Analytics</span><span>Exports</span></p>
+          </div>
+          <figcaption>Switching workspace changes the menu, the data and the allowed actions together. Nothing from the previous workspace stays on screen.</figcaption>
+        </figure>
+      </div>
+
+      <ol class="principles">
+        <li><b>01</b><strong>Isolated by row</strong><span>PostgreSQL row security scopes every query to one tenant.</span></li>
+        <li><b>02</b><strong>Roles per workspace</strong><span>Platform grants never open a tenant, and tenant roles never open the platform.</span></li>
+        <li><b>03</b><strong>Plans enforced on the server</strong><span>A downgrade removes modules and cancels reports on the next request.</span></li>
+      </ol>
+    </section>
+
+    <main id="main" tabindex="-1" class="auth-panel">
+      <div class="auth-form-wrap">
+        <h1>Sign in</h1>
+        <p class="subtitle">Use a local demo account. Nothing here touches real customers.</p>
+
+        <form class="auth-form" @submit.prevent="emit('submit')">
+          <div ref="picker" class="picker">
+            <label for="sign-in-user">Username</label>
+            <div class="field-group">
+              <input id="sign-in-user" v-model="user" autocomplete="username" required maxlength="100" spellcheck="false" autocapitalize="none">
+              <button ref="trigger" type="button" class="dots" aria-label="Choose a demo account" aria-haspopup="listbox"
+                :aria-expanded="open" aria-controls="demo-accounts" @click="open ? hide() : show()" @keydown.down.prevent="show">
+                <span aria-hidden="true"><i></i><i></i><i></i></span>
+              </button>
+            </div>
+            <div v-if="open" id="demo-accounts" class="picker-menu" :class="{ up: upward }" :style="{ maxHeight: maxHeight + 'px' }" role="listbox" aria-label="Demo accounts" @keydown="keydown">
+              <template v-for="group in groups" :key="group.label">
+                <p class="picker-group" aria-hidden="true">{{ group.label }}</p>
+                <div v-for="account in group.accounts" :key="account.user" :ref="(element) => { if (element) options[index(account)] = element as HTMLElement; }"
+                  role="option" tabindex="-1" class="picker-option" :aria-selected="user.trim().toLowerCase() === account.user"
+                  @click="choose(account)" @focus="active = index(account)">
+                  <span class="picker-user">{{ account.user }}</span>
+                  <span class="picker-scope">{{ account.scope }}</span>
+                  <span class="picker-detail">{{ account.detail }}</span>
+                </div>
+              </template>
+            </div>
+          </div>
+          <div class="field">
+            <label for="sign-in-password">Password</label>
+            <input id="sign-in-password" ref="passwordField" v-model="password" autocomplete="current-password" type="password" required maxlength="256">
+          </div>
+          <p v-if="error" class="alert" role="alert">{{ error }}</p>
+          <button class="primary wide" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
+        </form>
+
+        <p class="auth-hint">Passwords come from <code>scripts/seed.ts</code>. The seed prints them once and rotates them on every run.</p>
+      </div>
+      <p class="auth-foot">Synthetic data only. Live voice is planned for Milestone 4.</p>
+    </main>
+  </div>
+</template>

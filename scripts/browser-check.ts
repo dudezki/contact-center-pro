@@ -23,6 +23,14 @@ try {
   const page = await desktop.newPage();
   const failures: string[] = [];
   page.on('pageerror', (error) => failures.push(error.message));
+  await page.goto(origin + '/');
+  assert.equal(await page.getByRole('alert').count(), 0);
+  await page.getByRole('button', { name: 'Choose a demo account' }).click();
+  await page.getByRole('option', { name: /beacon-admin/ }).waitFor();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.getByLabel('Username').inputValue(), 'atlas-agent');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('autocomplete')), 'current-password');
   await login(page,'jordan');
   await page.getByRole('heading', { name: 'Your workspaces' }).waitFor();
   await page.getByRole('link', { name: 'Beacon CX' }).click();
@@ -92,7 +100,7 @@ try {
   await small.getByRole('heading', { name: 'Sign in' }).waitFor();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access and sign-out.');
 } finally {
   await browser.close();
 }
