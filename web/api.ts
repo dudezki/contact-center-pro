@@ -12,12 +12,18 @@ export type CallFloor = {
   agents: CallAgent[]; calls: Call[]; queues: CallQueue[];
   totals: { inbound: number; outbound: number; answered: number; ai: number; abandoned: number; inboundAnswered: number; withinTarget: number; averageTalk: number | null };
 };
+export type BargeView = {
+  serverTime: string;
+  call: { id: string; direction: 'inbound' | 'outbound'; status: string; kind: 'human' | 'ai' | null; agent: string; customer: string;
+    queue: string; createdAt: string; answeredAt: string | null; endedAt: string | null; bargedAt: string | null; live: boolean };
+  transcript: { speaker: 'caller' | 'agent'; text: string; at: string }[];
+};
 export type Scores = { greeting: number; accuracy: number; compliance: number; empathy: number; resolution: number };
 export type Evaluation = Scores & { id: string; conversationId: string; subject: string; queue: string; channel: string;
   agentId: string; agent: string; reviewer: string; score: number; notes: string; createdAt: string };
 export type Reviewable = { id: string; subject: string; queue: string; channel: string; agentId: string; agent: string; handleSeconds: number | null; openedAt: string };
 export type Campaign = {
-  id: string; name: string; direction: 'inbound' | 'outbound'; status: 'draft' | 'active' | 'paused' | 'completed';
+  id: string; slug: string; name: string; direction: 'inbound' | 'outbound'; status: 'draft' | 'active' | 'paused' | 'completed';
   agentMode: 'ai' | 'human' | 'blended'; number: string | null; pacing: number | null; queueId: string; queue: string;
   aiAgent: string | null; prospectList: string | null; createdBy: string; createdAt: string; manager: string; agents: number; teams: string[]; canEdit: boolean;
   contacts: number; pending: number; dialing: number; connected: number; noAnswer: number;
@@ -25,29 +31,116 @@ export type Campaign = {
 };
 export type CampaignBoard = { canManage: boolean; campaigns: Campaign[]; queues: { id: string; name: string }[]; aiAgents: { id: string; name: string; purpose: string }[]; prospectLists: { id: string; name: string; callable: number }[] };
 export type PersonRef = { id: string; name: string };
-export type CampaignContact = { id: string; personId: string; name: string; company: string | null; phone: string; status: string; attempts: number; updatedAt: string; leadStatus: LeadStatus | null };
+export type CampaignContact = { id: string; personId: string; personSlug: string; name: string; company: string | null; phone: string; status: string; attempts: number; updatedAt: string; leadStatus: LeadStatus | null };
 export type CampaignDetail = {
-  campaign: { id: string; name: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; agentMode: Campaign['agentMode']; number: string | null; pacing: number | null;
+  campaign: { id: string; slug: string; name: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; agentMode: Campaign['agentMode']; number: string | null; pacing: number | null;
     queue: string; aiAgent: string | null; prospectList: string | null; createdAt: string; manager: PersonRef; managerId: string };
-  canEdit: boolean; canChangeManager: boolean; agents: PersonRef[]; teams: string[]; contacts: CampaignContact[];
+  canEdit: boolean; canChangeManager: boolean; agents: PersonRef[]; teams: string[]; contacts: CampaignContact[]; setup: CampaignSetup;
   options: { managers: PersonRef[]; agents: PersonRef[]; teams: { id: string; name: string; members: string[] }[] };
+};
+// How a campaign is worked: the agent script, the AI persona and the ideal customer profile. Version 0 means never saved.
+export type CampaignSetup = {
+  objective: string; opening: string; script: string; questions: string[]; objections: { objection: string; response: string }[];
+  closing: string; disclosure: string;
+  personaName: string; personaTone: 'professional' | 'friendly' | 'consultative' | 'direct' | 'empathetic'; personaLanguage: string;
+  personaInstructions: string; guardrails: string; handoff: string;
+  industries: string[]; companySizes: string[]; regions: string[]; jobTitles: string[];
+  painPoints: string; valueProposition: string; disqualifiers: string;
+  version: number; updatedBy: string | null; updatedAt: string | null;
 };
 export type Segment = 'consumer' | 'small_business' | 'enterprise';
 export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'converted' | 'lost';
 export type Person = {
-  id: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
+  id: string; slug: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
   doNotCall: boolean; source: string; owner: string | null; createdAt: string; leadStatus: LeadStatus | null; lists: number; lastCalled: string | null;
 };
 export type ProspectList = { id: string; name: string; createdBy: string; createdAt: string; people: number; callable: number; leads: number; campaigns: number };
 export type Prospect = { id: string; name: string; company: string | null; title: string | null; segment: Segment };
 export type Lead = {
-  id: string; status: LeadStatus; source: string; createdAt: string; updatedAt: string; owner: string | null;
-  personId: string; name: string; company: string | null; title: string | null; segment: Segment; phone: string; campaign: string | null;
+  id: string; slug: string; status: LeadStatus; source: string; createdAt: string; updatedAt: string; owner: string | null;
+  personId: string; personSlug: string; name: string; company: string | null; title: string | null; segment: Segment; phone: string; campaign: string | null;
 };
 export type AgentPerformance = { id: string; subject: string; state: string; handled: number; closed: number; handleSeconds: number | null; score: number | null; evaluations: number };
 export type Count = { status: string; count: number };
 export type Report = { id: string; status: string };
-export type Member = { id: string; subject: string; role: string; active: boolean };
+export type Member = { id: string; subject: string; slug?: string; role: string; active: boolean };
+
+// Settings, Integrations (admins only). Keys are write-only: responses carry only the last four characters.
+export type LlmProvider = 'anthropic' | 'openai' | 'google' | 'ollama';
+export type LlmIntegration = {
+  provider: LlmProvider; label: string; keyRequired: boolean; customEndpoint: boolean; models: string[] | null; suggestedModel: string;
+  configured: boolean; model: string | null; endpoint: string | null; hasKey: boolean; keyHint: string | null;
+  active: boolean; updatedAt: string | null; updatedBy: string | null;
+};
+export type IntegrationsView = {
+  secretStorage: boolean; active: LlmProvider | 'platform';
+  platform: { available: boolean; label: string; model: string };
+  providers: LlmIntegration[];
+};
+// Data providers for contact enrichment, served by the enrichment module.
+export type DataSource = {
+  provider: string; label: string; kind: 'native' | 'external'; enabled: boolean; mode: 'sandbox' | 'live';
+  hasKey: boolean; keyHint: string | null; updatedAt: string | null;
+};
+export type DataSourcesView = { canConfigure: boolean; secretStorage: boolean; sources: DataSource[] };
+
+// Quick view: profile pages opened by slug, and drawers for summarized rows opened by id.
+export type EnrichmentField = 'email' | 'company' | 'title' | 'location' | 'industry' | 'company_size' | 'linkedin_url' | 'website';
+export type EnrichmentSources = {
+  canEnrich: boolean; canConfigure: boolean; secretStorage: boolean;
+  sources: { provider: string; label: string; kind: 'native' | 'external'; description: string; enabled: boolean;
+    mode: 'native' | 'sandbox' | 'live'; hasKey: boolean; keyHint: string | null; updatedAt: string | null }[];
+};
+export type EnrichmentRun = {
+  id: string; provider: string; label: string; mode: 'native' | 'sandbox' | 'live'; status: 'previewed' | 'applied';
+  people: number; matched: number; applied: number | null; createdAt: string; expiresAt: string; appliedAt: string | null;
+  contacts: { id: string; slug: string; name: string;
+    fields: { field: EnrichmentField; current: string | null; proposed: string; confidence: number; decision: string }[] }[];
+};
+export type ContactProfile = {
+  canManage: boolean;
+  person: { id: string; slug: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
+    doNotCall: boolean; source: string; owner: string | null; createdAt: string; updatedAt: string;
+    location: string | null; industry: string | null; companySize: string | null; linkedinUrl: string | null; website: string | null; enrichedAt: string | null };
+  enrichment: { field: EnrichmentField; from: string | null; to: string; source: string; mode: 'native' | 'sandbox' | 'live'; by: string | null; at: string }[];
+  leads: { id: string; slug: string; status: LeadStatus; source: string; campaign: string | null; owner: string | null; createdAt: string; updatedAt: string }[];
+  campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; campaignStatus: Campaign['status']; status: string; attempts: number; updatedAt: string }[];
+  lists: { id: string; name: string }[];
+  canNote: boolean;
+  activity: ContactActivity[];
+};
+export type ContactActivity = {
+  kind: 'note' | 'call' | 'conversation' | 'campaign' | 'lead' | 'created'; id: string; at: string; title: string;
+  detail: string | null; by: string | null; status: string | null; body?: string; score?: number | null;
+  call?: { direction: 'inbound' | 'outbound'; agentKind: 'human' | 'ai' | null; talkSeconds: number | null }; slug?: string | null;
+};
+export type LeadProfile = {
+  canManage: boolean;
+  lead: { id: string; slug: string; status: LeadStatus; source: string; ownerId: string | null; owner: string | null; createdAt: string; updatedAt: string; campaign: string | null; campaignSlug: string | null;
+    personSlug: string; name: string; company: string | null; title: string | null; segment: Segment; doNotCall: boolean; phone: string };
+  history: { slug: string; status: LeadStatus; source: string; createdAt: string; updatedAt: string }[];
+  owners: PersonRef[];
+};
+export type SlugRef = { name: string; slug: string | null };
+export type MemberProfile = {
+  member: { id: string; subject: string; slug: string; role: string; active: boolean; you: boolean };
+  reportsTo: SlugRef | null; reports: { name: string; slug: string; role: string; active: boolean }[]; teams: string[];
+  campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; manages: boolean }[];
+  work: { assigned: number; open: number; pending: number; closed: number; handleSeconds: number | null };
+  quality: { evaluations: number; score: number | null };
+  aiAgents: { name: string; purpose: string }[];
+};
+export type ConversationDetail = Conversation & { handleSeconds: number | null; assignee: string | null;
+  evaluation: (Scores & { score: number; notes: string; reviewer: string | null; createdAt: string }) | null };
+export type CallDetail = { serverTime: string; id: string; direction: 'inbound' | 'outbound'; status: string; kind: 'human' | 'ai' | null; customer: string; queue: string;
+  campaign: string | null; campaignSlug: string | null; createdAt: string; answeredAt: string | null; endedAt: string | null; bargedAt: string | null;
+  waitSeconds: number | null; talkSeconds: number | null; agent: string | null; agentDetail: string | null; bargedBy: string | null };
+export type ListDetail = { id: string; name: string; createdBy: string | null; createdAt: string;
+  people: { slug: string; name: string; company: string | null; segment: Segment; doNotCall: boolean; leadStatus: LeadStatus | null }[];
+  campaigns: { name: string; slug: string; status: Campaign['status'] }[] };
+export type AgentDetail = { id: string; name: string; slug: string | null; reportsTo: string | null; teams: string[];
+  channels: { channel: string; handled: number; closed: number; handleSeconds: number | null }[];
+  scorecards: { id: string; subject: string; score: number; createdAt: string }[] };
 export type Grant = { subject: string; role: string; active: boolean };
 export type Catalog = { id: string; displayName: string; plan: string | null; status: string | null; revision: number };
 
@@ -70,13 +163,14 @@ const messages: Record<string,string> = {
   already_barged: 'Another manager has already joined this call.',
   not_barged: 'You are not on this call.',
   call_not_found: 'That call is no longer on the floor.',
-  invalid_name: 'Give the campaign a name of up to 80 characters.',
+  invalid_name: 'Enter a name: up to 80 characters for a campaign, 120 for a contact.',
   invalid_number: 'Enter the phone number callers dial, using digits, spaces, brackets or dashes.',
   invalid_pacing: 'Set between 1 and 20 lines.',
   invalid_prospect_list: 'Choose a prospect list.',
   invalid_phone: 'Enter a phone number of at least 7 digits, using digits, spaces, brackets or dashes.',
   invalid_email: 'Enter a valid email address or leave it empty.',
   invalid_contact: 'Check the contact details and try again.',
+  invalid_note: 'Write a note of up to 2,000 characters.',
   invalid_segment: 'Choose a segment.',
   invalid_people: 'Choose between 1 and 300 people for the list.',
   person_exists: 'A contact with this phone number already exists.',
@@ -91,6 +185,13 @@ const messages: Record<string,string> = {
   no_contacts: 'This campaign has no contacts left to dial.',
   queue_in_use: 'Another live inbound campaign already uses this queue. Pause it first.',
   campaign_not_found: 'That campaign no longer exists.',
+  not_found: 'Nothing exists at this address. It may have been typed wrong.',
+  invalid_owner: 'Choose an active admin, manager or supervisor as the owner.',
+  reinvite_required: 'Members without access come back through a new invitation.',
+  invalid_membership: 'Choose a role.',
+  member_not_found: 'That member is not in this workspace.',
+  agent_not_found: 'That agent is no longer active in this workspace.',
+  conversation_not_found: 'That conversation is not available to you.',
   not_campaign_manager: 'Only this campaign’s manager or an admin can change it.',
   invalid_manager: 'Choose an active manager or admin.',
   invalid_agents: 'Choose active agents from this workspace.',
@@ -102,8 +203,44 @@ const messages: Record<string,string> = {
   database_database_not_found: 'The configured database does not exist.',
   database_not_migrated_or_not_runtime_login: 'The database has not been set up yet. Redeploy so the build can apply the migrations.',
   database_unavailable: 'The dashboard cannot use its database right now. Retry in a moment.',
+  setup_changed: 'Someone saved this campaign’s setup after you opened it. Copy your changes, reload the page and apply them again.',
+  invalid_objections: 'Each objection needs what the caller says and the answer, up to 12.',
+  invalid_script: 'The call script can be up to 8,000 characters.',
   team_exists: 'A team with that name already exists.',
-  invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.'
+  assistant_unavailable: 'The assistant is not set up on this deployment yet.',
+  assistant_misconfigured: 'The assistant’s provider rejected its API key or model. An administrator can check it in Settings, Integrations.',
+  assistant_rate_limited: 'That’s a lot of questions in a minute. Wait a moment and ask again.',
+  assistant_busy: 'The assistant is busy right now. Try again in a moment.',
+  assistant_failed: 'The assistant could not answer just now. Try again.',
+  invalid_messages: 'That message is too long. Shorten it or start a new chat.',
+  invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.',
+  secret_storage_unavailable: 'This server cannot store API keys yet. Set INTEGRATIONS_SECRET in its environment and redeploy.',
+  api_key_required: 'Enter the API key for this provider.',
+  invalid_api_key: 'Paste the API key exactly as the provider shows it, without spaces.',
+  invalid_model: 'Enter the model name as the provider spells it.',
+  invalid_endpoint: 'Enter the server address, for example https://ollama.example.com.',
+  endpoint_https_required: 'The server address must start with https://.',
+  endpoint_unresolvable: 'That server address could not be found.',
+  endpoint_not_public: 'The server address must be reachable on the public internet, not a private or local network.',
+  integration_not_found: 'That provider is not set up for this workspace.',
+  integration_not_configured: 'Set up this provider before using it for the assistant.',
+  integration_key_unreadable: 'The saved key can no longer be read on this server. Enter it again.',
+  assistant_key_unreadable: 'The assistant’s saved API key can no longer be read. An administrator needs to enter it again.',
+  invalid_provider: 'Choose a provider.',
+  invalid_source: 'Choose a data provider.',
+  invalid_enrichment_people: 'Choose between 1 and 100 contacts to enrich.',
+  source_disabled: 'That data provider is turned off for this workspace.',
+  source_not_found: 'That data provider is not available.',
+  source_not_configurable: 'Data Hub is built in and needs no setup.',
+  source_key_required: 'Add the provider’s API key before switching to live mode.',
+  source_key_rejected: 'The provider rejected this workspace’s API key. An admin needs to update it in Settings.',
+  source_key_unreadable: 'The stored API key can no longer be read. An admin needs to enter it again in Settings.',
+  source_rate_limited: 'The provider is limiting requests right now. Try again in a minute.',
+  source_unavailable: 'The provider did not respond. Try again shortly, or use Data Hub.',
+  invalid_selection: 'Choose fields from this preview.',
+  run_not_found: 'That preview is no longer available. Look the contacts up again.',
+  run_applied: 'These results were already applied.',
+  preview_expired: 'This preview is more than 30 minutes old. Look the contacts up again.'
 };
 export class ApiError extends Error {
   constructor(status: number, code: string) {

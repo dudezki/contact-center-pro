@@ -1,0 +1,87 @@
+# Quick view and quick edit
+
+Every data table has a control column at the end of each row with up to two icon buttons:
+
+- **Magnifier (quick view).** Records with a full profile open their own page at a readable address. Summarized rows open the slide-out drawer.
+- **Pencil (quick edit).** This button appears only for roles that may change the record. It opens the same drawer with a short form.
+
+## Where each row opens
+
+| Table | Magnifier opens | Pencil (who sees it) |
+| --- | --- | --- |
+| Contacts, campaign contacts, prospect list people | Contact page `/workspaces/:id/contacts/:slug` | Contacts table and contact page: admins and managers (`crm_manage`) |
+| Leads | Lead page `/leads/:slug` | Admins and managers, open leads only |
+| Campaigns (inbound and outbound) | Campaign page `/campaigns/:slug` | No pencil: status and staffing stay on the campaign page |
+| Members | Member page `/members/:slug` (admins) | Admins, active members only |
+| Conversations | Drawer: status, queue, assignee, handle time, scorecard | Roles with `update`. The assignee field appears only with `assign` |
+| Live calls | Drawer: caller (masked), agent, queue, campaign, wait and talk time. It refreshes while the call is live | None |
+| Queues (Call dashboard) | Drawer: queue figures and its live calls, each with its own magnifier | None |
+| Scorecards | Drawer: breakdown, notes, reviewer, and a link to the conversation | None |
+| Prospect lists | Drawer: people (each links to their contact page) and the campaigns dialing the list | None |
+| Team performance | Drawer: channel breakdown, latest scorecards, teams, and a member profile link for admins | None |
+
+Overview and analytics legends are chart keys, not records, so they have no control column. The checkbox pickers used to build lists and add campaign contacts have none either, because opening a page there would lose the selection.
+
+## Slugs
+
+`db/migrations/009_slugs.sql` adds a `slug` column to `people`, `leads`, `campaigns` and `memberships`:
+
+- A slug is generated on insert by a trigger, from the name only: `full_name`, the campaign name, the lead's person, or the member's username. It is never generated from a phone number or email.
+- A slug is lowercase ASCII with hyphens, up to 60 characters. Common accented letters fold to plain letters, so "Rhéa" becomes `rhea`.
+- A slug is unique per tenant and table. The second "Ana Cruz" becomes `ana-cruz-2`. A transaction-level advisory lock on the base slug serializes concurrent inserts of the same name.
+- A slug never changes, even when the contact is renamed, so links keep working. Updating it raises an error.
+- Campaign links from before this change used the campaign id (`/campaigns/<uuid>`). The app looks the id up and replaces the address with the slug.
+
+A slug is not an access check. Every detail endpoint authorizes the caller first, with the same role, plan and workspace checks as the list the row came from. It then reads under the tenant-scoped role, so row-level security still applies. A slug from another workspace resolves to 404 or 403. Pages send `Referrer-Policy: no-referrer`, so names in addresses do not leak to other sites.
+
+## Endpoints
+
+| Method and path | Permission | Notes |
+| --- | --- | --- |
+| `GET contacts/:slug` | `crm` | Full phone, as on the Contacts list. Includes the `activity` timeline |
+| `GET leads/:slug` | `crm` | Masked phone. Returns `owners` for managers |
+| `GET campaigns/:slug` | `campaigns` | Agents see only the campaigns they work |
+| `GET members/:slug` | `members` | Admins |
+| `GET conversations/:id` | `conversations` | Agents see only their own conversations. The scorecard appears only with `quality` |
+| `GET calls/:id` | `calls` | Agents see only their own calls. The transcript stays in the barge panel |
+| `GET prospecting/:id` | `crm` | |
+| `GET performance/:userId` | `performance` | Active agents only |
+| `PATCH contacts/:id` | `crm_manage` | Optional `name`, `phone`, `email`, `company`, `title`, `segment` and `doNotCall`. Each is validated like a new contact. A phone number that belongs to another contact returns 409 |
+| `POST contacts/:id/notes` | `crm` | Plain-text `body`, 1 to 2,000 characters. Notes are never edited or deleted. Each one is audited as `person.note` |
+| `PATCH leads/:id` | `crm_manage` | Optional `status` and `ownerId`. The owner must be an active admin, manager or supervisor. Closed leads return 409 |
+
+Quick edit for conversations and members uses the existing `PATCH conversations/:id` and `PATCH members/:id`. The form sends only the fields that changed.
+
+## Drawer
+
+`web/QuickView.vue` is the shared drawer. The barge panel and every quick view and quick edit use it:
+
+- It slides in from the right edge and is a modal dialog. The page behind it is inert.
+- Escape, the close button or a tap outside it closes the drawer.
+- Focus moves to the close button when it opens and returns to the button that opened it when it closes.
+- With reduced motion turned on, it appears without sliding.
+- Closing quick edit with unsaved changes asks for confirmation first.
+
+## Tables on phones
+
+At 640 px wide and below, every data table shows each row as a card, so no table scrolls sideways. The `v-cards` directive (`web/cards.ts`) marks a table for this. It copies each column heading onto its cells as a label and sets explicit table roles, so screen readers still read the cells as a table after the CSS changes their layout.
+
+- The first cell is the card's title. The magnifier and pencil sit at its top right, and a selection checkbox at its top left.
+- Other cells show their column name above the value, two to a line. A cell holding only a control, such as a status dropdown or the Barge button, takes the full width.
+- Columns already hidden on small screens (`hide-sm`) stay hidden, and empty cells take no space.
+
+## Contact record page
+
+The contact page is a three-column record:
+
+- **About (left).** Phone, email, company, job title, segment, owner, calling preference, source, last contact and created date.
+- **Activity (center).** A note box and a timeline, newest first, with filters for notes, calls, conversations, and leads and campaigns. Calls and conversations open in the drawer, and leads and campaigns open their pages.
+- **Related (right).** Leads, campaigns and prospect lists.
+
+Below 1240 px, the related records move under About. On phones the three sections stack.
+
+`db/migrations/010_contact_activity.sql` adds `contact_notes` and a nullable `person_id` on `calls` and `conversations`. The migration fills in `calls.person_id` for campaign calls that already name their contact, and the dialer now sets it on new calls. Each kind of activity appears only for roles that can read it on its own page.
+
+## Sticky table headers
+
+In the content area, a table's header row sticks under the top bar while the page scrolls. A wrapper becomes a sideways scroller only when its table is wider than the page. `web/cards.ts` measures this and adds the `scrolls` class, and those tables keep a header that does not stick. On laptop widths (1180 px and below), the Contacts table hides its Segment and Owner columns so that it still fits.

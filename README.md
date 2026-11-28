@@ -52,6 +52,25 @@ The migration roles are cluster-wide, so use a database of its own (a Neon proje
 
 On Vercel there are no background timers. The export worker runs at most once a second and the simulator at most once every 4 seconds, just before an API request is answered, so reports and calls advance while someone is using the app. Sign-in rate limiting is kept per function instance.
 
+## Command Center assistant
+
+After sign-in, each workspace opens on the Command Center: a few live figures and a chat with an assistant that answers questions about the workspace using Claude (`claude-opus-5-5`, through the official `@anthropic-ai/sdk`).
+
+To turn it on for every workspace, set `ANTHROPIC_API_KEY` in the server environment (on Vercel: Project, Settings, Environment Variables, then redeploy). This is the platform default. A workspace admin can instead pick the workspace's own provider under **Settings, Integrations**: Anthropic (Claude Opus 5.5, Sonnet 5.5 or Haiku 5.5), OpenAI, Google AI, or a self-hosted Ollama server (public HTTPS only). Without either, the page still loads and the chat says the assistant is not set up. Never put a key in the repository or the browser. See docs/10-tenant-settings.md.
+
+Workspace keys are encrypted with AES-256-GCM using `INTEGRATIONS_SECRET` (any long random string). On Vercel, when it is unset, a key derived from the database owner password is used. Changing either makes saved keys unreadable, and admins enter them again.
+
+Contact enrichment ([docs/10-enrichment.md](docs/10-enrichment.md)) stores third-party API keys encrypted. Set `INTEGRATIONS_SECRET` (a long random string) in the server environment before saving a key; on Vercel it falls back to a value derived from the database owner password.
+
+Guardrails are enforced in `server/assistant.ts`, not by the prompt:
+
+- The caller must be an active member of the workspace with the `overview` permission, and is offered only the tools their role and plan allow.
+- Each tool call runs the same handler as the matching dashboard page, as the caller, in its own transaction, so permission checks and row-level security apply exactly as in the app. An agent sees only their own conversations, calls and scorecards.
+- All tools are read-only. Results sent to Claude leave out phone numbers, email addresses and internal ids, and are size-capped.
+- Requests are limited to 20 turns of 4,000 characters, 10 questions a minute per user (per function instance on Vercel), and each question is recorded in the audit log as `assistant.ask`.
+
+The check script points the assistant at a local stand-in for the Claude API and the OpenAI-compatible endpoints (`tests/mock-anthropic.ts`), so checks never call a real provider.
+
 ## Walkthrough
 
 1. Sign in as `jordan`. The `…` button beside the username lists every seeded demo account and fills the username. Passwords still come from the seed output. Atlas Support shows Agent, Starter and assigned conversations. Beacon CX shows Supervisor, Enterprise, Analytics and Exports.

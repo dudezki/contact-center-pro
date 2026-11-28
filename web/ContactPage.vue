@@ -1,0 +1,249 @@
+<script setup lang="ts">
+// A CRM contact's record page at /workspaces/:workspace/contacts/:slug. Only CRM roles can open it (the server
+// checks). Three columns on wide screens: the contact's details on the left, the activity timeline with notes in
+// the middle, and related records (leads, campaigns, lists) on the right. They stack on narrow screens.
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import Icon from './Icon.vue';
+import UiSelect, { type SelectOption } from './UiSelect.vue';
+import ProfileState from './ProfileState.vue';
+import type { QuickTarget } from './QuickDetails.vue';
+import { api, ApiError, type ContactActivity, type ContactProfile } from './api';
+import { ago, campaignLabels, enrichmentLabels, leadLabels, leadSources, segmentLabels, stamp } from './labels';
+
+const props = defineProps<{ tenant: string; slug: string }>();
+const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; edit: [target: { kind: 'contact'; slug: string }]; enrich: [people: { id: string; name: string }[]]; title: [name: string] }>();
+
+const data = ref<ContactProfile>();
+const problem = ref('');
+const missing = ref(false);
+const notice = ref('');
+const busy = ref(false);
+const draft = ref('');
+const noteProblem = ref('');
+const saving = ref(false);
+const filter = ref<'all' | 'notes' | 'calls' | 'conversations' | 'crm'>('all');
+let controller = new AbortController();
+
+const base = () => `/api/tenants/${props.tenant}`;
+const page = (section: string, slug = '') => `/workspaces/${props.tenant}/${section}${slug ? '/' + slug : ''}`;
+const callableOptions: SelectOption[] = [{ value: 'ok', label: 'Callable', dot: 'ink-closed' }, { value: 'dnc', label: 'Do not call', dot: 'ink-open' }];
+const contactStatus: Record<string, string> = { pending: 'To dial', dialing: 'Dialing', connected: 'Reached', no_answer: 'No answer', skipped: 'Do not call' };
+const sourceLabels: Record<string, string> = { manual: 'Added by hand', import: 'Import', inbound_call: 'Inbound call', referral: 'Referral' };
+const callStatus: Record<string, string> = { queued: 'Waiting', ringing: 'Ringing', active: 'Live', hold: 'On hold', wrap_up: 'Wrap-up', ended: 'Ended', abandoned: 'Abandoned' };
+const talkStatus: Record<string, string> = { open: 'Open', pending: 'Pending', closed: 'Closed' };
+const openLead = (status: string) => ['new', 'contacted', 'qualified'].includes(status);
+const noteLimit = 2000;
+
+const groups: Record<typeof filter.value, ContactActivity['kind'][] | null> = {
+  all: null, notes: ['note'], calls: ['call'], conversations: ['conversation'], crm: ['campaign', 'lead', 'created']
+};
+const filters = computed(() => ([['all', 'All'], ['notes', 'Notes'], ['calls', 'Calls'], ['conversations', 'Conversations'], ['crm', 'Leads and campaigns']] as const)
+  .map(([key, label]) => ({ key, label, count: count(key) })));
+const count = (key: typeof filter.value) => (data.value?.activity ?? []).filter((item) => !groups[key] || groups[key]!.includes(item.kind)).length;
+const shown = computed(() => (data.value?.activity ?? []).filter((item) => !groups[filter.value] || groups[filter.value]!.includes(item.kind)));
+const initials = computed(() => (data.value?.person.name ?? '').split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join(''));
+const lastTouch = computed(() => data.value?.activity.find((item) => item.kind === 'call' || item.kind === 'conversation'));
+
+function icon(item: ContactActivity) {
+  if (item.kind === 'call') return item.call?.direction === 'outbound' ? 'outbound' : 'inbound';
+  return { note: 'note', conversation: 'conversations', campaign: 'campaigns', lead: 'leads', created: 'contacts' }[item.kind] ?? 'note';
+}
+function badge(item: ContactActivity): [string, string] | null {
+  if (!item.status) return null;
+  // Ended calls are history (grey); a caller who hung up waiting needs attention; a live call is in progress.
+  if (item.kind === 'call') return [callStatus[item.status] ?? item.status, item.status === 'ended' ? 'is-canceled' : item.status === 'abandoned' ? 'is-open' : 'is-closed'];
+  if (item.kind === 'conversation') return [talkStatus[item.status] ?? item.status, 'is-' + item.status];
+  if (item.kind === 'lead') return [leadLabels[item.status as keyof typeof leadLabels] ?? item.status, 'lead-' + item.status];
+  if (item.kind === 'campaign') return [contactStatus[item.status] ?? item.status, 'contact-' + item.status];
+  return null;
+}
+function open(item: ContactActivity) {
+  if (item.kind === 'call') emit('quick', { kind: 'call', id: item.id });
+  else if (item.kind === 'conversation') emit('quick', { kind: 'conversation', id: item.id });
+  else if (item.kind === 'campaign' && item.slug) emit('navigate', page('campaigns', item.slug));
+  else if (item.kind === 'lead' && item.slug) emit('navigate', page('leads', item.slug));
+}
+const opens = (item: ContactActivity) => item.kind === 'call' || item.kind === 'conversation' || ((item.kind === 'campaign' || item.kind === 'lead') && !!item.slug);
+const openLabel = (item: ContactActivity) => item.kind === 'call' || item.kind === 'conversation' ? 'Quick view of ' + item.title : 'Open ' + (item.kind === 'lead' ? 'lead' : 'campaign ' + item.title);
+
+async function load() {
+  controller.abort(); controller = new AbortController();
+  try {
+    data.value = await api<ContactProfile>(`${base()}/contacts/${props.slug}`, 'GET', {}, controller.signal);
+    emit('title', data.value.person.name);
+    problem.value = ''; missing.value = false;
+  } catch (reason) {
+    if (controller.signal.aborted) return;
+    missing.value = reason instanceof ApiError && [403, 404].includes(reason.status);
+    problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
+  }
+}
+
+async function act(work: () => Promise<string>) {
+  if (busy.value) return;
+  busy.value = true; notice.value = ''; problem.value = '';
+  try { notice.value = await work(); await load(); }
+  catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  finally { busy.value = false; }
+}
+const setCallable = (value: string) => act(async () => {
+  const doNotCall = value === 'dnc';
+  await api(`${base()}/contacts/${data.value!.person.id}`, 'PATCH', { doNotCall });
+  return doNotCall ? 'Marked do not call. They leave every campaign that has not reached them.' : 'They can be called again.';
+});
+const makeLead = () => act(async () => {
+  await api(`${base()}/leads`, 'POST', { personId: data.value!.person.id });
+  return `${data.value!.person.name} is now a lead.`;
+});
+
+async function addNote() {
+  const body = draft.value.trim();
+  if (!body || saving.value || !data.value) return;
+  saving.value = true; noteProblem.value = '';
+  try {
+    await api(`${base()}/contacts/${data.value.person.id}/notes`, 'POST', { body });
+    draft.value = '';
+    if (filter.value !== 'all' && filter.value !== 'notes') filter.value = 'all';
+    await load();
+  } catch (reason) {
+    noteProblem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Your note was not saved.';
+  } finally { saving.value = false; }
+}
+function noteKey(event: KeyboardEvent) {
+  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void addNote(); }
+}
+
+onMounted(load);
+watch(() => props.slug, () => { draft.value = ''; filter.value = 'all'; void load(); });
+onBeforeUnmount(() => controller.abort());
+</script>
+
+<template>
+  <div class="page-head record-head">
+    <div class="record-title">
+      <p class="back"><a :href="page('contacts')" @click.prevent="emit('navigate', page('contacts'))">← All contacts</a></p>
+      <div class="record-name">
+        <span v-if="data" class="record-avatar" aria-hidden="true">{{ initials }}</span>
+        <div>
+          <h1>{{ data?.person.name ?? 'Contact' }}</h1>
+          <p v-if="data" class="subtitle">{{ [data.person.title, data.person.company].filter(Boolean).join(' · ') || segmentLabels[data.person.segment] }}</p>
+        </div>
+      </div>
+    </div>
+    <div v-if="data" class="actions">
+      <button v-if="data.canManage" class="ghost" type="button" @click="emit('edit', { kind: 'contact', slug: data.person.slug })"><Icon name="edit" />Edit</button>
+      <button v-if="data.canManage" class="ghost" type="button" @click="emit('enrich', [{ id: data.person.id, name: data.person.name }])"><Icon name="enrich" />Enrich</button>
+      <button v-if="data.canManage && !data.person.doNotCall && !data.leads.some((lead) => openLead(lead.status))" class="ghost" type="button" :disabled="busy" @click="makeLead">Make lead</button>
+      <span v-if="data.canManage" class="head-select with-dot" :class="data.person.doNotCall ? 'ink-open' : 'ink-closed'">
+        <UiSelect :model-value="data.person.doNotCall ? 'dnc' : 'ok'" :options="callableOptions" :disabled="busy" label="Calling preference" @change="setCallable" /></span>
+      <span v-else class="status" :class="data.person.doNotCall ? 'lead-lost' : 'lead-qualified'">{{ data.person.doNotCall ? 'Do not call' : 'Callable' }}</span>
+    </div>
+  </div>
+
+  <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page('contacts')" back-label="Back to contacts" @retry="load" @navigate="(url) => emit('navigate', url)" />
+  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+
+  <div v-if="data" class="record">
+    <section class="record-about" aria-labelledby="record-about">
+      <h2 id="record-about" class="record-label">About</h2>
+      <dl class="record-props">
+        <div><dt>Phone</dt><dd class="mono">{{ data.person.phone }}</dd></div>
+        <div><dt>Email</dt><dd class="wrap">{{ data.person.email ?? '–' }}</dd></div>
+        <div><dt>Company</dt><dd>{{ data.person.company ?? '–' }}</dd></div>
+        <div><dt>Job title</dt><dd>{{ data.person.title ?? '–' }}</dd></div>
+        <div><dt>Segment</dt><dd>{{ segmentLabels[data.person.segment] }}</dd></div>
+        <div><dt>Owner</dt><dd>{{ data.person.owner ?? 'Unassigned' }}</dd></div>
+        <div><dt>Calling</dt><dd>{{ data.person.doNotCall ? 'Do not call' : 'Callable' }}</dd></div>
+        <div><dt>Source</dt><dd>{{ sourceLabels[data.person.source] ?? data.person.source }}</dd></div>
+        <div><dt>Last contact</dt><dd>{{ lastTouch ? ago(lastTouch.at) : 'Never' }}</dd></div>
+        <div><dt>Created</dt><dd>{{ stamp(data.person.createdAt) }}</dd></div>
+        <div v-if="data.person.location"><dt>Location</dt><dd>{{ data.person.location }}</dd></div>
+        <div v-if="data.person.industry"><dt>Industry</dt><dd>{{ data.person.industry }}</dd></div>
+        <div v-if="data.person.companySize"><dt>Company size</dt><dd>{{ data.person.companySize }} employees</dd></div>
+        <div v-if="data.person.website"><dt>Website</dt><dd class="history-change"><a :href="data.person.website" target="_blank" rel="noopener noreferrer">{{ data.person.website.replace(/^https?:\/\//, '') }}</a></dd></div>
+        <div v-if="data.person.linkedinUrl"><dt>LinkedIn</dt><dd class="history-change"><a :href="data.person.linkedinUrl" target="_blank" rel="noopener noreferrer">{{ data.person.linkedinUrl.replace(/^https:\/\/(www\.)?linkedin\.com/, '') }}</a></dd></div>
+      </dl>
+      <template v-if="data.enrichment.length">
+        <div class="record-label-row section-gap"><h2 class="record-label">Enrichment history</h2><span>{{ data.person.enrichedAt ? ago(data.person.enrichedAt) : '' }}</span></div>
+        <ul class="related-list enrichment-history">
+          <li v-for="(item, index) in data.enrichment" :key="index">
+            <div><strong>{{ enrichmentLabels[item.field] }}</strong>
+              <span class="history-change"><span v-if="item.from" class="muted">{{ item.from }} → </span>{{ item.to }}</span>
+              <span class="meta"><span>{{ item.source }}</span><span v-if="item.mode === 'sandbox'">Sample data</span><span>{{ item.by ?? '–' }}</span><span>{{ stamp(item.at) }}</span></span></div>
+          </li>
+        </ul>
+      </template>
+    </section>
+
+    <section class="record-feed" aria-labelledby="record-activity">
+      <h2 id="record-activity" class="record-label">Activity</h2>
+      <form v-if="data.canNote" class="note-compose" @submit.prevent="addNote">
+        <label class="sr-only" for="contact-note">Add a note</label>
+        <textarea id="contact-note" v-model="draft" :maxlength="noteLimit" rows="2" placeholder="Add a note about this contact…" @keydown="noteKey"></textarea>
+        <div class="note-compose-foot">
+          <span class="hint" :class="{ warn: draft.length > noteLimit - 100 }">{{ draft.length > noteLimit - 300 ? `${noteLimit - draft.length} characters left` : 'Visible to everyone with CRM access. Notes can’t be edited.' }}</span>
+          <button class="primary small" :disabled="saving || !draft.trim()">{{ saving ? 'Saving…' : 'Save note' }}</button>
+        </div>
+        <p v-if="noteProblem" class="alert" role="alert">{{ noteProblem }}</p>
+      </form>
+      <div class="filters" role="group" aria-label="Show activity">
+        <button v-for="item in filters" :key="item.key" type="button" class="filter" :aria-pressed="filter === item.key" @click="filter = item.key">{{ item.label }} <span>{{ item.count }}</span></button>
+      </div>
+      <ol v-if="shown.length" class="timeline">
+        <li v-for="item in shown" :key="item.kind + item.id" :class="'tl-' + item.kind">
+          <span class="tl-mark" aria-hidden="true"><Icon :name="icon(item)" /></span>
+          <div class="tl-body">
+            <div class="tl-head">
+              <strong>{{ item.title }}</strong>
+              <span v-if="badge(item)" class="status" :class="badge(item)![1]">{{ badge(item)![0] }}</span>
+              <span v-if="item.kind === 'conversation' && item.score != null" class="tl-score">Score {{ item.score }}</span>
+            </div>
+            <p v-if="item.body" class="tl-text">{{ item.body }}</p>
+            <p v-if="item.detail" class="tl-detail">{{ item.detail }}</p>
+            <p class="tl-meta"><time :datetime="item.at" :title="stamp(item.at)">{{ ago(item.at) }}</time><template v-if="item.kind === 'note' && item.by"> · {{ item.by }}</template></p>
+          </div>
+          <component :is="item.kind === 'call' || item.kind === 'conversation' ? 'button' : 'a'" v-if="opens(item)" class="view-button"
+            :type="item.kind === 'call' || item.kind === 'conversation' ? 'button' : undefined"
+            :href="item.kind === 'campaign' ? page('campaigns', item.slug!) : item.kind === 'lead' ? page('leads', item.slug!) : undefined"
+            :aria-label="openLabel(item)" :data-tip="item.kind === 'call' || item.kind === 'conversation' ? 'Quick view' : 'Open'"
+            @click.prevent="open(item)"><Icon name="view" /></component>
+        </li>
+      </ol>
+      <p v-else class="empty">{{ filter === 'notes' ? 'No notes yet.' : 'Nothing here yet.' }}</p>
+    </section>
+
+    <aside class="record-related" aria-label="Related records">
+      <section aria-labelledby="related-leads">
+        <div class="record-label-row"><h2 id="related-leads" class="record-label">Leads</h2><span>{{ data.leads.length }}</span></div>
+        <ul v-if="data.leads.length" class="related-list">
+          <li v-for="lead in data.leads" :key="lead.id">
+            <div><a :href="page('leads', lead.slug)" @click.prevent="emit('navigate', page('leads', lead.slug))">{{ leadSources[lead.source] ?? lead.source }}</a>
+              <span class="meta"><span v-if="lead.campaign">{{ lead.campaign }}</span><span>{{ lead.owner ?? 'Unassigned' }}</span><span>opened {{ ago(lead.createdAt) }}</span></span></div>
+            <span class="status" :class="'lead-' + lead.status">{{ leadLabels[lead.status] }}</span>
+          </li>
+        </ul>
+        <p v-else class="related-empty">No leads yet.</p>
+      </section>
+      <section v-if="data.campaigns.length" aria-labelledby="related-campaigns">
+        <div class="record-label-row"><h2 id="related-campaigns" class="record-label">Campaigns</h2><span>{{ data.campaigns.length }}</span></div>
+        <ul class="related-list">
+          <li v-for="item in data.campaigns" :key="item.slug">
+            <div><a :href="page('campaigns', item.slug)" @click.prevent="emit('navigate', page('campaigns', item.slug))">{{ item.name }}</a>
+              <span class="meta"><span>{{ campaignLabels[item.campaignStatus] }}</span><span>{{ item.attempts }} {{ item.attempts === 1 ? 'attempt' : 'attempts' }}</span></span></div>
+            <span class="status" :class="'contact-' + item.status">{{ contactStatus[item.status] ?? item.status }}</span>
+          </li>
+        </ul>
+      </section>
+      <section aria-labelledby="related-lists">
+        <div class="record-label-row"><h2 id="related-lists" class="record-label">Prospect lists</h2><span>{{ data.lists.length }}</span></div>
+        <ul v-if="data.lists.length" class="related-list">
+          <li v-for="list in data.lists" :key="list.id">
+            <div><strong>{{ list.name }}</strong></div>
+            <button class="view-button" type="button" :aria-label="'Quick view of list ' + list.name" data-tip="Quick view" @click="emit('quick', { kind: 'list', id: list.id })"><Icon name="view" /></button>
+          </li>
+        </ul>
+        <p v-else class="related-empty">Not on any list.</p>
+      </section>
+    </aside>
+  </div>
+</template>

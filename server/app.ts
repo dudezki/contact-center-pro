@@ -5,11 +5,16 @@ import { resolve } from 'node:path';
 import { authenticate, hash, signIn } from './auth.ts';
 import { accept, cancelBootstrap, invite, membership, platformGrants, provision, subscribe, updateSettings, type Input } from './control.ts';
 import { audit, demoPassword, HttpError, reject, transaction, verifyRuntime } from './db.ts';
-import { context, platform, uuid } from './policy.ts';
-import { barge, calls, evaluate, performance, quality, setState } from './callcenter.ts';
-import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, updateCampaign } from './campaigns.ts';
+import { context, platform, slug, uuid } from './policy.ts';
+import { addContactNote, agentDetail, callDetail, contactProfile, conversationDetail, leadProfile, listDetail, memberProfile } from './details.ts';
+import { barge, bargeView, calls, evaluate, performance, quality, setState } from './callcenter.ts';
+import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, saveCampaignSetup, updateCampaign } from './campaigns.ts';
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
+import { ask, assistantStatus } from './assistant.ts';
+import { chooseAssistant, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
+import { probe, ProviderError } from './llm.ts';
+import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
@@ -29,13 +34,13 @@ if (process.env.DEMO_AUTH === '1' && !loopback && process.env.DEMO_AUTH_PUBLIC !
 const sessions = new Map<string, { count: number; expires: number }>();
 const cookieAttributes = `Path=/; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`;
 
-async function input(req: IncomingMessage): Promise<Input> {
+async function input(req: IncomingMessage, limit = 16_384): Promise<Input> {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') return reject(415, 'json_required');
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 16_384) { req.resume(); return reject(413, 'request_too_large'); }
+    if (size > limit) { req.resume(); return reject(413, 'request_too_large'); }
     chunks.push(chunk);
   }
   try {
@@ -50,7 +55,12 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   const session = /(?:^|;\s*)cc_session=([\w-]{43})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
   const write = method !== 'GET';
   if (write && (!origins.has(req.headers.origin ?? '') || req.headers['x-dashboard-action'] !== '1')) reject(403, 'invalid_origin');
-  const body = write ? await input(req) : {};
+  const assistantPath = /^\/api\/tenants\/([^/]+)\/assistant$/.exec(path);
+  // A chat carries its history, a campaign setup a full call script, and an enrichment apply its field choices,
+  // so they may be larger than other requests.
+  const large = assistantPath || /^\/api\/tenants\/[^/]+\/campaigns\/[^/]+\/setup$/.test(path)
+    || /^\/api\/tenants\/[^/]+\/enrichment\/runs\/[^/]+\/apply$/.test(path);
+  const body = write ? await input(req, large ? 98_304 : 16_384) : {};
   if (method === 'POST' && path === '/api/sign-in') {
     const now = Date.now();
     for (const [key, value] of sessions) if (value.expires <= now) sessions.delete(key);
@@ -62,6 +72,51 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     const value = await transaction((db) => signIn(db, body.user, body.password));
     res.setHeader('Set-Cookie', `cc_session=${value}; ${cookieAttributes}; Max-Age=28800`);
     return { signedIn: true };
+  }
+
+  if (assistantPath && method === 'POST') {
+    // The assistant holds no transaction while Claude works: each tool call opens its own, as the caller.
+    const actor = await transaction((db) => authenticate(db, session));
+    return ask(uuid(assistantPath[1]), actor, body, correlation).catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
+  }
+
+  // Enrichment previews may call an external provider, so they run outside the request transaction too.
+  const previewPath = /^\/api\/tenants\/([^/]+)\/enrichment\/runs$/.exec(path);
+  if (previewPath && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    return previewEnrichment(uuid(previewPath[1]), actor, body, correlation).catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
+  }
+
+  const testPath = /^\/api\/tenants\/([^/]+)\/integrations\/([a-z]+)\/test$/.exec(path);
+  if (testPath && method === 'POST') {
+    // A connection test calls the provider, so like the assistant it holds no transaction while it waits.
+    const actor = await transaction((db) => authenticate(db, session));
+    const tenant = uuid(testPath[1]);
+    const config = await transaction((db) => savedConfig(db, tenant, actor, testPath[2], correlation)).catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
+    try {
+      return { ok: await probe(config), problem: null };
+    } catch (error) {
+      if (!(error instanceof ProviderError)) throw error;
+      return { ok: false, problem: error.kind };
+    }
   }
 
   let actorId: string | undefined;
@@ -104,16 +159,26 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'DELETE' && action === 'bootstrap-invitations' && child) return cancelBootstrap(db, actor, uuid(id), uuid(child), correlation);
     }
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts))?$/.exec(path);
+    const enrichment = /^\/api\/tenants\/([^/]+)\/enrichment\/(sources|runs)(?:\/([^/]+))?(?:\/(apply))?$/.exec(path);
+    if (enrichment) {
+      const [, id, kind, child, suffix] = enrichment;
+      const tenant = uuid(id);
+      if (kind === 'sources' && method === 'GET' && !child && !suffix) return enrichmentSources(db, tenant, actor);
+      if (kind === 'sources' && method === 'PUT' && child && !suffix) return configureSource(db, tenant, actor, child, body, correlation);
+      if (kind === 'runs' && method === 'POST' && child && suffix) return applyEnrichment(db, tenant, actor, uuid(child), body, correlation);
+    }
+
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
       if (method === 'GET' && module === 'context' && !child) return context(db, tenant, actor.id);
+      if (method === 'GET' && module === 'assistant' && !child) return assistantStatus(db, tenant, actor);
       if (method === 'GET' && !child && (module === 'overview' || module === 'analytics')) {
         return overview(db, tenant, actor, module === 'analytics');
       }
       if (module === 'conversations' && !suffix) {
-        if (method === 'GET') return conversations(db, tenant, actor, child ? uuid(child) : undefined);
+        if (method === 'GET') return child ? conversationDetail(db, tenant, actor, uuid(child)) : conversations(db, tenant, actor);
         if (method === 'PATCH' && child) return updateConversation(db, tenant, actor, uuid(child), body, correlation);
       }
       if (module === 'exports') {
@@ -121,33 +186,40 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'POST' && !child) return queueExport(db, tenant, actor, body.requestKey, correlation);
         if (method === 'GET' && child && suffix === 'download') return download(db, tenant, actor, uuid(child), correlation);
       }
+      if (module === 'calls' && child && suffix === 'barge' && method === 'GET') return bargeView(db, tenant, actor, uuid(child));
       if (module === 'calls' && child && suffix === 'barge' && (method === 'POST' || method === 'DELETE')) {
         return barge(db, tenant, actor, uuid(child), method === 'POST', correlation);
       }
       if (module === 'calls' && !suffix) {
         if (method === 'GET' && !child) return calls(db, tenant, actor);
+        if (method === 'GET' && child) return callDetail(db, tenant, actor, uuid(child));
         if (method === 'PUT' && child === 'state') return setState(db, tenant, actor, body, correlation);
       }
       if (module === 'contacts' && !suffix) {
         if (method === 'GET' && !child) return contacts(db, tenant, actor);
+        if (method === 'GET' && child) return contactProfile(db, tenant, actor, slug(child));
         if (method === 'POST' && !child) return createContact(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateContact(db, tenant, actor, uuid(child), body, correlation);
       }
+      if (module === 'contacts' && child && suffix === 'notes' && method === 'POST') return addContactNote(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'prospecting') {
         if (method === 'GET' && !child && !suffix) return prospecting(db, tenant, actor);
+        if (method === 'GET' && child && !suffix) return listDetail(db, tenant, actor, uuid(child));
         if (method === 'POST' && !child && !suffix) return createList(db, tenant, actor, body, correlation);
         if (method === 'POST' && child && suffix === 'leads') return generateLeads(db, tenant, actor, uuid(child), correlation);
       }
       if (module === 'leads' && !suffix) {
         if (method === 'GET' && !child) return leads(db, tenant, actor);
+        if (method === 'GET' && child) return leadProfile(db, tenant, actor, slug(child));
         if (method === 'POST' && !child) return createLead(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateLead(db, tenant, actor, uuid(child), body, correlation);
       }
       if (module === 'campaigns' && child && suffix === 'team' && method === 'PUT') return assignCampaign(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'campaigns' && child && suffix === 'setup' && method === 'PUT') return saveCampaignSetup(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'contacts' && method === 'POST') return addCampaignContacts(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);
       if (module === 'campaigns' && !suffix) {
-        if (method === 'GET' && child) return campaignDetail(db, tenant, actor, uuid(child));
+        if (method === 'GET' && child) return campaignDetail(db, tenant, actor, slug(child));
         if (method === 'GET' && !child) return campaigns(db, tenant, actor);
         if (method === 'POST' && !child) return createCampaign(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateCampaign(db, tenant, actor, uuid(child), body, correlation);
@@ -156,16 +228,23 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'GET') return quality(db, tenant, actor);
         if (method === 'POST') return evaluate(db, tenant, actor, body, correlation);
       }
-      if (module === 'performance' && method === 'GET' && !child) return performance(db, tenant, actor);
+      if (module === 'performance' && method === 'GET' && !suffix) return child ? agentDetail(db, tenant, actor, uuid(child)) : performance(db, tenant, actor);
+      if (module === 'integrations' && !suffix) {
+        if (method === 'GET' && !child) return integrations(db, tenant, actor);
+        if (method === 'PUT' && child === 'assistant') return chooseAssistant(db, tenant, actor, body, correlation);
+        if (method === 'PUT' && child) return saveIntegration(db, tenant, actor, child, body, correlation);
+        if (method === 'DELETE' && child) return removeIntegration(db, tenant, actor, child, correlation);
+      }
       if (module === 'settings' && method === 'PATCH' && !child) return updateSettings(db, actor, tenant, body, correlation);
       if (module === 'members' && !suffix) {
         if (method === 'GET' && !child) {
           // Admins manage the roster; managers read it to assign conversations.
           const workspace = await context(db, tenant, actor.id);
           if (!workspace.permissions.includes('members') && !workspace.permissions.includes('assign')) reject(403, 'forbidden');
-          return (await db.query(`SELECT m.user_id AS id,u.subject,m.role,m.active FROM dashboard.memberships m
+          return (await db.query(`SELECT m.user_id AS id,u.subject,m.slug,m.role,m.active FROM dashboard.memberships m
             JOIN dashboard.users u ON u.id=m.user_id WHERE m.tenant_id=$1 ORDER BY u.subject`, [tenant])).rows;
         }
+        if (method === 'GET' && child) return memberProfile(db, tenant, actor, slug(child));
         if (method === 'PATCH' && child) return membership(db, actor, tenant, uuid(child), body, correlation);
       }
       if (module === 'invitations' && method === 'POST' && !child) return invite(db, actor, tenant, body, false, correlation);
@@ -270,7 +349,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
     }
     if (req.method !== 'GET') reject(404, 'route_not_found');
     const asset = /^\/assets\/[\w.-]+\.(css|js)$/.exec(path);
-    const route = path === '/' || path === '/platform' || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[0-9a-f-]{36})?)?$/i.test(path);
+    const route = path === '/' || /^\/platform(?:\/(?:workspaces|subscriptions|grants))?$/.test(path) || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
     if (!asset && !route) reject(404, 'route_not_found');
     const data = await readFile(resolve('dist', asset ? path.slice(1) : 'index.html')).catch(() => reject(404, 'page_not_found'));
     res.writeHead(200, { 'Content-Type': `${staticTypes[asset?.[1] ?? 'html']}; charset=utf-8` });

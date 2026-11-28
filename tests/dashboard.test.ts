@@ -22,7 +22,12 @@ async function call(path: string, cookie = '', method = 'GET', body = {}, csrf =
 async function signIn(user: string) {
   const account = credentials.find((item) => item.user === user);
   assert.ok(account);
-  const result = await call('/sign-in', '', 'POST', account);
+  let result = await call('/sign-in', '', 'POST', account);
+  // Every request comes from one loopback address, so a full run can reach the per-address sign-in limit.
+  if (result.status === 429) {
+    await new Promise((resolve) => setTimeout(resolve, 61_000));
+    result = await call('/sign-in', '', 'POST', account);
+  }
   assert.equal(result.status, 200, JSON.stringify(result.data));
   assert.match(result.cookie, /^cc_session=/);
   return result.cookie;
@@ -185,7 +190,17 @@ test('call center modules, roles and isolation', async () => {
   const joined = ((await call(N + '/calls', manager)).data.calls as LiveCall[]).find((item) => item.id === live('Aria').id)!;
   assert.equal(joined.barging, true);
   assert.equal(joined.bargedBy, 'ns-manager');
+  // The barge panel shows the call and its transcript only to the person on it.
+  const panel = await call(N + '/calls/' + live('Aria').id + '/barge', manager);
+  assert.equal(panel.status, 200, JSON.stringify(panel.data));
+  assert.equal(panel.data.call.agent, 'Aria');
+  assert.equal(panel.data.call.live, true);
+  assert.ok(panel.data.transcript.length >= 1 && panel.data.transcript.every((line: { speaker: string }) => ['agent', 'caller'].includes(line.speaker)));
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', admin)).status, 403);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', quality)).status, 403);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', jordan)).status, 404);
   assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'DELETE')).status, 200);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager)).status, 409);
   assert.equal((await call(N + '/calls/' + live('Orion').id + '/barge', admin, 'POST')).status, 200);
   // Another tenant's call id never resolves, whatever the caller's role there.
   assert.ok([403, 404].includes((await call(B + '/calls/' + live('Aria').id + '/barge', jordan, 'POST')).status));
@@ -204,10 +219,36 @@ test('call center modules, roles and isolation', async () => {
   assert.equal(renewal.canEdit, false, 'ns-admin manages the renewal drive');
   assert.equal(hotlineRow.canEdit, true);
   assert.equal((await call(N + '/campaigns/' + renewal.id, manager, 'PATCH', { status: 'paused' })).status, 403);
-  assert.equal((await call(N + '/campaigns/' + hotlineRow.id, agent)).status, 404, 'agents cannot open campaigns they do not work');
-  const renewalDetail = (await call(N + '/campaigns/' + renewal.id, agent)).data;
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.slug, agent)).status, 404, 'agents cannot open campaigns they do not work');
+  const renewalDetail = (await call(N + '/campaigns/' + renewal.slug, agent)).data;
   assert.equal(renewalDetail.canEdit, false);
   assert.ok(renewalDetail.contacts.every((item: { phone: string }) => /^•••-•••-\d{4}$/.test(item.phone)));
+  // Campaign setup: agents who work a campaign read its script and persona; only its manager or an admin changes it.
+  assert.equal(renewalDetail.setup.version, 1);
+  assert.equal(renewalDetail.setup.personaName, 'Ava');
+  assert.ok(renewalDetail.setup.companySizes.includes('51-200'));
+  const setupOf = (detail: { setup: Record<string, unknown> }) => { const { updatedBy: _b, updatedAt: _a, ...rest } = detail.setup; return rest; };
+  const renewalSetup = setupOf(renewalDetail);
+  assert.equal((await call(N + '/campaigns/' + renewal.id + '/setup', agent, 'PUT', renewalSetup)).status, 403);
+  assert.equal((await call(N + '/campaigns/' + renewal.id + '/setup', quality, 'PUT', renewalSetup)).status, 403);
+  assert.equal((await call(N + '/campaigns/' + renewal.id + '/setup', manager, 'PUT', renewalSetup)).status, 403, 'not their campaign');
+  const hotlineSetup = setupOf((await call(N + '/campaigns/' + hotlineRow.slug, manager)).data);
+  const setupPath = N + '/campaigns/' + hotlineRow.id + '/setup';
+  for (const bad of [{ personaTone: 'pushy' }, { script: 'x'.repeat(8001) }, { companySizes: ['2-3'] }, { industries: 'Retail' },
+    { objections: [{ objection: 'Too expensive', response: '' }] }, { questions: Array(13).fill('Why?') }, { version: '1' }]) {
+    assert.equal((await call(setupPath, manager, 'PUT', { ...hotlineSetup, ...bad })).status, 400, JSON.stringify(bad).slice(0, 80));
+  }
+  assert.equal((await call(setupPath, manager, 'PUT', { ...hotlineSetup, version: 0 })).status, 409, 'stale version is refused');
+  const savedSetup = (await call(setupPath, manager, 'PUT', { ...hotlineSetup, personaName: '  Billie ', industries: ['Retail', 'Retail', ' '],
+    companySizes: ['5000+', '1-10'], objections: [{ objection: 'Too expensive', response: 'Walk through the invoice line by line.' }] })).data;
+  assert.equal(savedSetup.version, 2);
+  const reread = (await call(N + '/campaigns/' + hotlineRow.slug, manager)).data.setup;
+  assert.equal(reread.personaName, 'Billie');
+  assert.deepEqual(reread.industries, ['Retail']);
+  assert.deepEqual(reread.companySizes, ['1-10', '5000+']);
+  assert.equal(reread.objections.length, 1);
+  assert.equal((await call(setupPath, manager, 'PUT', { ...hotlineSetup, version: 1 })).status, 409, 'someone else saved first');
+  assert.ok([403, 404].includes((await call(B + '/campaigns/' + hotlineRow.id + '/setup', jordan, 'PUT', { ...hotlineSetup, version: 2 })).status));
   assert.equal(renewal.agentMode, 'ai');
   assert.ok(renewal.contacts > renewal.pending && renewal.live >= 1);
   const tech = plan.queues.find((queue: { name: string }) => queue.name === 'Tech support line').id;
@@ -274,7 +315,7 @@ test('call center modules, roles and isolation', async () => {
   assert.equal(empty.contacts, 0);
   assert.equal((await call(N + '/campaigns/' + empty.id, manager, 'PATCH', { status: 'active' })).status, 409, 'no contacts to dial');
   // Staffing: managers assign agents and teams to their own campaigns; only admins hand a campaign to another manager.
-  const staff = (await call(N + '/campaigns/' + hotlineRow.id, manager)).data;
+  const staff = (await call(N + '/campaigns/' + hotlineRow.slug, manager)).data;
   const agentRef = staff.options.agents.find((item: { name: string }) => item.name === 'ns-agent');
   const managerId = (await call('/me', manager)).data.id;
   const adminId = (await call('/me', admin)).data.id;
@@ -308,6 +349,96 @@ test('call center modules, roles and isolation', async () => {
   assert.ok([403, 404].includes((await call(B + '/leads/' + lead.id, jordan, 'PATCH', { status: 'lost' })).status));
   assert.ok([403, 404].includes((await call(B + '/campaigns/' + created.id, jordan, 'PATCH', { status: 'paused' })).status));
   assert.equal((await call(N + '/campaigns', jordan)).status, 404);
+
+  // Quick view: profile pages open by a readable slug, drawers by id. Each detail endpoint authorizes like its list.
+  assert.equal(renewal.slug, 'plan-renewal-reminders');
+  assert.equal((await call(N + '/campaigns/' + renewal.id, manager)).status, 404, 'campaign pages open by slug, not id');
+  assert.equal((await call(N + '/campaigns/Not_A_Slug', manager)).status, 404);
+  const rheaRow = (await call(N + '/contacts', manager)).data.people.find((item: { id: string }) => item.id === rhea.id);
+  assert.equal(rheaRow.slug, 'rhea-calder');
+  const rheaProfile = (await call(N + '/contacts/rhea-calder', manager)).data;
+  assert.equal(rheaProfile.person.phone, person.phone);
+  assert.equal(rheaProfile.leads.length, 2, 'the converted lead and the one prospecting opened');
+  assert.ok(rheaProfile.lists.some((item: { id: string }) => item.id === prospectList.id));
+  assert.equal((await call(N + '/contacts/rhea-calder', agent)).status, 403);
+  assert.equal((await call(N + '/contacts/rhea-calder', jordan)).status, 404);
+  assert.ok([403, 404].includes((await call(B + '/contacts/rhea-calder', jordan)).status), 'another workspace never resolves the slug');
+  // The same name twice gets its own slug; the first keeps the plain one.
+  const twin = (await call(N + '/contacts', manager, 'POST', { name: 'Rhéa Calder', phone: '+1 (303) 555-0190' })).data;
+  const twinRow = (await call(N + '/contacts', manager)).data.people.find((item: { id: string }) => item.id === twin.id);
+  assert.equal(twinRow.slug, 'rhea-calder-2');
+  const leadRows = (await call(N + '/leads', manager)).data.leads.filter((item: { personId: string }) => item.personId === rhea.id);
+  assert.deepEqual(leadRows.map((item: { slug: string }) => item.slug).sort(), ['rhea-calder', 'rhea-calder-2']);
+  const leadPage = (await call(N + '/leads/rhea-calder', manager)).data;
+  assert.match(leadPage.lead.phone, /^•••-•••-0177$/, 'lead pages keep the masked number');
+  assert.equal(leadPage.history.length, 1);
+  assert.ok(leadPage.owners.some((item: { name: string }) => item.name === 'ns-manager'));
+  assert.equal((await call(N + '/leads/rhea-calder', quality)).status, 403);
+  // Members: admins only.
+  const roster = (await call(N + '/members', admin)).data;
+  assert.equal(roster.find((item: { subject: string }) => item.subject === 'maya.reyes').slug, 'maya-reyes');
+  const maya = (await call(N + '/members/maya-reyes', admin)).data;
+  assert.equal(maya.reportsTo.slug, 'ns-manager');
+  assert.equal((await call(N + '/members/maya-reyes', manager)).status, 403);
+  assert.equal((await call(N + '/members/nobody-here', admin)).status, 404);
+  const nsManager = (await call(N + '/members/ns-manager', admin)).data;
+  assert.ok(nsManager.reports.some((item: { slug: string }) => item.slug === 'maya-reyes'));
+  // Drawers: a call, a conversation, a prospect list and an agent's performance.
+  const liveFloor = (await call(N + '/calls', manager)).data;
+  const anyCall = liveFloor.calls[0];
+  const callView = (await call(N + '/calls/' + anyCall.id, manager)).data;
+  assert.equal(callView.id, anyCall.id);
+  assert.match(callView.customer, /•/, 'callers stay masked');
+  const othersCall = liveFloor.calls.find((item: { agent: string | null }) => item.agent && item.agent !== 'ns-agent');
+  assert.equal((await call(N + '/calls/' + othersCall.id, agent)).status, 404, 'agents open only their own calls');
+  assert.ok([403, 404].includes((await call(B + '/calls/' + anyCall.id, jordan)).status));
+  const managed = (await call(N + '/conversations', manager)).data;
+  const convo = (await call(N + '/conversations/' + managed[0].id, manager)).data;
+  assert.equal(convo.id, managed[0].id);
+  assert.ok('evaluation' in convo && 'assignee' in convo);
+  const listView = (await call(N + '/prospecting/' + prospectList.id, manager)).data;
+  assert.deepEqual(listView.people.map((item: { slug: string }) => item.slug), ['nia-brooks', 'rhea-calder', 'sam-ortiz']);
+  assert.equal((await call(N + '/prospecting/' + prospectList.id, agent)).status, 403);
+  const agentsBoard = (await call(N + '/performance', manager)).data;
+  const agentView = (await call(N + '/performance/' + agentsBoard[0].id, manager)).data;
+  assert.equal(agentView.slug, null, 'only admins get the member profile link');
+  assert.ok(Array.isArray(agentView.scorecards));
+  assert.equal((await call(N + '/performance/' + agentsBoard[0].id, admin)).data.slug, agentsBoard[0].subject.replace('.', '-'));
+  assert.equal((await call(N + '/performance/' + managerId, admin)).status, 404, 'only agents have performance drawers');
+  assert.equal((await call(N + '/performance/' + agentsBoard[0].id, agent)).status, 403);
+
+  // Quick edit: the same writes the lists use, with every field validated and role-checked on the server.
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { company: 'Ortiz & Sons', title: 'Owner', segment: 'small_business' })).status, 200);
+  const samView = (await call(N + '/contacts/sam-ortiz', manager)).data.person;
+  assert.deepEqual([samView.company, samView.title, samView.segment], ['Ortiz & Sons', 'Owner', 'small_business']);
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { name: 'Samuel Ortiz' })).status, 200);
+  assert.equal((await call(N + '/contacts/sam-ortiz', manager)).data.person.name, 'Samuel Ortiz', 'renaming keeps the slug and its links');
+  for (const bad of [{ name: ' ' }, { phone: 'nope' }, { email: 'x' }, { segment: 'vip' }, { doNotCall: 'yes' }, {}, { slug: 'taken' }]) {
+    assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { phone: '+1 303 555 0177' })).status, 409, 'phone of another contact');
+  assert.equal((await call(N + '/contacts/' + sam.id, quality, 'PATCH', { company: 'Nope' })).status, 403, 'quality analysts have no CRM');
+  // Contact notes and the activity timeline: CRM roles add plain-text notes; the timeline is newest first.
+  const noted = await call(N + '/contacts/' + sam.id + '/notes', manager, 'POST', { body: '  Prefers <b>mornings</b>.\r\nCall the office line.  ' });
+  assert.equal(noted.status, 200);
+  const samActivity = (await call(N + '/contacts/sam-ortiz', manager)).data.activity;
+  assert.equal(samActivity[0].kind, 'note');
+  assert.equal(samActivity[0].body, 'Prefers <b>mornings</b>.\nCall the office line.', 'kept as plain text, trimmed, newlines normalized');
+  assert.equal(samActivity[0].by, 'ns-manager');
+  assert.ok(samActivity.some((item: { kind: string }) => item.kind === 'created'));
+  for (let i = 1; i < samActivity.length; i++) assert.ok(new Date(samActivity[i - 1].at) >= new Date(samActivity[i].at), 'newest first');
+  for (const bad of [{}, { body: '   ' }, { body: 'x'.repeat(2001) }, { body: 42 }]) {
+    assert.equal((await call(N + '/contacts/' + sam.id + '/notes', manager, 'POST', bad)).status, 400, JSON.stringify(bad).slice(0, 40));
+  }
+  assert.equal((await call(N + '/contacts/' + sam.id + '/notes', quality, 'POST', { body: 'Nope' })).status, 403, 'notes need the CRM');
+  assert.equal((await call(N + '/contacts/' + sam.id + '/notes', agent, 'POST', { body: 'Nope' })).status, 403);
+  assert.ok([403, 404].includes((await call(B + '/contacts/' + sam.id + '/notes', jordan, 'POST', { body: 'Nope' })).status), 'another workspace cannot note the contact');
+  const openLeadRow = leadRows.find((item: { status: string }) => item.status === 'new');
+  assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', { ownerId: adminId })).status, 200);
+  assert.equal((await call(N + '/leads/rhea-calder-2', manager)).data.lead.owner, 'ns-admin');
+  assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', { ownerId: qualityRef })).status, 400, 'owners need the CRM');
+  assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', { ownerId: null, status: 'contacted' })).data.status, 'contacted');
+  assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', {})).status, 400);
   const own = (await call(N + '/calls', agent)).data;
   assert.equal(own.me.state, 'available');
   assert.ok(own.calls.every((item: { agent: string }) => item.agent === 'ns-agent'));
@@ -343,4 +474,239 @@ test('call center modules, roles and isolation', async () => {
   const qualityId = (await call('/me', quality)).data.id;
   assert.equal((await call(N + '/members/' + qualityId, manager, 'PATCH', { role: 'quality', active: true })).status, 403);
   assert.equal((await call(N + '/members/' + qualityId, admin, 'PATCH', { role: 'quality', active: true })).status, 200);
+});
+
+test('command center assistant follows the caller’s role, plan and workspace', async () => {
+  const manager = await signIn('ns-manager');
+  const agent = await signIn('ns-agent');
+  const jordan = await signIn('jordan');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  const N = '/tenants/' + northstar.id;
+  const ask = (cookie: string, messages: unknown, path = N) => call(path + '/assistant', cookie, 'POST', { messages });
+  const offered = async () => {
+    const log = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json();
+    return log.at(-2).tools.map((tool: { name: string }) => tool.name).sort();
+  };
+
+  const status = (await call(N + '/assistant', manager)).data;
+  assert.equal(status.available, true);
+  assert.deepEqual((await call(N + '/assistant', agent)).data.sources, ['Overview', 'Conversations', 'Call dashboard', 'Campaigns', 'Quality']);
+
+  const answer = await ask(manager, [{ role: 'user', content: 'Give me a briefing.' }]);
+  assert.equal(answer.status, 200, JSON.stringify(answer.data));
+  assert.match(answer.data.reply, /Checked 9 sources/);
+  assert.ok(answer.data.sources.includes('Team performance'));
+  assert.deepEqual(await offered(), ['call_floor', 'list_campaigns', 'list_contacts', 'list_conversations', 'list_leads',
+    'list_prospect_lists', 'quality_scorecards', 'team_performance', 'workload_overview']);
+  // Tool results sent to the model leave out contact details and internal ids.
+  const log = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json();
+  const sent = JSON.stringify(log.at(-1).messages.at(-1).content);
+  assert.ok(!/\\"(phone|email|id)\\":/.test(sent), sent.slice(0, 400));
+  assert.ok(sent.length > 100);
+
+  // An agent is offered only what an agent can open, and the system prompt names the role.
+  assert.equal((await ask(agent, [{ role: 'user', content: 'How is the team doing?' }])).status, 200);
+  assert.deepEqual(await offered(), ['call_floor', 'list_campaigns', 'list_conversations', 'quality_scorecards', 'workload_overview']);
+  const lastLog = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json();
+  assert.match(JSON.stringify(lastLog.at(-1).system), /role \\"agent\\"/);
+
+  // Other workspaces, bad histories and signed-out callers are refused before Claude is called.
+  const before = (await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()).length;
+  assert.equal((await ask(jordan, [{ role: 'user', content: 'Hi' }])).status, 404);
+  assert.equal((await call(N + '/assistant', '', 'POST', { messages: [{ role: 'user', content: 'Hi' }] })).status, 401);
+  assert.equal((await ask(manager, [{ role: 'assistant', content: 'Hi' }])).status, 400);
+  assert.equal((await ask(manager, [{ role: 'user', content: 'x'.repeat(4001) }])).status, 400);
+  assert.equal((await ask(manager, Array.from({ length: 21 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: 'Hi' })))).status, 400);
+  assert.equal((await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Hi' }] }, false)).status, 403);
+  assert.equal((await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()).length, before);
+});
+
+test('tenant admins choose the assistant provider, and keys stay encrypted and write-only', async () => {
+  const admin = await signIn('ns-admin');
+  const manager = await signIn('ns-manager');
+  const agent = await signIn('ns-agent');
+  const beaconAdmin = await signIn('beacon-admin');
+  const northstar = (await call('/me/tenants', admin)).data.find((item: { displayName: string }) => item.displayName.startsWith('Northstar'));
+  const beacon = (await call('/me/tenants', beaconAdmin)).data.find((item: { displayName: string }) => item.displayName === 'Beacon CX');
+  const N = '/tenants/' + northstar.id;
+  const B = '/tenants/' + beacon.id;
+  const mockLog = async () => (await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()) as Record<string, unknown>[];
+  const ask = (cookie: string, path = N) => call(path + '/assistant', cookie, 'POST', { messages: [{ role: 'user', content: 'Briefing please.' }] });
+
+  // Only a workspace's own admins see or change its integrations.
+  assert.ok((await call(N + '/context', admin)).data.permissions.includes('settings'));
+  assert.ok(!(await call(N + '/context', manager)).data.permissions.includes('settings'));
+  assert.equal((await call(N + '/integrations', manager)).status, 403);
+  assert.equal((await call(N + '/integrations', beaconAdmin)).status, 404);
+  assert.equal((await call(N + '/integrations/openai', manager, 'PUT', { model: 'gpt-test', apiKey: 'test-key' })).status, 403);
+  assert.equal((await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test', apiKey: 'test-key' }, false)).status, 403);
+  const initial = await call(N + '/integrations', admin);
+  assert.equal(initial.status, 200, JSON.stringify(initial.data));
+  assert.equal(initial.data.active, 'platform');
+  assert.equal(initial.data.secretStorage, true);
+  assert.deepEqual(initial.data.providers.map((item: { provider: string }) => item.provider), ['anthropic', 'openai', 'google', 'ollama']);
+
+  // Validation happens on the server.
+  assert.equal((await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test' })).data.code, 'api_key_required');
+  assert.equal((await call(N + '/integrations/anthropic', admin, 'PUT', { model: 'gpt-test', apiKey: 'test-key' })).data.code, 'invalid_model');
+  assert.equal((await call(N + '/integrations/ollama', admin, 'PUT', { model: 'llama', endpoint: 'ftp://example.com' })).data.code, 'endpoint_https_required');
+  assert.equal((await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test', apiKey: 'has space' })).data.code, 'invalid_api_key');
+  assert.equal((await call(N + '/integrations/nope', admin, 'PUT', { model: 'x' })).status, 404);
+  assert.equal((await call(N + '/integrations/assistant', admin, 'PUT', { provider: 'google' })).data.code, 'integration_not_configured');
+
+  // A saved key never comes back; only its last four characters do.
+  const saved = await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test', apiKey: 'test-key' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const openai = saved.data.providers.find((item: { provider: string }) => item.provider === 'openai');
+  assert.deepEqual([openai.configured, openai.hasKey, openai.keyHint, openai.active], [true, true, '-key', false]);
+  assert.ok(!JSON.stringify(saved.data).includes('test-key'));
+  assert.ok(!JSON.stringify((await call(N + '/integrations', admin)).data).includes('test-key'));
+  // Saving again without a key keeps the stored one.
+  assert.equal((await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test' })).status, 200);
+
+  // The connection test uses the saved settings and reports why it failed, without details.
+  assert.deepEqual((await call(N + '/integrations/openai/test', admin, 'POST', {})).data, { ok: true, problem: null });
+  assert.equal((await call(N + '/integrations/openai/test', manager, 'POST', {})).status, 403);
+  assert.equal((await call(N + '/integrations/google/test', admin, 'POST', {})).status, 404);
+
+  // Choosing a provider switches this workspace only.
+  assert.equal((await call(N + '/integrations/assistant', admin, 'PUT', { provider: 'openai' })).data.active, 'openai');
+  assert.deepEqual((await call(N + '/assistant', agent)).data.provider, { label: 'OpenAI', model: 'gpt-test', source: 'workspace' });
+  const answer = await ask(manager);
+  assert.equal(answer.status, 200, JSON.stringify(answer.data));
+  assert.match(answer.data.reply, /Checked 9 sources/);
+  let last = (await mockLog()).at(-1)!;
+  assert.deepEqual([last.format, last.model, last.keyed], ['openai', 'gpt-test', true]);
+  assert.ok(!/\\"(phone|email|id)\\":/.test(JSON.stringify(last.messages)));
+  assert.equal((await ask(beaconAdmin, B)).status, 200);
+  last = (await mockLog()).at(-1)!;
+  assert.equal(last.format, undefined);
+  assert.equal(last.model, 'claude-opus-5-5');
+
+  // A rejected key or a missing model is reported to admins and stops the assistant cleanly.
+  await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test', apiKey: 'wrong-key' });
+  assert.deepEqual((await call(N + '/integrations/openai/test', admin, 'POST', {})).data, { ok: false, problem: 'auth' });
+  assert.equal((await ask(manager)).data.code, 'assistant_misconfigured');
+  await call(N + '/integrations/google', admin, 'PUT', { model: 'missing-model', apiKey: 'test-key' });
+  assert.deepEqual((await call(N + '/integrations/google/test', admin, 'POST', {})).data, { ok: false, problem: 'model' });
+
+  // Ollama runs without a key on a self-hosted server.
+  const ollama = await call(N + '/integrations/ollama', admin, 'PUT', { model: 'llama-test', endpoint: process.env.MOCK_ANTHROPIC_URL + '/v1/' });
+  assert.equal(ollama.status, 200, JSON.stringify(ollama.data));
+  assert.equal(ollama.data.providers.find((item: { provider: string }) => item.provider === 'ollama').endpoint, process.env.MOCK_ANTHROPIC_URL);
+  await call(N + '/integrations/assistant', admin, 'PUT', { provider: 'ollama' });
+  assert.equal((await ask(agent)).status, 200);
+  last = (await mockLog()).at(-1)!;
+  assert.deepEqual([last.format, last.model, last.keyed], ['openai', 'llama-test', false]);
+
+  // Removing the active provider falls back to the platform default.
+  assert.equal((await call(N + '/integrations/ollama', admin, 'DELETE', {})).data.active, 'platform');
+  for (const provider of ['openai', 'google']) assert.equal((await call(N + '/integrations/' + provider, admin, 'DELETE', {})).status, 200);
+  assert.equal((await call(N + '/integrations/openai', admin, 'DELETE', {})).status, 404);
+  assert.equal((await call(N + '/assistant', agent)).data.provider.source, 'platform');
+});
+
+test('contact enrichment: providers, field review, integrity and isolation', async () => {
+  const manager = await signIn('ns-manager');
+  const admin = await signIn('ns-admin');
+  const quality = await signIn('ns-quality');
+  const jordan = await signIn('jordan');
+  const atlasAdmin = await signIn('atlas-admin');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  const N = '/tenants/' + northstar.id;
+  type Field = { field: string; current: string | null; proposed: string; confidence: number };
+  type Run = { id: string; mode: string; people: number; matched: number; label: string; contacts: { id: string; name: string; fields: Field[] }[] };
+
+  // Sources: CRM managers pick; only admins configure; no key ever comes back.
+  const listed = await call(N + '/enrichment/sources', manager);
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.canEnrich, true);
+  assert.equal(listed.data.canConfigure, false);
+  assert.deepEqual(listed.data.sources.map((item: { provider: string; mode: string; enabled: boolean }) => [item.provider, item.mode, item.enabled]),
+    [['data_hub', 'native', true], ['apollo', 'sandbox', true]]);
+  assert.equal((await call(N + '/enrichment/sources', quality)).status, 403);
+  assert.equal((await call(N + '/enrichment/sources', jordan)).status, 404);
+  assert.equal((await call(N + '/enrichment/sources', atlasAdmin)).status, 404);
+
+  const book = (await call(N + '/contacts', manager)).data.people as { id: string; slug: string; name: string; company: string | null; title: string | null; email: string | null }[];
+  const picked = book.filter((item) => item.company).slice(0, 12);
+  const ids = picked.map((item) => item.id);
+  assert.equal((await call(N + '/enrichment/runs', quality, 'POST', { provider: 'data_hub', personIds: ids })).status, 403);
+  assert.equal((await call(N + '/enrichment/runs', jordan, 'POST', { provider: 'data_hub', personIds: ids })).status, 404);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'data_hub', personIds: ids }, false)).status, 403);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'clearbit', personIds: ids })).status, 400);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'data_hub', personIds: [] })).status, 400);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'data_hub', personIds: [randomUUID()] })).status, 400);
+
+  // Data Hub preview: only values that differ, with what the contact has now.
+  const preview = await call(N + '/enrichment/runs', manager, 'POST', { provider: 'data_hub', personIds: ids });
+  assert.equal(preview.status, 200, JSON.stringify(preview.data));
+  const run = preview.data as Run;
+  assert.equal(run.mode, 'native');
+  assert.equal(run.people, ids.length);
+  assert.ok(run.matched > 0 && run.matched < ids.length, `matched ${run.matched}`);
+  const proposals = run.contacts.flatMap((contact) => contact.fields.map((field) => ({ person: contact.id, ...field })));
+  assert.ok(proposals.every((item) => item.proposed !== item.current));
+  assert.ok(proposals.some((item) => item.current === null), 'some fields fill empty values');
+  const replace = proposals.find((item) => item.current !== null && ['title', 'email', 'company'].includes(item.field));
+  assert.ok(replace, 'some fields would replace existing values');
+  // Someone edits a contact after the preview: that field is skipped, never overwritten.
+  const editKey = replace.field === 'title' ? 'title' : replace.field;
+  const edited = replace.field === 'email' ? 'edited.after.preview@example.com' : 'Edited after preview';
+  assert.equal((await call(N + '/contacts/' + replace.person, manager, 'PATCH', { [editKey]: edited })).status, 200);
+  const fills = proposals.filter((item) => item.current === null);
+  const accept = [...fills, replace].map((item) => ({ personId: item.person, field: item.field }));
+  assert.equal((await call(N + '/enrichment/runs/' + run.id + '/apply', manager, 'POST', { accept: [{ personId: ids[0], field: 'phone' }] })).status, 400);
+  assert.equal((await call(N + '/enrichment/runs/' + run.id + '/apply', manager, 'POST', { accept: [{ personId: randomUUID(), field: 'title' }] })).status, 400);
+  assert.equal((await call(N + '/enrichment/runs/' + run.id + '/apply', admin, 'POST', { accept })).status, 404, 'only the requester applies a preview');
+  assert.equal((await call(N + '/enrichment/runs/' + run.id + '/apply', quality, 'POST', { accept })).status, 403);
+  const applied = await call(N + '/enrichment/runs/' + run.id + '/apply', manager, 'POST', { accept });
+  assert.equal(applied.status, 200, JSON.stringify(applied.data));
+  assert.equal(applied.data.applied, fills.length);
+  assert.equal(applied.data.stale, 1);
+  assert.equal(applied.data.kept, proposals.length - fills.length - 1);
+  assert.equal((await call(N + '/enrichment/runs/' + run.id + '/apply', manager, 'POST', { accept })).status, 409);
+  const changed = book.find((item) => item.id === replace.person)!;
+  const profile = (await call(N + '/contacts/' + changed.slug, manager)).data;
+  assert.equal(profile.person[editKey], edited, 'the later edit stands');
+  const filled = fills.find((item) => item.person === fills[0].person)!;
+  const filledProfile = (await call(N + '/contacts/' + book.find((item) => item.id === filled.person)!.slug, manager)).data;
+  assert.ok(filledProfile.person.enrichedAt);
+  assert.ok(filledProfile.enrichment.some((item: { field: string; to: string; source: string; by: string; from: string | null }) =>
+    item.field === filled.field && item.to === filled.proposed && item.source === 'Data Hub' && item.by === 'ns-manager' && item.from === null));
+
+  // Apollo sandbox: sample data, no request leaves the platform.
+  const sandbox = (await call(N + '/enrichment/runs', manager, 'POST', { provider: 'apollo', personIds: ids })).data as Run;
+  assert.equal(sandbox.mode, 'sandbox');
+  assert.equal((await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/apollo-log')).json()).length, 0);
+
+  // Configuration: admins only; live mode needs a key; the key is write-only.
+  assert.equal((await call(N + '/enrichment/sources/apollo', manager, 'PUT', { mode: 'live' })).status, 403);
+  assert.equal((await call(N + '/enrichment/sources/data_hub', admin, 'PUT', { enabled: false })).status, 400);
+  assert.equal((await call(N + '/enrichment/sources/clearbit', admin, 'PUT', { enabled: true })).status, 404);
+  assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { mode: 'live' })).status, 409);
+  assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { apiKey: 'short' })).status, 400);
+  const live = await call(N + '/enrichment/sources/apollo', admin, 'PUT', { apiKey: 'apollo-test-key', mode: 'live' });
+  assert.equal(live.status, 200, JSON.stringify(live.data));
+  assert.deepEqual([live.data.mode, live.data.hasKey, live.data.keyHint], ['live', true, '-key']);
+  const configured = await call(N + '/enrichment/sources', admin);
+  assert.equal(configured.data.canConfigure, true);
+  assert.ok(!JSON.stringify(configured.data).includes('apollo-test-key'));
+  const liveRun = await call(N + '/enrichment/runs', manager, 'POST', { provider: 'apollo', personIds: ids });
+  assert.equal(liveRun.status, 200, JSON.stringify(liveRun.data));
+  assert.equal(liveRun.data.mode, 'live');
+  const sent = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/apollo-log')).json();
+  assert.equal(sent.length, 2, 'twelve people go in two batches of up to ten');
+  assert.ok(!/phone|555/.test(JSON.stringify(sent)), 'phone numbers are never sent');
+  const liveFields = (liveRun.data as Run).contacts.flatMap((contact) => contact.fields);
+  assert.ok(liveFields.some((item) => item.field === 'linkedin_url' && item.proposed.startsWith('https://')));
+  assert.ok(liveFields.some((item) => item.field === 'company_size' && item.proposed === '201-1000'));
+  assert.ok(!liveFields.some((item) => item.field === 'email'), 'locked provider emails are dropped');
+  assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { apiKey: 'wrong-key-123' })).status, 200);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'apollo', personIds: ids })).status, 409);
+  const cleared = (await call(N + '/enrichment/sources/apollo', admin, 'PUT', { apiKey: '' })).data;
+  assert.deepEqual([cleared.mode, cleared.hasKey, cleared.keyHint], ['sandbox', false, null]);
+  assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { enabled: false })).data.enabled, false);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'apollo', personIds: ids })).status, 409);
+  assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { enabled: true })).status, 200);
 });

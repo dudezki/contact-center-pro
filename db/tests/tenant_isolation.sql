@@ -122,6 +122,9 @@ INSERT INTO dashboard.memberships VALUES
 INSERT INTO dashboard.campaigns (tenant_id, id, name, direction, queue_id, agent_mode, number, created_by, manager_id) VALUES
     ('50000000-0000-0000-0000-000000000005', 'c0000000-0000-0000-0000-00000000000c', 'A hotline', 'inbound', '70000000-0000-0000-0000-000000000007', 'human', '555 0100', 'b0000000-0000-0000-0000-00000000000b', 'b0000000-0000-0000-0000-00000000000b'),
     ('60000000-0000-0000-0000-000000000006', 'd0000000-0000-0000-0000-00000000000d', 'B hotline', 'inbound', '80000000-0000-0000-0000-000000000008', 'human', '555 0200', 'b0000000-0000-0000-0000-00000000000b', 'b0000000-0000-0000-0000-00000000000b');
+INSERT INTO dashboard.campaign_setups (tenant_id, campaign_id, objective, updated_by) VALUES
+    ('50000000-0000-0000-0000-000000000005', 'c0000000-0000-0000-0000-00000000000c', 'A goal', 'b0000000-0000-0000-0000-00000000000b'),
+    ('60000000-0000-0000-0000-000000000006', 'd0000000-0000-0000-0000-00000000000d', 'B goal', 'b0000000-0000-0000-0000-00000000000b');
 INSERT INTO dashboard.people (tenant_id, id, full_name, phone) VALUES
     ('50000000-0000-0000-0000-000000000005', 'e0000000-0000-0000-0000-00000000000e', 'A person', '555 0101'),
     ('60000000-0000-0000-0000-000000000006', 'f0000000-0000-0000-0000-00000000000f', 'B person', '555 0101');
@@ -178,8 +181,49 @@ END
 $$;
 DO $$
 BEGIN
+    INSERT INTO dashboard.campaign_setups (tenant_id, campaign_id, updated_by) VALUES
+        ('50000000-0000-0000-0000-000000000005', 'd0000000-0000-0000-0000-00000000000d', 'b0000000-0000-0000-0000-00000000000b');
+    RAISE EXCEPTION 'Cross-tenant campaign setup was accepted';
+EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+END
+$$;
+DO $$
+BEGIN
+    INSERT INTO dashboard.campaign_setups (tenant_id, campaign_id, updated_by, company_sizes) VALUES
+        ('50000000-0000-0000-0000-000000000005', 'c0000000-0000-0000-0000-00000000000c', 'b0000000-0000-0000-0000-00000000000b', ARRAY['huge']);
+    RAISE EXCEPTION 'Unknown company size was accepted';
+EXCEPTION WHEN check_violation THEN
+    NULL;
+END
+$$;
+DO $$
+BEGIN
     INSERT INTO dashboard.plans VALUES ('invalid', 2, ARRAY['overview','conversations','performance'], 5, 0);
     RAISE EXCEPTION 'Performance without quality and analytics was accepted';
+EXCEPTION WHEN check_violation THEN
+    NULL;
+END
+$$;
+-- Enrichment: sources and keys per tenant, runs and proposals that cannot cross tenants.
+INSERT INTO dashboard.enrichment_sources (tenant_id, provider, enabled, mode, secret) VALUES
+    ('50000000-0000-0000-0000-000000000005', 'apollo', true, 'live', '\x0a'),
+    ('60000000-0000-0000-0000-000000000006', 'apollo', true, 'live', '\x0b');
+INSERT INTO dashboard.enrichment_runs (tenant_id, id, provider, mode, requested_by, people, matched) VALUES
+    ('60000000-0000-0000-0000-000000000006', 'e3000000-0000-0000-0000-00000000000e', 'data_hub', 'native', 'b0000000-0000-0000-0000-00000000000b', 1, 1);
+DO $$
+BEGIN
+    INSERT INTO dashboard.enrichment_proposals (tenant_id, run_id, person_id, field, proposed_value, confidence) VALUES
+        ('60000000-0000-0000-0000-000000000006', 'e3000000-0000-0000-0000-00000000000e', 'e0000000-0000-0000-0000-00000000000e', 'title', 'Owner', 0.9);
+    RAISE EXCEPTION 'Cross-tenant enrichment proposal was accepted';
+EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+END
+$$;
+DO $$
+BEGIN
+    INSERT INTO dashboard.enrichment_sources (tenant_id, provider, enabled, mode) VALUES ('10000000-0000-0000-0000-000000000001', 'apollo', true, 'live');
+    RAISE EXCEPTION 'Live enrichment without a key was accepted';
 EXCEPTION WHEN check_violation THEN
     NULL;
 END
@@ -187,7 +231,7 @@ $$;
 SET LOCAL ROLE dashboard_tenant;
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM dashboard.calls) OR EXISTS (SELECT FROM dashboard.ai_agents) OR EXISTS (SELECT FROM dashboard.campaigns)
+    IF EXISTS (SELECT FROM dashboard.calls) OR EXISTS (SELECT FROM dashboard.ai_agents) OR EXISTS (SELECT FROM dashboard.campaigns) OR EXISTS (SELECT FROM dashboard.campaign_setups)
        OR EXISTS (SELECT FROM dashboard.people) OR EXISTS (SELECT FROM dashboard.leads) THEN
         RAISE EXCEPTION 'Missing tenant context exposed call rows';
     END IF;
@@ -199,6 +243,7 @@ BEGIN
     IF (SELECT array_agg(customer) FROM dashboard.calls) IS DISTINCT FROM ARRAY['A']
        OR (SELECT array_agg(name) FROM dashboard.ai_agents) IS DISTINCT FROM ARRAY['A bot']
        OR (SELECT array_agg(name) FROM dashboard.campaigns) IS DISTINCT FROM ARRAY['A hotline']
+       OR (SELECT array_agg(objective) FROM dashboard.campaign_setups) IS DISTINCT FROM ARRAY['A goal']
        OR (SELECT array_agg(full_name) FROM dashboard.people) IS DISTINCT FROM ARRAY['A person']
        OR (SELECT count(*) FROM dashboard.leads) <> 1 OR (SELECT count(*) FROM dashboard.prospect_lists) <> 1
        OR EXISTS (SELECT FROM dashboard.teams) THEN
@@ -207,6 +252,25 @@ BEGIN
     UPDATE dashboard.calls SET status = 'ended';
     IF (SELECT count(*) FROM dashboard.calls WHERE status = 'ended') <> 1 THEN
         RAISE EXCEPTION 'Expected to update exactly one visible call';
+    END IF;
+    IF (SELECT count(*) FROM dashboard.enrichment_sources) <> 1 OR EXISTS (SELECT FROM dashboard.enrichment_runs)
+       OR dashboard.enrichment_secret('apollo') IS DISTINCT FROM '\x0a'::bytea THEN
+        RAISE EXCEPTION 'Wrong enrichment rows or key visible under tenant A context';
+    END IF;
+    BEGIN
+        PERFORM secret FROM dashboard.enrichment_sources;
+        RAISE EXCEPTION 'The tenant role read a sealed enrichment key';
+    EXCEPTION WHEN insufficient_privilege THEN
+        NULL;
+    END;
+    PERFORM count(*) FROM dashboard.data_hub_people;
+END
+$$;
+SELECT set_config('dashboard.tenant_id', '', true);
+DO $$
+BEGIN
+    IF dashboard.enrichment_secret('apollo') IS NOT NULL OR EXISTS (SELECT FROM dashboard.enrichment_sources) THEN
+        RAISE EXCEPTION 'Missing tenant context exposed an enrichment key';
     END IF;
 END
 $$;

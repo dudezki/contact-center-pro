@@ -5,7 +5,9 @@ root="$(mktemp -d /tmp/contact-center-check.XXXXXX)"
 export PGHOST="$root" PGPORT=55473
 export CHECK_URL=http://127.0.0.1:4173
 app=''
+mock=''
 cleanup() {
+  if [[ -n "$mock" ]]; then kill "$mock" 2>/dev/null || true; fi
   if [[ -n "$app" ]]; then
     kill "$app" 2>/dev/null || true
     wait "$app" 2>/dev/null || true
@@ -20,9 +22,18 @@ createdb contact_center
 for migration in db/migrations/*.sql; do psql -X -d contact_center -v ON_ERROR_STOP=1 -f "$migration"; done
 psql -X -d contact_center -f scripts/create-runtime.sql
 psql -X -d contact_center -f db/tests/tenant_isolation.sql
+psql -X -d contact_center -f db/tests/integration_isolation.sql
 PGDATABASE=contact_center node scripts/seed.ts > "$root/credentials.json"
 export TEST_CREDENTIALS="$root/credentials.json"
-PGUSER=dashboard_runtime PGDATABASE=contact_center DEMO_AUTH=1 node server/index.ts > "$root/app.log" 2>&1 &
+# The assistant talks to a local stand-in for the Claude API, never the real one.
+node tests/mock-anthropic.ts &
+mock=$!
+export MOCK_ANTHROPIC_URL=http://127.0.0.1:4181
+# Workspace providers (Settings, Integrations) and Apollo enrichment talk to the same stand-in: OpenAI and Google AI
+# through their base URLs, Ollama through a loopback address, which ALLOW_PRIVATE_LLM_ENDPOINTS permits for this check only.
+PGUSER=dashboard_runtime PGDATABASE=contact_center DEMO_AUTH=1 ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL=$MOCK_ANTHROPIC_URL \
+  OPENAI_BASE_URL=$MOCK_ANTHROPIC_URL/v1 GOOGLE_AI_BASE_URL=$MOCK_ANTHROPIC_URL/v1 ALLOW_PRIVATE_LLM_ENDPOINTS=1 \
+  APOLLO_BASE_URL=$MOCK_ANTHROPIC_URL INTEGRATIONS_SECRET=check-only-integrations-secret node server/index.ts > "$root/app.log" 2>&1 &
 app=$!
 for (( attempt=0; attempt<70; attempt++ )); do
   if curl -fsS "$CHECK_URL/" >/dev/null 2>&1; then break; fi

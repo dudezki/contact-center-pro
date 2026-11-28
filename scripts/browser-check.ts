@@ -31,7 +31,10 @@ try {
   await page.keyboard.press('Enter');
   assert.equal(await page.getByLabel('Username').inputValue(), 'atlas-agent');
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('autocomplete')), 'current-password');
+  // Sign-in lands on a Command Center even for people in several workspaces; ?choose=1 still lists them.
   await login(page,'jordan');
+  await page.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await page.goto(origin + '/?choose=1');
   await page.getByRole('heading', { name: 'Your workspaces' }).waitFor();
   await page.getByRole('link', { name: 'Beacon CX' }).click();
   await page.getByText('Supervisor · Enterprise').waitFor();
@@ -74,9 +77,25 @@ try {
   await login(small, 'atlas-agent', beacon);
   await small.getByRole('heading', { name: 'Workspace unavailable' }).waitFor();
   await small.getByRole('link', { name: 'Atlas Support' }).click();
-  await small.getByRole('heading', { name: 'Overview' }).waitFor();
+  await small.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await small.getByRole('button', { name: 'Give me a quick briefing on the workspace.' }).click();
+  await small.getByText('Checked 2 sources.').waitFor();
+  await small.getByText('From Overview, Conversations').waitFor();
+  assert.equal(await small.getByLabel('Ask the assistant').evaluate((element) => document.activeElement === element), true);
   assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  // On phones the sidebar is a drawer: closed it is out of the tab order, open it keeps focus and Escape closes it.
+  assert.equal(await small.getByRole('link', { name: 'Conversations' }).count(), 0);
+  await small.getByRole('button', { name: 'Open menu' }).click();
+  const drawer = small.getByRole('dialog', { name: 'Menu' });
+  await drawer.getByRole('link', { name: 'Command Center' }).waitFor();
+  assert.equal(await drawer.evaluate((element) => element.contains(document.activeElement)), true);
+  await small.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'hidden' });
+  assert.equal(await small.getByRole('button', { name: 'Open menu' }).evaluate((element) => document.activeElement === element), true);
+  await small.getByRole('button', { name: 'Open menu' }).click();
   await small.getByRole('link', { name: 'Conversations' }).click();
+  await small.getByRole('heading', { name: 'Conversations' }).waitFor();
+  assert.equal(await small.getByRole('dialog', { name: 'Menu' }).count(), 0);
   await small.getByText('Account support').first().waitFor();
   assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   const adminContext = await browser.newContext();
@@ -96,12 +115,111 @@ try {
   const token = await admin.getByLabel('Invitation token').inputValue();
   await small.getByLabel('Invitation token').fill(token);
   await small.getByRole('button', { name: 'Accept invitation' }).click();
-  await small.getByRole('heading', { name: 'Overview' }).waitFor();
+  await small.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await small.getByRole('button', { name: 'Open menu' }).click();
   await small.getByRole('button', { name: 'Sign out' }).click();
   await small.getByRole('heading', { name: 'Sign in' }).waitFor();
+  // Barge opens a slide-out panel with the call status and transcript; Escape hides it and returns focus.
+  const managerContext = await browser.newContext({ deviceScaleFactor: process.env.CHECK_SHOTS ? 2 : 1, reducedMotion: 'reduce' });
+  const manager = await managerContext.newPage();
+  await login(manager, 'ns-manager');
+  await manager.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await manager.getByRole('link', { name: 'Call dashboard' }).click();
+  await manager.getByRole('button', { name: /^Barge into call with/ }).first().click();
+  const bargePanel = manager.getByRole('dialog', { name: /call/ });
+  await bargePanel.getByText('You’re on this call').waitFor();
+  await bargePanel.getByRole('heading', { name: 'Transcript' }).waitFor();
+  await bargePanel.locator('.line-text').first().waitFor();
+  assert.equal(await bargePanel.evaluate((element) => element.contains(document.activeElement)), true);
+  await manager.keyboard.press('Escape');
+  await bargePanel.waitFor({ state: 'hidden' });
+  await manager.getByRole('button', { name: /^Open call with/ }).first().click();
+  await bargePanel.getByRole('button', { name: 'Leave call' }).click();
+  await bargePanel.waitFor({ state: 'hidden' });
+  await manager.getByText('You left the call.').waitFor();
+  // Quick view: the magnifier opens a drawer for summarized rows and a slug page for profiles; the page survives a reload.
+  const viewCall = manager.getByRole('button', { name: /^Quick view of the (inbound|outbound) call/ }).first();
+  await viewCall.click();
+  const callDrawer = manager.getByRole('dialog', { name: /call$/ });
+  await callDrawer.getByText('Caller').waitFor();
+  assert.equal(await callDrawer.evaluate((element) => element.contains(document.activeElement)), true);
+  await manager.keyboard.press('Escape');
+  await callDrawer.waitFor({ state: 'hidden' });
+  assert.equal(await viewCall.evaluate((element) => document.activeElement === element), true);
+  await manager.getByRole('link', { name: 'Contacts' }).click();
+  await manager.getByRole('heading', { name: 'Contacts' }).waitFor();
+  // Table headers stick under the top bar while the page scrolls.
+  await manager.locator('.stage').evaluate((element) => element.scrollTo(0, 1200));
+  await manager.waitForTimeout(400); // let the page transition finish moving the content
+  const [headerTop, barBottom] = await manager.evaluate(() => [document.querySelector('.content table thead th')!.getBoundingClientRect().top,
+    document.querySelector('.stage-head')!.getBoundingClientRect().bottom]);
+  assert.ok(Math.abs(headerTop - barBottom) <= 1, `table header at ${headerTop}, top bar ends at ${barBottom}`);
+  // On desktop a table stays a table: its header cells line up with the cells below them.
+  assert.deepEqual(await manager.evaluate(() => { const table = document.querySelector<HTMLTableElement>('.content table')!;
+    return [getComputedStyle(table).display, Math.round(table.tHead!.rows[0]!.cells[1]!.getBoundingClientRect().x) === Math.round(table.tBodies[0]!.rows[0]!.cells[1]!.getBoundingClientRect().x)]; }), ['table', true]);
+  await manager.getByRole('link', { name: /^Open contact / }).first().click();
+  await manager.getByRole('heading', { name: 'Leads' }).waitFor();
+  assert.match(new URL(manager.url()).pathname, /\/contacts\/[a-z0-9]+(?:-[a-z0-9]+)*$/);
+  const contactName = await manager.getByRole('heading', { level: 1 }).textContent();
+  await manager.reload();
+  await manager.getByRole('heading', { level: 1, name: contactName ?? '' }).waitFor();
+  // The record page: add a note and it appears at the top of the activity timeline.
+  await manager.getByRole('heading', { name: 'Activity' }).waitFor();
+  await manager.getByLabel('Add a note').fill('Browser check note');
+  await manager.getByRole('button', { name: 'Save note' }).click();
+  await manager.locator('.timeline > li').first().getByText('Browser check note').waitFor();
+  await manager.getByRole('button', { name: 'Edit' }).click();
+  const editDrawer = manager.getByRole('dialog', { name: contactName ?? '' });
+  await editDrawer.getByLabel('Company').fill('Quick edit check');
+  await editDrawer.getByRole('button', { name: 'Save changes' }).click();
+  await editDrawer.waitFor({ state: 'hidden' });
+  await manager.locator('.record-props').getByText('Quick edit check').waitFor();
+  // Enrichment: select contacts, pick Data Hub, review the fields found and apply the empty ones.
+  const shots = process.env.CHECK_SHOTS;
+  await manager.getByRole('link', { name: 'Contacts', exact: true }).click();
+  await manager.getByRole('heading', { name: 'Contacts' }).waitFor();
+  const boxes = manager.locator('tbody .check-col input[type=checkbox]');
+  for (let index = 0; index < 8; index++) await boxes.nth(index).check();
+  await manager.getByRole('button', { name: 'Enrich 8 selected contacts' }).click();
+  const enrichDrawer = manager.getByRole('dialog', { name: 'Enrich contacts' });
+  await enrichDrawer.getByRole('radio', { name: /Data Hub/ }).waitFor();
+  assert.equal(await enrichDrawer.getByRole('radio', { name: /Data Hub/ }).isChecked(), true);
+  if (shots) { await manager.waitForTimeout(400); await manager.screenshot({ path: shots + '/enrich-providers.png' }); }
+  await enrichDrawer.getByRole('button', { name: 'Find matches' }).click();
+  const review = manager.getByRole('dialog', { name: 'Review Data Hub results' });
+  await review.getByText(/matched/).waitFor();
+  if (shots) await manager.screenshot({ path: shots + '/enrich-review.png' });
+  await review.getByRole('button', { name: /^Apply \d+ change/ }).click();
+  await review.waitFor({ state: 'hidden' });
+  await manager.getByText(/^Updated \d+ fields? on \d+ contacts? from Data Hub\./).waitFor();
+  if (shots) {
+    await manager.getByRole('link', { name: /^Open contact / }).nth(1).click();
+    await manager.getByRole('heading', { name: 'Enrichment history' }).waitFor();
+    await manager.waitForTimeout(400);
+    await manager.getByRole('heading', { name: 'Enrichment history' }).scrollIntoViewIfNeeded();
+    await manager.screenshot({ path: shots + '/enrich-profile.png' });
+  }
+  await managerContext.close();
+
+  // Platform staff land on the platform Command Center, and the sidebar lists only the pages their grant opens.
+  const staffContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const staff = await staffContext.newPage();
+  staff.on('pageerror', (error) => failures.push(error.message));
+  await login(staff, 'subscription-admin');
+  await staff.getByRole('heading', { name: 'Command Center' }).waitFor();
+  assert.equal(new URL(staff.url()).pathname, '/platform');
+  const platformNav = staff.getByRole('navigation', { name: 'Platform' });
+  await platformNav.getByRole('link', { name: 'Subscriptions' }).waitFor();
+  assert.equal(await platformNav.getByRole('link', { name: 'Platform grants' }).count(), 0);
+  assert.equal(await platformNav.getByRole('link', { name: 'Workspaces' }).count(), 0);
+  await platformNav.getByRole('link', { name: 'Subscriptions' }).click();
+  await staff.getByRole('heading', { name: 'Subscriptions', level: 1 }).waitFor();
+  await staff.goto(origin + '/platform/grants');
+  await staff.getByText('Your platform role does not allow this page.').waitFor();
+  await staffContext.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, contact enrichment, and sign-out.');
 } finally {
   await browser.close();
 }
