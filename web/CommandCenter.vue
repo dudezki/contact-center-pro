@@ -11,7 +11,8 @@ const emit = defineEmits<{ navigate: [href: string] }>();
 type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[] };
 type Figure = { label: string; value: string; note: string; section: string; alert?: boolean };
 
-const status = ref<{ available: boolean; sources: string[] }>();
+type Status = { available: boolean; sources: string[]; provider: { label: string; model: string; source: 'workspace' | 'platform' } | null };
+const status = ref<Status>();
 const figures = ref<Figure[]>([]);
 const turns = ref<Turn[]>([]);
 const draft = ref('');
@@ -64,7 +65,7 @@ async function loadFigures() {
 
 onMounted(async () => {
   const signal = controller.signal;
-  const [state] = await Promise.allSettled([api<{ available: boolean; sources: string[] }>(`${base}/assistant`, 'GET', {}, signal), loadFigures()]);
+  const [state] = await Promise.allSettled([api<Status>(`${base}/assistant`, 'GET', {}, signal), loadFigures()]);
   if (signal.aborted) return;
   if (state.status === 'fulfilled') status.value = state.value;
   else problem.value = state.reason instanceof ApiError ? state.reason.message : 'Connection interrupted. Try again.';
@@ -164,12 +165,13 @@ function render(markdown: string) {
   <section class="block cc" aria-labelledby="assistant-title">
     <div class="block-head">
       <h2 id="assistant-title"><Icon name="ai" /> Assistant</h2>
-      <span v-if="status?.available" class="cc-scope">Can read {{ status.sources.join(', ') }}</span>
+      <span v-if="status?.available" class="cc-scope">Can read {{ status.sources.join(', ') }}<template v-if="status.provider?.source === 'workspace'"> · {{ status.provider.label }}</template></span>
       <button v-if="turns.length" class="ghost small" type="button" @click="clear">New chat</button>
     </div>
 
     <p v-if="status && !status.available" class="notice cc-off" role="status">
-      The assistant isn’t set up on this deployment yet. An administrator can turn it on by adding an Anthropic API key to the server settings.
+      <template v-if="workspace.permissions.includes('settings')">The assistant isn’t set up yet. Choose a language model provider in <a :href="`/workspaces/${workspace.id}/integrations`" @click.prevent="emit('navigate', `/workspaces/${workspace.id}/integrations`)">Settings, Integrations</a>.</template>
+      <template v-else>The assistant isn’t set up for this workspace yet. A workspace admin can turn it on in Settings.</template>
     </p>
     <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
 

@@ -65,6 +65,25 @@ export type Count = { status: string; count: number };
 export type Report = { id: string; status: string };
 export type Member = { id: string; subject: string; slug?: string; role: string; active: boolean };
 
+// Settings, Integrations (admins only). Keys are write-only: responses carry only the last four characters.
+export type LlmProvider = 'anthropic' | 'openai' | 'google' | 'ollama';
+export type LlmIntegration = {
+  provider: LlmProvider; label: string; keyRequired: boolean; customEndpoint: boolean; models: string[] | null; suggestedModel: string;
+  configured: boolean; model: string | null; endpoint: string | null; hasKey: boolean; keyHint: string | null;
+  active: boolean; updatedAt: string | null; updatedBy: string | null;
+};
+export type IntegrationsView = {
+  secretStorage: boolean; active: LlmProvider | 'platform';
+  platform: { available: boolean; label: string; model: string };
+  providers: LlmIntegration[];
+};
+// Data providers for contact enrichment, served by the enrichment module.
+export type DataSource = {
+  provider: string; label: string; kind: 'native' | 'external'; enabled: boolean; mode: 'sandbox' | 'live';
+  hasKey: boolean; keyHint: string | null; updatedAt: string | null;
+};
+export type DataSourcesView = { canConfigure: boolean; secretStorage: boolean; sources: DataSource[] };
+
 // Quick view: profile pages opened by slug, and drawers for summarized rows opened by id.
 export type ContactProfile = {
   canManage: boolean;
@@ -175,12 +194,25 @@ const messages: Record<string,string> = {
   invalid_script: 'The call script can be up to 8,000 characters.',
   team_exists: 'A team with that name already exists.',
   assistant_unavailable: 'The assistant is not set up on this deployment yet.',
-  assistant_misconfigured: 'The assistant’s API key was rejected. An administrator needs to check it.',
+  assistant_misconfigured: 'The assistant’s provider rejected its API key or model. An administrator can check it in Settings, Integrations.',
   assistant_rate_limited: 'That’s a lot of questions in a minute. Wait a moment and ask again.',
   assistant_busy: 'The assistant is busy right now. Try again in a moment.',
   assistant_failed: 'The assistant could not answer just now. Try again.',
   invalid_messages: 'That message is too long. Shorten it or start a new chat.',
-  invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.'
+  invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.',
+  secret_storage_unavailable: 'This server cannot store API keys yet. Set INTEGRATIONS_SECRET in its environment and redeploy.',
+  api_key_required: 'Enter the API key for this provider.',
+  invalid_api_key: 'Paste the API key exactly as the provider shows it, without spaces.',
+  invalid_model: 'Enter the model name as the provider spells it.',
+  invalid_endpoint: 'Enter the server address, for example https://ollama.example.com.',
+  endpoint_https_required: 'The server address must start with https://.',
+  endpoint_unresolvable: 'That server address could not be found.',
+  endpoint_not_public: 'The server address must be reachable on the public internet, not a private or local network.',
+  integration_not_found: 'That provider is not set up for this workspace.',
+  integration_not_configured: 'Set up this provider before using it for the assistant.',
+  integration_key_unreadable: 'The saved key can no longer be read on this server. Enter it again.',
+  assistant_key_unreadable: 'The assistant’s saved API key can no longer be read. An administrator needs to enter it again.',
+  invalid_provider: 'Choose a provider.'
 };
 export class ApiError extends Error {
   constructor(status: number, code: string) {

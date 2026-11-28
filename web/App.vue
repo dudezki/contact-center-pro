@@ -11,6 +11,7 @@ import ContactPage from './ContactPage.vue';
 import LeadPage from './LeadPage.vue';
 import MemberPage from './MemberPage.vue';
 import CampaignSetup from './CampaignSetup.vue';
+import Integrations from './Integrations.vue';
 import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
@@ -108,12 +109,14 @@ const invitationToken = ref('');
 const bootstrapId = ref('');
 // The CRM module opens three pages; every other module is one page.
 const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'] };
-const sectionOrder = ['command', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members'];
+const sectionOrder = ['command', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members', 'general', 'integrations'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 const sections = computed(() => [
   ...(current.value?.modules.includes('overview') ? ['command'] : []),
   ...(current.value?.modules ?? []).flatMap((module) => moduleSections[module] ?? [module]),
-  ...(current.value?.permissions.includes('members') ? ['members'] : [])
+  ...(current.value?.permissions.includes('members') ? ['members'] : []),
+  // Tenant admins configure their own workspace under Settings.
+  ...(current.value?.permissions.includes('settings') ? ['general', 'integrations'] : [])
 ].sort((a, b) => sectionOrder.indexOf(a) - sectionOrder.indexOf(b)));
 // Records with a full profile open their own page at /workspaces/:workspace/:section/:slug, for example
 // /contacts/ana-cruz. Campaigns render here; contacts, leads and members have their own page components.
@@ -121,6 +124,7 @@ const itemId = ref('');
 const detailSections = ['campaigns', 'contacts', 'leads', 'members'];
 const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members'].includes(section.value));
 const crumb = ref('');
+const settingsDrawer = ref(false);
 const detail = ref<CampaignDetail>();
 const campaignTab = ref<'overview' | 'setup' | 'contacts' | 'team'>('overview');
 const teamForm = ref({ managerId: '', agentIds: [] as string[], teamIds: [] as string[] });
@@ -791,6 +795,7 @@ const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', '
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
 const sectionLabels: Record<string, string> = { command: 'Command Center', calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
+const moduleNames: Record<string, string> = { calls: 'Call dashboard', crm: 'CRM', performance: 'Team performance', exports: 'Reports' };
 const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer'];
 const roleLabels: Record<string, string> = { quality: 'Quality analyst' };
 const roleLabel = (value: string) => roleLabels[value] ?? title(value);
@@ -907,7 +912,7 @@ const syncNarrow = () => { narrow.value = narrowQuery.matches; if (!narrow.value
 const navGroups = [
   { key: 'crm', label: 'CRM', icon: 'crm', items: ['contacts', 'prospecting', 'leads'] },
   { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'quality', 'performance'] },
-  { key: 'settings', label: 'Settings', icon: 'settings', items: [] as string[] }
+  { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations'] }
 ];
 // Campaigns sit on their own between CRM and Operations, because a campaign spans both.
 const grouped = [...navGroups.flatMap((group) => group.items), 'campaigns'];
@@ -969,7 +974,7 @@ onBeforeUnmount(() => {
 
   <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
 
-  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :inert="!!bargeOpen || !!quick || !!edit">
+  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :inert="!!bargeOpen || !!quick || !!edit || settingsDrawer">
     <Teleport v-if="current" to="body">
       <Transition name="slide">
         <div v-if="bargeOpen && section === 'calls'" class="panel-layer">
@@ -1066,6 +1071,8 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'conversations'" class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned to you' : 'in this workspace' }}</p>
             <p v-else-if="section === 'exports'" class="subtitle">CSV snapshots of conversation totals. Only you can download the reports you request.</p>
             <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access.</p>
+            <p v-else-if="section === 'general'" class="subtitle">The workspace name and what its plan includes.</p>
+            <p v-else-if="section === 'integrations'" class="subtitle">Choose the language model behind the Command Center and the data providers enrichment can use. Keys are stored encrypted and never shown again.</p>
             <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. Refreshes every 5 seconds.' }}</p>
             <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
             <p v-else-if="section === 'contacts'" class="subtitle">{{ people.length }} people · {{ people.filter((item) => item.doNotCall).length }} do not call</p>
@@ -1643,17 +1650,30 @@ onBeforeUnmount(() => {
           <p v-else class="empty">No agents in this workspace yet.</p>
         </template>
 
+        <template v-else-if="section === 'general'">
+          <div class="cards settings-cards">
+            <form class="card" @input="dirty = true" @submit.prevent="saveSettings">
+              <h2>Workspace</h2>
+              <label>Workspace name<input v-model="workspaceName" maxlength="100" required></label>
+              <button class="ghost" :disabled="busy">Save name</button>
+            </form>
+          </div>
+          <div class="block-head section-gap"><h2>Plan</h2><span>changed by the platform’s subscription team</span></div>
+          <dl class="facts">
+            <div><dt>Plan</dt><dd>{{ title(current.plan) }}</dd></div>
+            <div><dt>Seats</dt><dd>Up to {{ current.seats }} active members</dd></div>
+            <div><dt>Modules</dt><dd>{{ current.planModules.map((item) => moduleNames[item] ?? title(item)).join(', ') }}</dd></div>
+          </dl>
+        </template>
+
+        <Integrations v-else-if="section === 'integrations'" :tenant="current.id" @drawer="(open) => settingsDrawer = open" />
+
         <template v-else-if="section === 'members'">
           <div class="seat-meter">
             <p><strong>{{ activeSeats }}</strong> of {{ current.seats }} seats in use</p>
             <span class="bar-track" aria-hidden="true"><span :style="{ width: Math.min(100, activeSeats / current.seats * 100) + '%' }"></span></span>
           </div>
           <div class="cards">
-            <form class="card" @input="dirty = true" @submit.prevent="saveSettings">
-              <h2>Workspace</h2>
-              <label>Workspace name<input v-model="workspaceName" maxlength="100" required></label>
-              <button class="ghost" :disabled="busy">Save name</button>
-            </form>
             <form class="card" @input="dirty = true" @submit.prevent="issueInvite(false)">
               <h2>Invite a member</h2>
               <div class="pair">

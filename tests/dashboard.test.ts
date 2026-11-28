@@ -520,3 +520,88 @@ test('command center assistant follows the caller’s role, plan and workspace',
   assert.equal((await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Hi' }] }, false)).status, 403);
   assert.equal((await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()).length, before);
 });
+
+test('tenant admins choose the assistant provider, and keys stay encrypted and write-only', async () => {
+  const admin = await signIn('ns-admin');
+  const manager = await signIn('ns-manager');
+  const agent = await signIn('ns-agent');
+  const beaconAdmin = await signIn('beacon-admin');
+  const northstar = (await call('/me/tenants', admin)).data.find((item: { displayName: string }) => item.displayName.startsWith('Northstar'));
+  const beacon = (await call('/me/tenants', beaconAdmin)).data.find((item: { displayName: string }) => item.displayName === 'Beacon CX');
+  const N = '/tenants/' + northstar.id;
+  const B = '/tenants/' + beacon.id;
+  const mockLog = async () => (await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()) as Record<string, unknown>[];
+  const ask = (cookie: string, path = N) => call(path + '/assistant', cookie, 'POST', { messages: [{ role: 'user', content: 'Briefing please.' }] });
+
+  // Only a workspace's own admins see or change its integrations.
+  assert.ok((await call(N + '/context', admin)).data.permissions.includes('settings'));
+  assert.ok(!(await call(N + '/context', manager)).data.permissions.includes('settings'));
+  assert.equal((await call(N + '/integrations', manager)).status, 403);
+  assert.equal((await call(N + '/integrations', beaconAdmin)).status, 404);
+  assert.equal((await call(N + '/integrations/openai', manager, 'PUT', { model: 'gpt-test', apiKey: 'test-key' })).status, 403);
+  assert.equal((await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test', apiKey: 'test-key' }, false)).status, 403);
+  const initial = await call(N + '/integrations', admin);
+  assert.equal(initial.status, 200, JSON.stringify(initial.data));
+  assert.equal(initial.data.active, 'platform');
+  assert.equal(initial.data.secretStorage, true);
+  assert.deepEqual(initial.data.providers.map((item: { provider: string }) => item.provider), ['anthropic', 'openai', 'google', 'ollama']);
+
+  // Validation happens on the server.
+  assert.equal((await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test' })).data.code, 'api_key_required');
+  assert.equal((await call(N + '/integrations/anthropic', admin, 'PUT', { model: 'gpt-test', apiKey: 'test-key' })).data.code, 'invalid_model');
+  assert.equal((await call(N + '/integrations/ollama', admin, 'PUT', { model: 'llama', endpoint: 'ftp://example.com' })).data.code, 'endpoint_https_required');
+  assert.equal((await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test', apiKey: 'has space' })).data.code, 'invalid_api_key');
+  assert.equal((await call(N + '/integrations/nope', admin, 'PUT', { model: 'x' })).status, 404);
+  assert.equal((await call(N + '/integrations/assistant', admin, 'PUT', { provider: 'google' })).data.code, 'integration_not_configured');
+
+  // A saved key never comes back; only its last four characters do.
+  const saved = await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test', apiKey: 'test-key' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const openai = saved.data.providers.find((item: { provider: string }) => item.provider === 'openai');
+  assert.deepEqual([openai.configured, openai.hasKey, openai.keyHint, openai.active], [true, true, '-key', false]);
+  assert.ok(!JSON.stringify(saved.data).includes('test-key'));
+  assert.ok(!JSON.stringify((await call(N + '/integrations', admin)).data).includes('test-key'));
+  // Saving again without a key keeps the stored one.
+  assert.equal((await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test' })).status, 200);
+
+  // The connection test uses the saved settings and reports why it failed, without details.
+  assert.deepEqual((await call(N + '/integrations/openai/test', admin, 'POST', {})).data, { ok: true, problem: null });
+  assert.equal((await call(N + '/integrations/openai/test', manager, 'POST', {})).status, 403);
+  assert.equal((await call(N + '/integrations/google/test', admin, 'POST', {})).status, 404);
+
+  // Choosing a provider switches this workspace only.
+  assert.equal((await call(N + '/integrations/assistant', admin, 'PUT', { provider: 'openai' })).data.active, 'openai');
+  assert.deepEqual((await call(N + '/assistant', agent)).data.provider, { label: 'OpenAI', model: 'gpt-test', source: 'workspace' });
+  const answer = await ask(manager);
+  assert.equal(answer.status, 200, JSON.stringify(answer.data));
+  assert.match(answer.data.reply, /Checked 9 sources/);
+  let last = (await mockLog()).at(-1)!;
+  assert.deepEqual([last.format, last.model, last.keyed], ['openai', 'gpt-test', true]);
+  assert.ok(!/\\"(phone|email|id)\\":/.test(JSON.stringify(last.messages)));
+  assert.equal((await ask(beaconAdmin, B)).status, 200);
+  last = (await mockLog()).at(-1)!;
+  assert.equal(last.format, undefined);
+  assert.equal(last.model, 'claude-opus-5-5');
+
+  // A rejected key or a missing model is reported to admins and stops the assistant cleanly.
+  await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test', apiKey: 'wrong-key' });
+  assert.deepEqual((await call(N + '/integrations/openai/test', admin, 'POST', {})).data, { ok: false, problem: 'auth' });
+  assert.equal((await ask(manager)).data.code, 'assistant_misconfigured');
+  await call(N + '/integrations/google', admin, 'PUT', { model: 'missing-model', apiKey: 'test-key' });
+  assert.deepEqual((await call(N + '/integrations/google/test', admin, 'POST', {})).data, { ok: false, problem: 'model' });
+
+  // Ollama runs without a key on a self-hosted server.
+  const ollama = await call(N + '/integrations/ollama', admin, 'PUT', { model: 'llama-test', endpoint: process.env.MOCK_ANTHROPIC_URL + '/v1/' });
+  assert.equal(ollama.status, 200, JSON.stringify(ollama.data));
+  assert.equal(ollama.data.providers.find((item: { provider: string }) => item.provider === 'ollama').endpoint, process.env.MOCK_ANTHROPIC_URL);
+  await call(N + '/integrations/assistant', admin, 'PUT', { provider: 'ollama' });
+  assert.equal((await ask(agent)).status, 200);
+  last = (await mockLog()).at(-1)!;
+  assert.deepEqual([last.format, last.model, last.keyed], ['openai', 'llama-test', false]);
+
+  // Removing the active provider falls back to the platform default.
+  assert.equal((await call(N + '/integrations/ollama', admin, 'DELETE', {})).data.active, 'platform');
+  for (const provider of ['openai', 'google']) assert.equal((await call(N + '/integrations/' + provider, admin, 'DELETE', {})).status, 200);
+  assert.equal((await call(N + '/integrations/openai', admin, 'DELETE', {})).status, 404);
+  assert.equal((await call(N + '/assistant', agent)).data.provider.source, 'platform');
+});
