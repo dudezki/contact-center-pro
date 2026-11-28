@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
+    "ably": "2.30.0",
     "pg": "^8.16.3",
     "vue": "3.5.46"
   },

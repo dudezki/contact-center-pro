@@ -62,6 +62,8 @@ Workspace keys are encrypted with AES-256-GCM using `INTEGRATIONS_SECRET` (any l
 
 Contact enrichment ([docs/10-enrichment.md](docs/10-enrichment.md)) stores third-party API keys encrypted. Set `INTEGRATIONS_SECRET` (a long random string) in the server environment before saving a key; on Vercel it falls back to a value derived from the database owner password.
 
+Live updates ([docs/11-live-updates.md](docs/11-live-updates.md)) replace polling when `ABLY_API_KEY` is set in the server environment. Use an Ably key with Publish, Subscribe and Presence. Without the key, pages poll as before.
+
 Guardrails are enforced in `server/assistant.ts`, not by the prompt:
 
 - The caller must be an active member of the workspace with the `overview` permission, and is offered only the tools their role and plan allow.

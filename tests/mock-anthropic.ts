@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 type Block = { type: string; name?: string; content?: string; tool_use_id?: string };
 const log: unknown[] = [];
 const apolloLog: unknown[] = [];
+const ablyLog: unknown[] = [];
 const port = Number(process.env.MOCK_ANTHROPIC_PORT ?? 4181);
 
 createServer(async (req, res) => {
@@ -15,6 +16,15 @@ createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/log') return send(200, log);
   if (req.method === 'POST' && req.url === '/v1/chat/completions') return completions(req, send);
   if (req.method === 'GET' && req.url === '/apollo-log') return send(200, apolloLog);
+  if (req.method === 'GET' && req.url === '/ably-log') return send(200, ablyLog);
+  // A stand-in for Ably's REST API: batch publish and token revocation, with the check's key.
+  if (req.method === 'POST' && (req.url === '/ably/messages' || req.url?.startsWith('/ably/keys/'))) {
+    if (req.headers.authorization !== 'Basic ' + Buffer.from('appid.keyid:check-secret').toString('base64')) return send(401, { error: { code: 40100 } });
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    ablyLog.push({ url: req.url, body: JSON.parse(Buffer.concat(chunks).toString()) });
+    return send(201, req.url === '/ably/messages' ? { successCount: 1, failureCount: 0, results: [] } : {});
+  }
   // A stand-in for Apollo's People bulk match, for live-mode enrichment. Any person with a company matches.
   if (req.method === 'POST' && req.url?.startsWith('/api/v1/people/bulk_match')) {
     if (req.headers['x-api-key'] !== 'apollo-test-key') return send(401, { error: 'Invalid access credentials.' });

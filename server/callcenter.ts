@@ -4,6 +4,9 @@
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
 import { transcript } from './transcript.ts';
+import { emit } from './outbox.ts';
+import { notify } from './notifications.ts';
+import { channels, realtimeEnabled } from './realtime.ts';
 
 const states = ['available', 'break', 'training', 'offline'] as const;
 const criteria = ['greeting', 'accuracy', 'compliance', 'empathy', 'resolution'] as const;
@@ -36,8 +39,11 @@ async function humanStates(db: Client, tenant: string) {
   return result;
 }
 
-export async function calls(db: Client, tenant: string, actor: Actor) {
-  const workspace = await context(db, tenant, actor.id, 'calls');
+// The whole call floor of a workspace: agents, live calls, queues and totals for the last 12 hours. The caller has
+// authorized the reader. It is computed once per change and published to every viewer (server/realtime.ts), and
+// each viewer's projection (projectFloor) decides what they see. It leaves the transaction in the tenant role.
+export async function floorSnapshot(db: Client, tenant: string) {
+  await enterControl(db);
   const everyone = await roster(db, tenant, false);
   const humans = everyone.filter((member) => member.role === 'agent');
   await enterTenant(db, tenant);
@@ -51,7 +57,6 @@ export async function calls(db: Client, tenant: string, actor: Actor) {
     ...everyone.map((member) => [member.id, member.subject] as [string, string]),
     ...bots.map((bot) => [bot.id, bot.name] as [string, string])
   ]);
-  // Agents see only the calls they are handling; everyone else sees the whole floor.
   const { rows: lines } = await db.query(
     'SELECT user_id, reports_to FROM dashboard.memberships WHERE tenant_id = $1 AND active AND reports_to IS NOT NULL', [tenant]);
   const managerOf = new Map(lines.map((row) => [row.user_id as string, row.reports_to as string]));
@@ -62,8 +67,7 @@ export async function calls(db: Client, tenant: string, actor: Actor) {
       c.created_at AS "createdAt", c.answered_at AS "answeredAt", c.ended_at AS "endedAt"
     FROM dashboard.calls c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
     WHERE c.tenant_id = $1 AND c.status IN ('queued', 'ringing', 'active', 'hold', 'wrap_up')
-      AND ($2::uuid IS NULL OR c.human_id = $2)
-    ORDER BY c.created_at LIMIT 200`, [tenant, workspace.role === 'agent' ? actor.id : null]);
+    ORDER BY c.created_at LIMIT 200`, [tenant]);
   const { rows: queues } = await db.query(`SELECT q.name,
       count(c.id) FILTER (WHERE c.status = 'queued')::int AS waiting,
       count(c.id) FILTER (WHERE c.status IN ${live})::int AS active,
@@ -85,11 +89,8 @@ export async function calls(db: Client, tenant: string, actor: Actor) {
       count(*) FILTER (WHERE direction = 'inbound' AND answered_at - created_at <= interval '20 seconds')::int AS "withinTarget",
       round(avg(extract(epoch FROM ended_at - answered_at)) FILTER (WHERE answered_at IS NOT NULL AND ended_at IS NOT NULL))::int AS "averageTalk"
     FROM dashboard.calls WHERE tenant_id = $1 AND created_at > now() - ${window}`, [tenant]);
-  const mine = stateOf.get(actor.id);
   return {
     serverTime: new Date().toISOString(),
-    me: workspace.permissions.includes('presence')
-      ? { state: mine?.state ?? 'offline', since: mine?.since ?? null, onCall: Boolean(mine?.callId) } : null,
     agents: [
       ...humans.map((human) => ({
         id: human.id, name: human.subject, kind: 'human', detail: 'Agent',
@@ -100,24 +101,64 @@ export async function calls(db: Client, tenant: string, actor: Actor) {
         state: !bot.active ? 'offline' : bot.callId ? 'on_call' : 'available', since: bot.callId ? bot.since : null
       }))
     ],
+    // humanId and lineId are for projecting a viewer's view: lineId is the one person who may barge in, the human
+    // agent's manager or the AI agent's owner.
     calls: active.map(({ human_id: human, ai_agent_id: bot, barged_by: barger, ...call }) => ({
       ...call,
       agent: call.agentId ? names.get(call.agentId) ?? 'Unknown' : null,
       bargedBy: barger ? names.get(barger) ?? 'Former member' : null,
-      barging: barger === actor.id,
-      // Barge needs the role permission and a direct line: the human agent reports to you, or you own the AI agent.
-      canBarge: workspace.permissions.includes('barge') && ['active', 'hold'].includes(call.status) && !barger &&
-        (human ? managerOf.get(human) === actor.id : bot ? ownerOf.get(bot) === actor.id : false)
+      bargedById: barger as string | null,
+      humanId: human as string | null,
+      lineId: (human ? managerOf.get(human) : bot ? ownerOf.get(bot) : null) ?? null,
     })),
     queues,
-    totals
+    totals,
+    humans: humans.map((human) => human.id),
+    stateOf,
   };
+}
+
+type Floor = Awaited<ReturnType<typeof floorSnapshot>>;
+type Viewer = { id: string; role: string; permissions: readonly string[] };
+
+// One viewer's floor. Agents see only the calls they are handling; everyone else sees the whole floor.
+export function projectFloor(floor: Floor, viewer: Viewer) {
+  const mine = floor.stateOf.get(viewer.id);
+  const { humans: _humans, stateOf: _states, ...shared } = floor;
+  return {
+    ...shared,
+    me: viewer.permissions.includes('presence')
+      ? { state: mine?.state ?? 'offline', since: mine?.since ?? null, onCall: Boolean(mine?.callId) } : null,
+    calls: floor.calls.filter((call) => viewer.role !== 'agent' || call.humanId === viewer.id).map(({ humanId: _human, lineId, bargedById, ...call }) => ({
+      ...call,
+      barging: bargedById === viewer.id,
+      // Barge needs the role permission and a direct line: the human agent reports to you, or you own the AI agent.
+      canBarge: viewer.permissions.includes('barge') && ['active', 'hold'].includes(call.status) && !bargedById && lineId === viewer.id,
+    })),
+  };
+}
+
+export async function calls(db: Client, tenant: string, actor: Actor) {
+  const workspace = await context(db, tenant, actor.id, 'calls');
+  return projectFloor(await floorSnapshot(db, tenant), { id: actor.id, role: workspace.role, permissions: workspace.permissions });
+}
+
+// Publishes the floor after a change: the shared floor to whole-floor viewers, and each agent's own view to them.
+// Browsers project barge rights from lineId and bargedById themselves; the server still checks every barge.
+export async function publishFloor(db: Client, tenant: string) {
+  if (!realtimeEnabled) return;
+  const floor = await floorSnapshot(db, tenant);
+  const { humans, stateOf: _states, ...shared } = floor;
+  emit(channels.floor(tenant), 'floor', { ...shared, calls: shared.calls.map(({ humanId: _human, ...call }) => call) });
+  for (const agent of humans) {
+    emit(channels.user(tenant, agent), 'floor', projectFloor(floor, { id: agent, role: 'agent', permissions: ['presence'] }));
+  }
 }
 
 export async function barge(db: Client, tenant: string, actor: Actor, id: string, join: boolean, correlation: string) {
   await context(db, tenant, actor.id, 'barge');
   await enterTenant(db, tenant);
-  const { rows: [call] } = await db.query(`SELECT c.status, c.agent_kind, c.barged_by, m.reports_to, a.owner_id
+  const { rows: [call] } = await db.query(`SELECT c.status, c.agent_kind, c.human_id, c.barged_by, m.reports_to, a.owner_id
     FROM dashboard.calls c
     LEFT JOIN dashboard.memberships m ON (m.tenant_id, m.user_id) = (c.tenant_id, c.human_id)
     LEFT JOIN dashboard.ai_agents a ON (a.tenant_id, a.id) = (c.tenant_id, c.ai_agent_id)
@@ -135,6 +176,10 @@ export async function barge(db: Client, tenant: string, actor: Actor, id: string
     WHERE tenant_id = $1 AND id = $2`, [tenant, id, join ? actor.id : null]);
   await enterControl(db);
   await audit(db, actor.id, tenant, join ? 'call.barge' : 'call.barge.leave', correlation, id);
+  // A human agent is told when their manager joins the call.
+  if (join && call.human_id && call.barged_by !== actor.id) {
+    await notify(db, tenant, call.human_id, 'call_barged', `${actor.subject} joined your call`, 'They can hear the call and its transcript.', 'calls');
+  }
   return { barging: join };
 }
 
@@ -142,27 +187,47 @@ export async function barge(db: Client, tenant: string, actor: Actor, id: string
 // (the agent's manager or the AI agent's owner who barged in) can read it, and only while they are on it.
 export async function bargeView(db: Client, tenant: string, actor: Actor, id: string) {
   await context(db, tenant, actor.id, 'barge');
+  const [call] = await bargedCalls(db, tenant, id);
+  if (!call) reject(404, 'call_not_found');
+  if (call.line !== actor.id) reject(403, 'forbidden');
+  if (call.bargedBy !== actor.id) reject(409, 'not_barged');
+  return call.view;
+}
+
+// Barged calls with what their barge panel shows: one call by id, or every barged call that is live or just ended.
+async function bargedCalls(db: Client, tenant: string, id?: string) {
+  await enterControl(db);
   const people = new Map((await roster(db, tenant, false)).map((member) => [member.id, member.subject]));
   await enterTenant(db, tenant);
-  const { rows: [call] } = await db.query(`SELECT c.id, c.direction, c.status, c.agent_kind AS kind, c.human_id, c.barged_by,
+  const { rows } = await db.query(`SELECT c.id, c.direction, c.status, c.agent_kind AS kind, c.human_id, c.barged_by,
       c.barged_at AS "bargedAt", c.created_at AS "createdAt", c.answered_at AS "answeredAt", c.ended_at AS "endedAt",
       c.customer, q.name AS queue, a.name AS bot, m.reports_to, a.owner_id
     FROM dashboard.calls c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
     LEFT JOIN dashboard.ai_agents a ON (a.tenant_id, a.id) = (c.tenant_id, c.ai_agent_id)
     LEFT JOIN dashboard.memberships m ON (m.tenant_id, m.user_id) = (c.tenant_id, c.human_id)
-    WHERE c.tenant_id = $1 AND c.id = $2`, [tenant, id]);
-  if (!call) reject(404, 'call_not_found');
-  const line = call.kind === 'human' ? call.reports_to : call.kind === 'ai' ? call.owner_id : null;
-  if (line !== actor.id) reject(403, 'forbidden');
-  if (call.barged_by !== actor.id) reject(409, 'not_barged');
-  const agent = call.kind === 'ai' ? call.bot ?? 'AI agent' : people.get(call.human_id) ?? 'Agent';
-  const live = ['active', 'hold'].includes(call.status);
-  return {
-    serverTime: new Date().toISOString(),
-    call: { id: call.id, direction: call.direction, status: call.status, kind: call.kind, agent, customer: call.customer,
-      queue: call.queue, createdAt: call.createdAt, answeredAt: call.answeredAt, endedAt: call.endedAt, bargedAt: call.bargedAt, live },
-    transcript: transcript(call.id, agent, call.answeredAt, call.endedAt ?? new Date()),
-  };
+    WHERE c.tenant_id = $1 AND ($2::uuid IS NULL AND c.barged_by IS NOT NULL
+      AND (c.status IN ('active', 'hold') OR c.ended_at > now() - interval '15 seconds') OR c.id = $2)`, [tenant, id ?? null]);
+  return rows.map((call) => {
+    const agent = call.kind === 'ai' ? call.bot ?? 'AI agent' : people.get(call.human_id) ?? 'Agent';
+    const live = ['active', 'hold'].includes(call.status);
+    return {
+      id: call.id as string,
+      line: (call.kind === 'human' ? call.reports_to : call.kind === 'ai' ? call.owner_id : null) as string | null,
+      bargedBy: call.barged_by as string | null,
+      view: {
+        serverTime: new Date().toISOString(),
+        call: { id: call.id, direction: call.direction, status: call.status, kind: call.kind, agent, customer: call.customer,
+          queue: call.queue, createdAt: call.createdAt, answeredAt: call.answeredAt, endedAt: call.endedAt, bargedAt: call.bargedAt, live },
+        transcript: transcript(call.id, agent, call.answeredAt, call.endedAt ?? new Date()),
+      },
+    };
+  });
+}
+
+// Pushes each barged call's panel to the person on it. Only they can subscribe to the call's channel.
+export async function publishBarges(db: Client, tenant: string) {
+  if (!realtimeEnabled) return;
+  for (const call of await bargedCalls(db, tenant)) emit(channels.call(tenant, call.id), 'barge', call.view);
 }
 
 export async function setState(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
@@ -231,6 +296,8 @@ export async function evaluate(db: Client, tenant: string, actor: Actor, body: R
   if (!created) reject(409, 'already_evaluated');
   await enterControl(db);
   await audit(db, actor.id, tenant, 'quality.evaluate', correlation, created.id);
+  const score = values.reduce<number>((sum, value) => sum + (value as number), 0) * 4;
+  await notify(db, tenant, target.assigned_user_id, 'scorecard', 'A call of yours was scored', `Score ${score} from ${actor.subject}.`, 'quality');
   return { id: created.id };
 }
 

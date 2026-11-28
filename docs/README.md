@@ -12,6 +12,7 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Quick view and quick edit](09-quick-view.md) | Magnifier and pencil in every table, slug pages, the shared drawer and their endpoints |
 | [Navigation by role](10-navigation-by-role.md) | Landing page after sign-in, and the sidebar for each workspace role and platform grant |
 | [Contact enrichment](10-enrichment.md) | Enrich selected contacts from Data Hub or Apollo, field-level review, history, key storage and isolation |
+| [Live updates and notifications](11-live-updates.md) | Ably channels, scoped tokens, what pushes instead of polling, the notification bell |
 | [Codex kickoff prompt](05-codex-kickoff.md) | Paste-ready instructions for beginning implementation |
 
 Target directory observed during planning is `/Volumes/MACBAK/Projects/contact-center-pro`. It contained no project files. The separate CONNECT. project at `/Users/dudezkie/Projects/contact-center-demo` documents a Vue 3/Vite/Tailwind frontend, FastAPI token endpoint and LiveKit agent workers. Treat it as a reference and evaluate any reuse before copying. This package makes no changes to either project.

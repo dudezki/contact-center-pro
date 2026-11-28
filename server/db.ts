@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import pg from 'pg';
+import { collect, dispatch } from './outbox.ts';
 
 // A hosted database added through Vercel's integrations gives the app the owner login. The app never queries
 // as the owner: on Vercel it swaps in the restricted dashboard_runtime login, whose password is derived from
@@ -56,8 +57,10 @@ export async function transaction<T>(work: (db: Client) => Promise<T>): Promise<
   try {
     await db.query('BEGIN');
     await db.query('SET LOCAL ROLE dashboard_control');
-    const result = await work(db);
+    // Live-update events raised during the work are published only once it has committed (server/outbox.ts).
+    const { result, events } = await collect(() => work(db));
     await db.query('COMMIT');
+    dispatch(events);
     return result;
   } catch (error) {
     await db.query('ROLLBACK').catch(() => {});

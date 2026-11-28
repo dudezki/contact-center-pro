@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import SignIn from './SignIn.vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
@@ -13,6 +13,9 @@ import LeadPage from './LeadPage.vue';
 import MemberPage from './MemberPage.vue';
 import CampaignSetup from './CampaignSetup.vue';
 import Integrations from './Integrations.vue';
+import NotificationBell from './NotificationBell.vue';
+import { channel, connect, disconnect, isLive, listen, live, onResume, projectFloor, reauthorize, shareFloor, startPulse, stopPulse } from './realtime';
+import { follow, unfollow } from './notifications';
 import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
@@ -590,7 +593,8 @@ async function bargeCall(call: { id: string; agent: string | null }, join: boole
   const controller = pending.value;
   await run(async () => {
     await api(path('calls/' + call.id + '/barge'), join ? 'POST' : 'DELETE');
-    if (join) openBarge(call.id);
+    // A fresh live token includes the call's transcript channel, which only the person on the call may hear.
+    if (join) { await reauthorize(); openBarge(call.id); }
     else if (bargeOpen.value === call.id) closeBarge();
     if (controller && controller === pending.value) {
       await loadSection(controller);
@@ -773,14 +777,77 @@ async function setCampaignStatus(item: Campaign, value: string) {
   });
 }
 
-// The Call dashboard refreshes every five seconds while it is open; durations tick every second.
+// Without live updates the Call dashboard and Campaigns refresh every five seconds while open; durations tick
+// every second. With live updates (web/realtime.ts) they change only when the server says something changed.
 let refreshing = false;
 async function refreshCalls() {
+  if (isLive() || !['calls', 'campaigns'].includes(section.value)) return;
+  await reloadSection();
+}
+// Re-reads the open page unless the person is in the middle of something there.
+let missed = false;
+async function reloadSection() {
   const controller = pending.value;
-  if (refreshing || busy.value || !controller || view.value !== 'workspace' || !['calls', 'campaigns'].includes(section.value) || creating.value || document.hidden) return;
+  if (refreshing || busy.value || !controller || view.value !== 'workspace' || creating.value) return;
+  if (document.hidden) { missed = true; return; }
   refreshing = true;
   try { await loadSection(controller); } finally { refreshing = false; }
 }
+
+// Live updates for the open workspace. Signals re-read the page that shows the change, at most every 3 seconds;
+// the call floor arrives whole and is applied directly.
+let liveStops: (() => void)[] = [];
+let liveKey = '';
+let reloadTimer: number | undefined;
+let lastReload = 0;
+function liveReload(pages: string[]) {
+  if (!pages.includes(section.value) || reloadTimer) return;
+  reloadTimer = window.setTimeout(() => {
+    reloadTimer = undefined; lastReload = Date.now();
+    void reloadSection();
+  }, Math.max(250, 3000 - (Date.now() - lastReload)));
+}
+function applyFloor(next: CallFloor & { stale?: boolean }) {
+  if (next.stale) { liveReload(['calls']); return; }
+  shareFloor(next);
+  if (section.value !== 'calls' || busy.value || view.value !== 'workspace') return;
+  floor.value = next;
+  clockOffset = Date.parse(next.serverTime) - Date.now();
+}
+function stopLive() {
+  liveStops.forEach((stop) => stop()); liveStops = []; liveKey = '';
+  window.clearTimeout(reloadTimer); reloadTimer = undefined;
+  unfollow(); disconnect();
+}
+function startLive(workspace: Context, me: Identity) {
+  const key = [workspace.id, me.id, workspace.role, workspace.permissions.join()].join('|');
+  if (key === liveKey) return;
+  liveStops.forEach((stop) => stop()); liveStops = [];
+  if (live.tenant !== workspace.id || live.user !== me.id) { unfollow(); void connect(workspace.id, me.id); }
+  else void reauthorize();
+  liveKey = key;
+  follow(workspace.id);
+  liveStops.push(
+    listen(channel.all(), 'context', () => { void reauthorize(); void recheckAccess(); }),
+    listen(channel.all(), 'campaigns', () => liveReload(['campaigns'])),
+    listen(channel.all(), 'conversations', () => liveReload(['conversations', 'overview', 'analytics'])),
+    listen(channel.user(), 'exports', () => liveReload(['exports'])),
+    onResume(() => { void recheckAccess(); void reloadSection(); }),
+  );
+  if (workspace.permissions.includes('calls')) {
+    liveStops.push(workspace.role === 'agent'
+      ? listen(channel.user(), 'floor', applyFloor)
+      : listen(channel.floor(), 'floor', (data) => applyFloor(data.stale ? data : projectFloor(data, me.id, workspace.permissions))));
+  }
+}
+watch(() => view.value === 'workspace' && current.value && person.value ? [current.value, person.value] as const : null, (pair) => {
+  if (pair) startLive(pair[0], pair[1]); else stopLive();
+});
+// The demo simulator's pulse runs from one open Call dashboard or Campaigns page per workspace.
+watch(() => live.status === 'live' && view.value === 'workspace' && ['calls', 'campaigns'].includes(section.value), (on) => {
+  if (on) startPulse(); else stopPulse();
+});
+const pageVisible = () => { if (!document.hidden && missed) { missed = false; void reloadSection(); } };
 let callTimer: number | undefined;
 let clockTimer: number | undefined;
 
@@ -963,7 +1030,9 @@ onMounted(() => {
   window.addEventListener('popstate',historyChanged);
   window.addEventListener('beforeunload',beforeUnload);
   document.addEventListener('visibilitychange',recheckAccess);
-  accessTimer = window.setInterval(recheckAccess, 8000);
+  // With live updates, access changes arrive as a signal instead.
+  accessTimer = window.setInterval(() => { if (!isLive()) void recheckAccess(); }, 8000);
+  document.addEventListener('visibilitychange', pageVisible);
   syncNarrow();
   callTimer = window.setInterval(refreshCalls, 5000);
   clockTimer = window.setInterval(() => { if (section.value === 'calls') now.value = Date.now(); }, 1000);
@@ -974,6 +1043,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   pending.value?.abort();
   window.clearInterval(accessTimer);
+  document.removeEventListener('visibilitychange', pageVisible);
+  stopLive();
   window.removeEventListener('popstate',historyChanged);
   window.removeEventListener('beforeunload',beforeUnload);
   document.removeEventListener('visibilitychange',recheckAccess);
@@ -1076,7 +1147,10 @@ onBeforeUnmount(() => {
         </template>
         <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
-        <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p>
+        <div class="head-tools">
+          <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p>
+          <NotificationBell @navigate="navigate" />
+        </div>
         </template>
       </header>
 
@@ -1095,7 +1169,7 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access.</p>
             <p v-else-if="section === 'general'" class="subtitle">The workspace name and what its plan includes.</p>
             <p v-else-if="section === 'integrations'" class="subtitle">Choose the language model behind the Command Center and the data providers enrichment can use. Keys are stored encrypted and never shown again.</p>
-            <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. Refreshes every 5 seconds.' }}</p>
+            <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. ' + (live.status === 'live' ? 'Updates live.' : 'Refreshes every 5 seconds.') }}</p>
             <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
             <p v-else-if="section === 'contacts'" class="subtitle">{{ people.length }} people · {{ people.filter((item) => item.doNotCall).length }} do not call</p>
             <p v-else-if="section === 'prospecting'" class="subtitle">Build lists of people to call. Outbound campaigns dial a list, and a list can turn into leads.</p>
