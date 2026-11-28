@@ -116,6 +116,25 @@ try {
   await small.getByRole('button', { name: 'Open menu' }).click();
   await small.getByRole('button', { name: 'Sign out' }).click();
   await small.getByRole('heading', { name: 'Sign in' }).waitFor();
+  // Barge opens a slide-out panel with the call status and transcript; Escape hides it and returns focus.
+  const managerContext = await browser.newContext();
+  const manager = await managerContext.newPage();
+  await login(manager, 'ns-manager');
+  await manager.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await manager.getByRole('link', { name: 'Call dashboard' }).click();
+  await manager.getByRole('button', { name: /^Barge into call with/ }).first().click();
+  const bargePanel = manager.getByRole('dialog', { name: /call/ });
+  await bargePanel.getByText('You’re on this call').waitFor();
+  await bargePanel.getByRole('heading', { name: 'Transcript' }).waitFor();
+  await bargePanel.locator('.line-text').first().waitFor();
+  assert.equal(await bargePanel.evaluate((element) => element.contains(document.activeElement)), true);
+  await manager.keyboard.press('Escape');
+  await bargePanel.waitFor({ state: 'hidden' });
+  await manager.getByRole('button', { name: /^Open call with/ }).first().click();
+  await bargePanel.getByRole('button', { name: 'Leave call' }).click();
+  await bargePanel.waitFor({ state: 'hidden' });
+  await manager.getByText('You left the call.').waitFor();
+  await managerContext.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
   console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access and sign-out.');

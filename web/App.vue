@@ -4,6 +4,7 @@ import SignIn from './SignIn.vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import CommandCenter from './CommandCenter.vue';
+import BargePanel from './BargePanel.vue';
 import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
@@ -92,6 +93,7 @@ const path = (part: string) => `/api/tenants/${workspaceId.value}/${part}`;
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 
 function resetContent() {
+  bargeOpen.value = '';
   counts.value = []; queues.value = []; records.value = []; reports.value = []; members.value = [];
   floor.value = undefined; board.value = undefined; creating.value = false; detail.value = undefined; campaignTab.value = 'overview';
   newTeam.value = { open: false, name: '', memberIds: [] }; contactPick.value = []; addTarget.value = '';
@@ -448,13 +450,28 @@ async function setMyState(state: string) {
 }
 
 // Barge joins a live call as a third party. The server only allows the agent's own manager or the AI agent's owner.
+// Joining opens a slide-out panel with the call's status and live transcript; the rest of the page is inert while it is open.
+const bargeOpen = ref('');
+let bargeOpener: HTMLElement | null = null;
+function openBarge(id: string) {
+  bargeOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  bargeOpen.value = id;
+}
+function closeBarge() {
+  bargeOpen.value = '';
+  const opener = bargeOpener;
+  bargeOpener = null;
+  void nextTick(() => { if (opener?.isConnected) opener.focus(); else main.value?.focus(); });
+}
 async function bargeCall(call: { id: string; agent: string | null }, join: boolean) {
   const controller = pending.value;
   await run(async () => {
     await api(path('calls/' + call.id + '/barge'), join ? 'POST' : 'DELETE');
+    if (join) openBarge(call.id);
+    else if (bargeOpen.value === call.id) closeBarge();
     if (controller && controller === pending.value) {
       await loadSection(controller);
-      notice.value = join ? `You joined the call with ${call.agent}. Live audio arrives with the voice milestone.` : 'You left the call.';
+      notice.value = join ? `You joined the call with ${call.agent}.` : 'You left the call.';
     }
   });
 }
@@ -831,7 +848,15 @@ onBeforeUnmount(() => {
 
   <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
 
-  <div v-else-if="view === 'workspace' && current" class="shell">
+  <div v-else-if="view === 'workspace' && current" class="shell" :inert="!!bargeOpen">
+    <Teleport to="body">
+      <Transition name="slide">
+        <div v-if="bargeOpen && section === 'calls'" class="barge-layer">
+          <BargePanel :tenant="current.id" :call-id="bargeOpen" :busy="busy" @close="closeBarge"
+            @leave="bargeCall({ id: bargeOpen, agent: floor?.calls.find((item) => item.id === bargeOpen)?.agent ?? null }, false)" />
+        </div>
+      </Transition>
+    </Teleport>
     <div v-if="narrow && drawerOpen" class="drawer-backdrop" aria-hidden="true" @click="closeDrawer()"></div>
     <aside id="workspace-menu" ref="drawer" class="rail" :class="{ open: drawerOpen }" :inert="narrow && !drawerOpen"
       :role="narrow ? 'dialog' : undefined" :aria-modal="narrow && drawerOpen ? 'true' : undefined" :aria-label="narrow ? 'Menu' : undefined">
@@ -1058,7 +1083,10 @@ onBeforeUnmount(() => {
               <td><span class="status" :class="'call-' + call.status">{{ callLabels[call.status] ?? title(call.status) }}</span><span v-if="call.bargedBy" class="meta barged"><Icon name="human" />{{ call.barging ? 'You joined' : call.bargedBy + ' joined' }}</span></td>
               <td class="numeric mono">{{ clock(since(call.status === 'queued' ? call.createdAt : call.status === 'wrap_up' ? call.endedAt : call.answeredAt ?? call.createdAt)) }}</td>
               <td v-if="current.permissions.includes('barge')" class="numeric barge-cell">
-                <button v-if="call.barging" class="ghost small" type="button" :disabled="busy" @click="bargeCall(call, false)">Leave</button>
+                <span v-if="call.barging" class="barge-actions">
+                  <button class="barge small" type="button" :aria-label="'Open call with ' + call.agent" @click="openBarge(call.id)"><Icon name="calls" />Open</button>
+                  <button class="ghost small" type="button" :disabled="busy" @click="bargeCall(call, false)">Leave</button>
+                </span>
                 <button v-else-if="call.canBarge" class="barge small" type="button" :disabled="busy" :aria-label="'Barge into call with ' + call.agent" @click="bargeCall(call, true)"><Icon name="calls" />Barge</button>
               </td>
             </tr></tbody>

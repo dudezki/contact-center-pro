@@ -22,7 +22,12 @@ async function call(path: string, cookie = '', method = 'GET', body = {}, csrf =
 async function signIn(user: string) {
   const account = credentials.find((item) => item.user === user);
   assert.ok(account);
-  const result = await call('/sign-in', '', 'POST', account);
+  let result = await call('/sign-in', '', 'POST', account);
+  // Every request comes from one loopback address, so a full run can reach the per-address sign-in limit.
+  if (result.status === 429) {
+    await new Promise((resolve) => setTimeout(resolve, 61_000));
+    result = await call('/sign-in', '', 'POST', account);
+  }
   assert.equal(result.status, 200, JSON.stringify(result.data));
   assert.match(result.cookie, /^cc_session=/);
   return result.cookie;
@@ -185,7 +190,17 @@ test('call center modules, roles and isolation', async () => {
   const joined = ((await call(N + '/calls', manager)).data.calls as LiveCall[]).find((item) => item.id === live('Aria').id)!;
   assert.equal(joined.barging, true);
   assert.equal(joined.bargedBy, 'ns-manager');
+  // The barge panel shows the call and its transcript only to the person on it.
+  const panel = await call(N + '/calls/' + live('Aria').id + '/barge', manager);
+  assert.equal(panel.status, 200, JSON.stringify(panel.data));
+  assert.equal(panel.data.call.agent, 'Aria');
+  assert.equal(panel.data.call.live, true);
+  assert.ok(panel.data.transcript.length >= 1 && panel.data.transcript.every((line: { speaker: string }) => ['agent', 'caller'].includes(line.speaker)));
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', admin)).status, 403);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', quality)).status, 403);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', jordan)).status, 404);
   assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'DELETE')).status, 200);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager)).status, 409);
   assert.equal((await call(N + '/calls/' + live('Orion').id + '/barge', admin, 'POST')).status, 200);
   // Another tenant's call id never resolves, whatever the caller's role there.
   assert.ok([403, 404].includes((await call(B + '/calls/' + live('Aria').id + '/barge', jordan, 'POST')).status));

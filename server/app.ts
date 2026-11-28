@@ -6,7 +6,7 @@ import { authenticate, hash, signIn } from './auth.ts';
 import { accept, cancelBootstrap, invite, membership, platformGrants, provision, subscribe, updateSettings, type Input } from './control.ts';
 import { audit, demoPassword, HttpError, reject, transaction, verifyRuntime } from './db.ts';
 import { context, platform, uuid } from './policy.ts';
-import { barge, calls, evaluate, performance, quality, setState } from './callcenter.ts';
+import { barge, bargeView, calls, evaluate, performance, quality, setState } from './callcenter.ts';
 import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, updateCampaign } from './campaigns.ts';
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
@@ -137,6 +137,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'POST' && !child) return queueExport(db, tenant, actor, body.requestKey, correlation);
         if (method === 'GET' && child && suffix === 'download') return download(db, tenant, actor, uuid(child), correlation);
       }
+      if (module === 'calls' && child && suffix === 'barge' && method === 'GET') return bargeView(db, tenant, actor, uuid(child));
       if (module === 'calls' && child && suffix === 'barge' && (method === 'POST' || method === 'DELETE')) {
         return barge(db, tenant, actor, uuid(child), method === 'POST', correlation);
       }

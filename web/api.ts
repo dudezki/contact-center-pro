@@ -12,6 +12,12 @@ export type CallFloor = {
   agents: CallAgent[]; calls: Call[]; queues: CallQueue[];
   totals: { inbound: number; outbound: number; answered: number; ai: number; abandoned: number; inboundAnswered: number; withinTarget: number; averageTalk: number | null };
 };
+export type BargeView = {
+  serverTime: string;
+  call: { id: string; direction: 'inbound' | 'outbound'; status: string; kind: 'human' | 'ai' | null; agent: string; customer: string;
+    queue: string; createdAt: string; answeredAt: string | null; endedAt: string | null; bargedAt: string | null; live: boolean };
+  transcript: { speaker: 'caller' | 'agent'; text: string; at: string }[];
+};
 export type Scores = { greeting: number; accuracy: number; compliance: number; empathy: number; resolution: number };
 export type Evaluation = Scores & { id: string; conversationId: string; subject: string; queue: string; channel: string;
   agentId: string; agent: string; reviewer: string; score: number; notes: string; createdAt: string };

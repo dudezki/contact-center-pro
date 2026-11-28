@@ -3,6 +3,7 @@
 // (user names live outside tenant scope), then switches to the tenant role for tenant-owned rows.
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
+import { transcript } from './transcript.ts';
 
 const states = ['available', 'break', 'training', 'offline'] as const;
 const criteria = ['greeting', 'accuracy', 'compliance', 'empathy', 'resolution'] as const;
@@ -135,6 +136,33 @@ export async function barge(db: Client, tenant: string, actor: Actor, id: string
   await enterControl(db);
   await audit(db, actor.id, tenant, join ? 'call.barge' : 'call.barge.leave', correlation, id);
   return { barging: join };
+}
+
+// The barge panel: status of a call you have joined, with its live transcript. Only the person on the call
+// (the agent's manager or the AI agent's owner who barged in) can read it, and only while they are on it.
+export async function bargeView(db: Client, tenant: string, actor: Actor, id: string) {
+  await context(db, tenant, actor.id, 'barge');
+  const people = new Map((await roster(db, tenant, false)).map((member) => [member.id, member.subject]));
+  await enterTenant(db, tenant);
+  const { rows: [call] } = await db.query(`SELECT c.id, c.direction, c.status, c.agent_kind AS kind, c.human_id, c.barged_by,
+      c.barged_at AS "bargedAt", c.created_at AS "createdAt", c.answered_at AS "answeredAt", c.ended_at AS "endedAt",
+      c.customer, q.name AS queue, a.name AS bot, m.reports_to, a.owner_id
+    FROM dashboard.calls c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
+    LEFT JOIN dashboard.ai_agents a ON (a.tenant_id, a.id) = (c.tenant_id, c.ai_agent_id)
+    LEFT JOIN dashboard.memberships m ON (m.tenant_id, m.user_id) = (c.tenant_id, c.human_id)
+    WHERE c.tenant_id = $1 AND c.id = $2`, [tenant, id]);
+  if (!call) reject(404, 'call_not_found');
+  const line = call.kind === 'human' ? call.reports_to : call.kind === 'ai' ? call.owner_id : null;
+  if (line !== actor.id) reject(403, 'forbidden');
+  if (call.barged_by !== actor.id) reject(409, 'not_barged');
+  const agent = call.kind === 'ai' ? call.bot ?? 'AI agent' : people.get(call.human_id) ?? 'Agent';
+  const live = ['active', 'hold'].includes(call.status);
+  return {
+    serverTime: new Date().toISOString(),
+    call: { id: call.id, direction: call.direction, status: call.status, kind: call.kind, agent, customer: call.customer,
+      queue: call.queue, createdAt: call.createdAt, answeredAt: call.answeredAt, endedAt: call.endedAt, bargedAt: call.bargedAt, live },
+    transcript: transcript(call.id, agent, call.answeredAt, call.endedAt ?? new Date()),
+  };
 }
 
 export async function setState(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
