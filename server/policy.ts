@@ -67,3 +67,9 @@ export async function tenantAction(db: Client, tenant: string, actor: string, ac
   await enterTenant(db, tenant);
   return workspace;
 }
+
+// Readable page addresses (see db/migrations/009_slugs.sql). A malformed slug cannot name a row, so it is a 404.
+export const slug = (value: unknown): string => {
+  if (typeof value !== 'string' || value.length > 72 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) return reject(404, 'not_found');
+  return value;
+};

@@ -23,7 +23,7 @@ export type Evaluation = Scores & { id: string; conversationId: string; subject:
   agentId: string; agent: string; reviewer: string; score: number; notes: string; createdAt: string };
 export type Reviewable = { id: string; subject: string; queue: string; channel: string; agentId: string; agent: string; handleSeconds: number | null; openedAt: string };
 export type Campaign = {
-  id: string; name: string; direction: 'inbound' | 'outbound'; status: 'draft' | 'active' | 'paused' | 'completed';
+  id: string; slug: string; name: string; direction: 'inbound' | 'outbound'; status: 'draft' | 'active' | 'paused' | 'completed';
   agentMode: 'ai' | 'human' | 'blended'; number: string | null; pacing: number | null; queueId: string; queue: string;
   aiAgent: string | null; prospectList: string | null; createdBy: string; createdAt: string; manager: string; agents: number; teams: string[]; canEdit: boolean;
   contacts: number; pending: number; dialing: number; connected: number; noAnswer: number;
@@ -31,9 +31,9 @@ export type Campaign = {
 };
 export type CampaignBoard = { canManage: boolean; campaigns: Campaign[]; queues: { id: string; name: string }[]; aiAgents: { id: string; name: string; purpose: string }[]; prospectLists: { id: string; name: string; callable: number }[] };
 export type PersonRef = { id: string; name: string };
-export type CampaignContact = { id: string; personId: string; name: string; company: string | null; phone: string; status: string; attempts: number; updatedAt: string; leadStatus: LeadStatus | null };
+export type CampaignContact = { id: string; personId: string; personSlug: string; name: string; company: string | null; phone: string; status: string; attempts: number; updatedAt: string; leadStatus: LeadStatus | null };
 export type CampaignDetail = {
-  campaign: { id: string; name: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; agentMode: Campaign['agentMode']; number: string | null; pacing: number | null;
+  campaign: { id: string; slug: string; name: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; agentMode: Campaign['agentMode']; number: string | null; pacing: number | null;
     queue: string; aiAgent: string | null; prospectList: string | null; createdAt: string; manager: PersonRef; managerId: string };
   canEdit: boolean; canChangeManager: boolean; agents: PersonRef[]; teams: string[]; contacts: CampaignContact[];
   options: { managers: PersonRef[]; agents: PersonRef[]; teams: { id: string; name: string; members: string[] }[] };
@@ -41,19 +41,56 @@ export type CampaignDetail = {
 export type Segment = 'consumer' | 'small_business' | 'enterprise';
 export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'converted' | 'lost';
 export type Person = {
-  id: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
+  id: string; slug: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
   doNotCall: boolean; source: string; owner: string | null; createdAt: string; leadStatus: LeadStatus | null; lists: number; lastCalled: string | null;
 };
 export type ProspectList = { id: string; name: string; createdBy: string; createdAt: string; people: number; callable: number; leads: number; campaigns: number };
 export type Prospect = { id: string; name: string; company: string | null; title: string | null; segment: Segment };
 export type Lead = {
-  id: string; status: LeadStatus; source: string; createdAt: string; updatedAt: string; owner: string | null;
-  personId: string; name: string; company: string | null; title: string | null; segment: Segment; phone: string; campaign: string | null;
+  id: string; slug: string; status: LeadStatus; source: string; createdAt: string; updatedAt: string; owner: string | null;
+  personId: string; personSlug: string; name: string; company: string | null; title: string | null; segment: Segment; phone: string; campaign: string | null;
 };
 export type AgentPerformance = { id: string; subject: string; state: string; handled: number; closed: number; handleSeconds: number | null; score: number | null; evaluations: number };
 export type Count = { status: string; count: number };
 export type Report = { id: string; status: string };
-export type Member = { id: string; subject: string; role: string; active: boolean };
+export type Member = { id: string; subject: string; slug?: string; role: string; active: boolean };
+
+// Quick view: profile pages opened by slug, and drawers for summarized rows opened by id.
+export type ContactProfile = {
+  canManage: boolean;
+  person: { id: string; slug: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
+    doNotCall: boolean; source: string; owner: string | null; createdAt: string; updatedAt: string };
+  leads: { id: string; slug: string; status: LeadStatus; source: string; campaign: string | null; owner: string | null; createdAt: string; updatedAt: string }[];
+  campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; campaignStatus: Campaign['status']; status: string; attempts: number; updatedAt: string }[];
+  lists: { id: string; name: string }[];
+};
+export type LeadProfile = {
+  canManage: boolean;
+  lead: { id: string; slug: string; status: LeadStatus; source: string; ownerId: string | null; owner: string | null; createdAt: string; updatedAt: string; campaign: string | null; campaignSlug: string | null;
+    personSlug: string; name: string; company: string | null; title: string | null; segment: Segment; doNotCall: boolean; phone: string };
+  history: { slug: string; status: LeadStatus; source: string; createdAt: string; updatedAt: string }[];
+  owners: PersonRef[];
+};
+export type SlugRef = { name: string; slug: string | null };
+export type MemberProfile = {
+  member: { id: string; subject: string; slug: string; role: string; active: boolean; you: boolean };
+  reportsTo: SlugRef | null; reports: { name: string; slug: string; role: string; active: boolean }[]; teams: string[];
+  campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; manages: boolean }[];
+  work: { assigned: number; open: number; pending: number; closed: number; handleSeconds: number | null };
+  quality: { evaluations: number; score: number | null };
+  aiAgents: { name: string; purpose: string }[];
+};
+export type ConversationDetail = Conversation & { handleSeconds: number | null; assignee: string | null;
+  evaluation: (Scores & { score: number; notes: string; reviewer: string | null; createdAt: string }) | null };
+export type CallDetail = { serverTime: string; id: string; direction: 'inbound' | 'outbound'; status: string; kind: 'human' | 'ai' | null; customer: string; queue: string;
+  campaign: string | null; campaignSlug: string | null; createdAt: string; answeredAt: string | null; endedAt: string | null; bargedAt: string | null;
+  waitSeconds: number | null; talkSeconds: number | null; agent: string | null; agentDetail: string | null; bargedBy: string | null };
+export type ListDetail = { id: string; name: string; createdBy: string | null; createdAt: string;
+  people: { slug: string; name: string; company: string | null; segment: Segment; doNotCall: boolean; leadStatus: LeadStatus | null }[];
+  campaigns: { name: string; slug: string; status: Campaign['status'] }[] };
+export type AgentDetail = { id: string; name: string; slug: string | null; reportsTo: string | null; teams: string[];
+  channels: { channel: string; handled: number; closed: number; handleSeconds: number | null }[];
+  scorecards: { id: string; subject: string; score: number; createdAt: string }[] };
 export type Grant = { subject: string; role: string; active: boolean };
 export type Catalog = { id: string; displayName: string; plan: string | null; status: string | null; revision: number };
 
@@ -76,7 +113,7 @@ const messages: Record<string,string> = {
   already_barged: 'Another manager has already joined this call.',
   not_barged: 'You are not on this call.',
   call_not_found: 'That call is no longer on the floor.',
-  invalid_name: 'Give the campaign a name of up to 80 characters.',
+  invalid_name: 'Enter a name: up to 80 characters for a campaign, 120 for a contact.',
   invalid_number: 'Enter the phone number callers dial, using digits, spaces, brackets or dashes.',
   invalid_pacing: 'Set between 1 and 20 lines.',
   invalid_prospect_list: 'Choose a prospect list.',
@@ -97,6 +134,13 @@ const messages: Record<string,string> = {
   no_contacts: 'This campaign has no contacts left to dial.',
   queue_in_use: 'Another live inbound campaign already uses this queue. Pause it first.',
   campaign_not_found: 'That campaign no longer exists.',
+  not_found: 'Nothing exists at this address. It may have been typed wrong.',
+  invalid_owner: 'Choose an active admin, manager or supervisor as the owner.',
+  reinvite_required: 'Members without access come back through a new invitation.',
+  invalid_membership: 'Choose a role.',
+  member_not_found: 'That member is not in this workspace.',
+  agent_not_found: 'That agent is no longer active in this workspace.',
+  conversation_not_found: 'That conversation is not available to you.',
   not_campaign_manager: 'Only this campaign’s manager or an admin can change it.',
   invalid_manager: 'Choose an active manager or admin.',
   invalid_agents: 'Choose active agents from this workspace.',

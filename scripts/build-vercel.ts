@@ -45,7 +45,7 @@ const security = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'Strict-Transport-Security': 'max-age=63072000',
 };
-const spa = '^/(?:platform|workspaces/[0-9a-fA-F-]{36}(?:/[a-z]+(?:/[0-9a-fA-F-]{36})?)?)?$';
+const spa = '^/(?:platform|workspaces/[0-9a-fA-F-]{36}(?:/[a-z]+(?:/[a-zA-Z0-9-]{1,100})?)?)?$';
 await mkdir(output, { recursive: true });
 await writeFile(`${output}/config.json`, JSON.stringify({
   version: 3,

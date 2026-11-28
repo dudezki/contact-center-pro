@@ -5,7 +5,8 @@ import { resolve } from 'node:path';
 import { authenticate, hash, signIn } from './auth.ts';
 import { accept, cancelBootstrap, invite, membership, platformGrants, provision, subscribe, updateSettings, type Input } from './control.ts';
 import { audit, demoPassword, HttpError, reject, transaction, verifyRuntime } from './db.ts';
-import { context, platform, uuid } from './policy.ts';
+import { context, platform, slug, uuid } from './policy.ts';
+import { agentDetail, callDetail, contactProfile, conversationDetail, leadProfile, listDetail, memberProfile } from './details.ts';
 import { barge, bargeView, calls, evaluate, performance, quality, setState } from './callcenter.ts';
 import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, updateCampaign } from './campaigns.ts';
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
@@ -129,7 +130,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         return overview(db, tenant, actor, module === 'analytics');
       }
       if (module === 'conversations' && !suffix) {
-        if (method === 'GET') return conversations(db, tenant, actor, child ? uuid(child) : undefined);
+        if (method === 'GET') return child ? conversationDetail(db, tenant, actor, uuid(child)) : conversations(db, tenant, actor);
         if (method === 'PATCH' && child) return updateConversation(db, tenant, actor, uuid(child), body, correlation);
       }
       if (module === 'exports') {
@@ -143,20 +144,24 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       }
       if (module === 'calls' && !suffix) {
         if (method === 'GET' && !child) return calls(db, tenant, actor);
+        if (method === 'GET' && child) return callDetail(db, tenant, actor, uuid(child));
         if (method === 'PUT' && child === 'state') return setState(db, tenant, actor, body, correlation);
       }
       if (module === 'contacts' && !suffix) {
         if (method === 'GET' && !child) return contacts(db, tenant, actor);
+        if (method === 'GET' && child) return contactProfile(db, tenant, actor, slug(child));
         if (method === 'POST' && !child) return createContact(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateContact(db, tenant, actor, uuid(child), body, correlation);
       }
       if (module === 'prospecting') {
         if (method === 'GET' && !child && !suffix) return prospecting(db, tenant, actor);
+        if (method === 'GET' && child && !suffix) return listDetail(db, tenant, actor, uuid(child));
         if (method === 'POST' && !child && !suffix) return createList(db, tenant, actor, body, correlation);
         if (method === 'POST' && child && suffix === 'leads') return generateLeads(db, tenant, actor, uuid(child), correlation);
       }
       if (module === 'leads' && !suffix) {
         if (method === 'GET' && !child) return leads(db, tenant, actor);
+        if (method === 'GET' && child) return leadProfile(db, tenant, actor, slug(child));
         if (method === 'POST' && !child) return createLead(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateLead(db, tenant, actor, uuid(child), body, correlation);
       }
@@ -164,7 +169,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'campaigns' && child && suffix === 'contacts' && method === 'POST') return addCampaignContacts(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);
       if (module === 'campaigns' && !suffix) {
-        if (method === 'GET' && child) return campaignDetail(db, tenant, actor, uuid(child));
+        if (method === 'GET' && child) return campaignDetail(db, tenant, actor, slug(child));
         if (method === 'GET' && !child) return campaigns(db, tenant, actor);
         if (method === 'POST' && !child) return createCampaign(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateCampaign(db, tenant, actor, uuid(child), body, correlation);
@@ -173,16 +178,17 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'GET') return quality(db, tenant, actor);
         if (method === 'POST') return evaluate(db, tenant, actor, body, correlation);
       }
-      if (module === 'performance' && method === 'GET' && !child) return performance(db, tenant, actor);
+      if (module === 'performance' && method === 'GET' && !suffix) return child ? agentDetail(db, tenant, actor, uuid(child)) : performance(db, tenant, actor);
       if (module === 'settings' && method === 'PATCH' && !child) return updateSettings(db, actor, tenant, body, correlation);
       if (module === 'members' && !suffix) {
         if (method === 'GET' && !child) {
           // Admins manage the roster; managers read it to assign conversations.
           const workspace = await context(db, tenant, actor.id);
           if (!workspace.permissions.includes('members') && !workspace.permissions.includes('assign')) reject(403, 'forbidden');
-          return (await db.query(`SELECT m.user_id AS id,u.subject,m.role,m.active FROM dashboard.memberships m
+          return (await db.query(`SELECT m.user_id AS id,u.subject,m.slug,m.role,m.active FROM dashboard.memberships m
             JOIN dashboard.users u ON u.id=m.user_id WHERE m.tenant_id=$1 ORDER BY u.subject`, [tenant])).rows;
         }
+        if (method === 'GET' && child) return memberProfile(db, tenant, actor, slug(child));
         if (method === 'PATCH' && child) return membership(db, actor, tenant, uuid(child), body, correlation);
       }
       if (module === 'invitations' && method === 'POST' && !child) return invite(db, actor, tenant, body, false, correlation);
@@ -287,7 +293,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
     }
     if (req.method !== 'GET') reject(404, 'route_not_found');
     const asset = /^\/assets\/[\w.-]+\.(css|js)$/.exec(path);
-    const route = path === '/' || path === '/platform' || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[0-9a-f-]{36})?)?$/i.test(path);
+    const route = path === '/' || path === '/platform' || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
     if (!asset && !route) reject(404, 'route_not_found');
     const data = await readFile(resolve('dist', asset ? path.slice(1) : 'index.html')).catch(() => reject(404, 'page_not_found'));
     res.writeHead(200, { 'Content-Type': `${staticTypes[asset?.[1] ?? 'html']}; charset=utf-8` });

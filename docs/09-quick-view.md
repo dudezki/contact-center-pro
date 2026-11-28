@@ -1,0 +1,62 @@
+# Quick view and quick edit
+
+Every data table has a control column at the end of each row with up to two icon buttons:
+
+- **Magnifier (quick view).** Records with a full profile open their own page at a readable address. Summarized rows open the slide-out drawer.
+- **Pencil (quick edit).** This button appears only for roles that may change the record. It opens the same drawer with a short form.
+
+## Where each row opens
+
+| Table | Magnifier opens | Pencil (who sees it) |
+| --- | --- | --- |
+| Contacts, campaign contacts, prospect list people | Contact page `/workspaces/:id/contacts/:slug` | Contacts table and contact page: admins and managers (`crm_manage`) |
+| Leads | Lead page `/leads/:slug` | Admins and managers, open leads only |
+| Campaigns (inbound and outbound) | Campaign page `/campaigns/:slug` | No pencil: status and staffing stay on the campaign page |
+| Members | Member page `/members/:slug` (admins) | Admins, active members only |
+| Conversations | Drawer: status, queue, assignee, handle time, scorecard | Roles with `update`. The assignee field appears only with `assign` |
+| Live calls | Drawer: caller (masked), agent, queue, campaign, wait and talk time. It refreshes while the call is live | None |
+| Queues (Call dashboard) | Drawer: queue figures and its live calls, each with its own magnifier | None |
+| Scorecards | Drawer: breakdown, notes, reviewer, and a link to the conversation | None |
+| Prospect lists | Drawer: people (each links to their contact page) and the campaigns dialing the list | None |
+| Team performance | Drawer: channel breakdown, latest scorecards, teams, and a member profile link for admins | None |
+
+Overview and analytics legends are chart keys, not records, so they have no control column. The checkbox pickers used to build lists and add campaign contacts have none either, because opening a page there would lose the selection.
+
+## Slugs
+
+`db/migrations/009_slugs.sql` adds a `slug` column to `people`, `leads`, `campaigns` and `memberships`:
+
+- A slug is generated on insert by a trigger, from the name only: `full_name`, the campaign name, the lead's person, or the member's username. It is never generated from a phone number or email.
+- A slug is lowercase ASCII with hyphens, up to 60 characters. Common accented letters fold to plain letters, so "Rhéa" becomes `rhea`.
+- A slug is unique per tenant and table. The second "Ana Cruz" becomes `ana-cruz-2`. A transaction-level advisory lock on the base slug serializes concurrent inserts of the same name.
+- A slug never changes, even when the contact is renamed, so links keep working. Updating it raises an error.
+- Campaign links from before this change used the campaign id (`/campaigns/<uuid>`). The app looks the id up and replaces the address with the slug.
+
+A slug is not an access check. Every detail endpoint authorizes the caller first, with the same role, plan and workspace checks as the list the row came from. It then reads under the tenant-scoped role, so row-level security still applies. A slug from another workspace resolves to 404 or 403. Pages send `Referrer-Policy: no-referrer`, so names in addresses do not leak to other sites.
+
+## Endpoints
+
+| Method and path | Permission | Notes |
+| --- | --- | --- |
+| `GET contacts/:slug` | `crm` | Full phone, as on the Contacts list |
+| `GET leads/:slug` | `crm` | Masked phone. Returns `owners` for managers |
+| `GET campaigns/:slug` | `campaigns` | Agents see only the campaigns they work |
+| `GET members/:slug` | `members` | Admins |
+| `GET conversations/:id` | `conversations` | Agents see only their own conversations. The scorecard appears only with `quality` |
+| `GET calls/:id` | `calls` | Agents see only their own calls. The transcript stays in the barge panel |
+| `GET prospecting/:id` | `crm` | |
+| `GET performance/:userId` | `performance` | Active agents only |
+| `PATCH contacts/:id` | `crm_manage` | Optional `name`, `phone`, `email`, `company`, `title`, `segment` and `doNotCall`. Each is validated like a new contact. A phone number that belongs to another contact returns 409 |
+| `PATCH leads/:id` | `crm_manage` | Optional `status` and `ownerId`. The owner must be an active admin, manager or supervisor. Closed leads return 409 |
+
+Quick edit for conversations and members uses the existing `PATCH conversations/:id` and `PATCH members/:id`. The form sends only the fields that changed.
+
+## Drawer
+
+`web/QuickView.vue` is the shared drawer. The barge panel and every quick view and quick edit use it:
+
+- It slides in from the right edge and is a modal dialog. The page behind it is inert.
+- Escape, the close button or a tap outside it closes the drawer.
+- Focus moves to the close button when it opens and returns to the button that opened it when it closes.
+- With reduced motion turned on, it appears without sliding.
+- Closing quick edit with unsaved changes asks for confirmation first.

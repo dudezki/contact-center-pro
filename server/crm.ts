@@ -9,6 +9,8 @@ const openLead = "('new', 'contacted', 'qualified')";
 const leadStatuses = ['new', 'contacted', 'qualified', 'converted', 'lost'] as const;
 export const maskSql = (column: string) => `'•••-•••-' || right(regexp_replace(${column}, '\\D', '', 'g'), 4)`;
 const maxListSize = 300;
+// Roles that hold the CRM permission (policy.ts), and so may own contacts and leads.
+export const crmRoles = ['admin', 'manager', 'supervisor'];
 
 const text = (value: unknown, max: number) => {
   if (value === undefined || value === null || value === '') return null;
@@ -28,7 +30,7 @@ export async function contacts(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'crm');
   const owners = await names(db, tenant);
   await enterTenant(db, tenant);
-  const { rows } = await db.query(`SELECT p.id, p.full_name AS name, p.phone, p.email, p.company, p.title, p.segment,
+  const { rows } = await db.query(`SELECT p.id, p.slug, p.full_name AS name, p.phone, p.email, p.company, p.title, p.segment,
       p.do_not_call AS "doNotCall", p.source, p.owner_id AS "ownerId", p.created_at AS "createdAt",
       l.status AS "leadStatus",
       (SELECT count(*)::int FROM dashboard.prospect_list_members m WHERE (m.tenant_id, m.person_id) = (p.tenant_id, p.id)) AS lists,
@@ -64,21 +66,57 @@ export async function createContact(db: Client, tenant: string, actor: Actor, bo
   return { id: row.id as string };
 }
 
+// Quick edit and the calling preference. Every field is optional, but at least one must be sent; each is
+// validated like createContact. Changing the name keeps the slug, so existing links still work.
 export async function updateContact(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
   await context(db, tenant, actor.id, 'crm_manage');
-  if (typeof body.doNotCall !== 'boolean') reject(400, 'invalid_contact');
+  // Column names come from this fixed list, never from the request.
+  const changes: [string, unknown][] = [];
+  if ('name' in body) {
+    const name = text(body.name, 120);
+    if (!name) reject(400, 'invalid_name');
+    changes.push(['full_name', name]);
+  }
+  let phone: string | null = null;
+  if ('phone' in body) {
+    phone = text(body.phone, 30);
+    if (!phone || !/^\+?[\d\s().-]{7,30}$/.test(phone) || phone.replace(/\D/g, '').length < 7) reject(400, 'invalid_phone');
+    changes.push(['phone', phone]);
+  }
+  if ('email' in body) {
+    const email = text(body.email, 254);
+    if (email && !/^[^\s@]+@[^\s@]+$/.test(email)) reject(400, 'invalid_email');
+    changes.push(['email', email]);
+  }
+  if ('company' in body) changes.push(['company', text(body.company, 120)]);
+  if ('title' in body) changes.push(['title', text(body.title, 120)]);
+  if ('segment' in body) {
+    if (typeof body.segment !== 'string' || !(segments as readonly string[]).includes(body.segment)) reject(400, 'invalid_segment');
+    changes.push(['segment', body.segment]);
+  }
+  const callable = 'doNotCall' in body;
+  if (callable && typeof body.doNotCall !== 'boolean') reject(400, 'invalid_contact');
+  if (callable) changes.push(['do_not_call', body.doNotCall]);
+  if (!changes.length) reject(400, 'invalid_contact');
   await enterTenant(db, tenant);
-  const { rowCount } = await db.query(`UPDATE dashboard.people SET do_not_call = $3, updated_at = now()
-    WHERE tenant_id = $1 AND id = $2`, [tenant, id, body.doNotCall]);
-  if (!rowCount) reject(404, 'person_not_found');
+  if (phone) {
+    const { rows: [duplicate] } = await db.query(`SELECT 1 FROM dashboard.people WHERE tenant_id = $1 AND id <> $2
+      AND regexp_replace(phone, '\\D', '', 'g') = regexp_replace($3, '\\D', '', 'g')`, [tenant, id, phone]);
+    if (duplicate) reject(409, 'person_exists');
+  }
+  const sets = changes.map(([column], index) => `${column} = $${index + 3}`).join(', ');
+  const { rows: [row] } = await db.query(`UPDATE dashboard.people SET ${sets}, updated_at = now()
+    WHERE tenant_id = $1 AND id = $2 RETURNING do_not_call AS "doNotCall"`, [tenant, id, ...changes.map(([, value]) => value)]);
+  if (!row) reject(404, 'person_not_found');
   // Do not call takes effect at once: the person leaves every campaign that has not dialed them yet.
-  if (body.doNotCall) {
+  if (callable && body.doNotCall) {
     await db.query(`UPDATE dashboard.campaign_contacts SET status = 'skipped', updated_at = now()
       WHERE tenant_id = $1 AND person_id = $2 AND status = 'pending'`, [tenant, id]);
   }
   await enterControl(db);
-  await audit(db, actor.id, tenant, body.doNotCall ? 'person.do_not_call' : 'person.callable', correlation, id);
-  return { id, doNotCall: body.doNotCall };
+  if (callable) await audit(db, actor.id, tenant, body.doNotCall ? 'person.do_not_call' : 'person.callable', correlation, id);
+  if (changes.length > (callable ? 1 : 0)) await audit(db, actor.id, tenant, 'person.update', correlation, id);
+  return { id, doNotCall: row.doNotCall as boolean };
 }
 
 export async function prospecting(db: Client, tenant: string, actor: Actor) {
@@ -146,8 +184,8 @@ export async function leads(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'crm');
   const owners = await names(db, tenant);
   await enterTenant(db, tenant);
-  const { rows } = await db.query(`SELECT l.id, l.status, l.source, l.created_at AS "createdAt", l.updated_at AS "updatedAt",
-      l.owner_id AS "ownerId", p.id AS "personId", p.full_name AS name, p.company, p.title, p.segment,
+  const { rows } = await db.query(`SELECT l.id, l.slug, l.status, l.source, l.created_at AS "createdAt", l.updated_at AS "updatedAt",
+      l.owner_id AS "ownerId", p.id AS "personId", p.slug AS "personSlug", p.full_name AS name, p.company, p.title, p.segment,
       ${maskSql('p.phone')} AS phone, c.name AS campaign
     FROM dashboard.leads l
     JOIN dashboard.people p ON (p.tenant_id, p.id) = (l.tenant_id, l.person_id)
@@ -175,18 +213,29 @@ export async function createLead(db: Client, tenant: string, actor: Actor, body:
   return { id: row.id as string };
 }
 
+// Moves an open lead along and/or hands it to another owner. Owners are active members who can work the CRM.
 export async function updateLead(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
   await context(db, tenant, actor.id, 'crm_manage');
   const status = body.status;
-  if (typeof status !== 'string' || !(leadStatuses as readonly string[]).includes(status)) reject(400, 'invalid_status');
+  const reassign = 'ownerId' in body;
+  if (status === undefined && !reassign) reject(400, 'invalid_status');
+  if (status !== undefined && (typeof status !== 'string' || !(leadStatuses as readonly string[]).includes(status))) reject(400, 'invalid_status');
+  const owner = reassign && body.ownerId !== null ? uuid(body.ownerId) : null;
+  if (owner) {
+    const { rows: [member] } = await db.query('SELECT role FROM dashboard.memberships WHERE tenant_id = $1 AND user_id = $2 AND active', [tenant, owner]);
+    if (!member || !crmRoles.includes(member.role)) reject(400, 'invalid_owner');
+  }
   await enterTenant(db, tenant);
   const { rows: [lead] } = await db.query('SELECT status FROM dashboard.leads WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenant, id]);
   if (!lead) reject(404, 'lead_not_found');
   // Converted and lost are final; a new conversation starts a new lead.
   if (lead.status === 'converted' || lead.status === 'lost') reject(409, 'lead_closed');
-  await db.query('UPDATE dashboard.leads SET status = $3, owner_id = coalesce(owner_id, $4), updated_at = now() WHERE tenant_id = $1 AND id = $2',
-    [tenant, id, status, actor.id]);
+  const next = (status as string | undefined) ?? lead.status as string;
+  await db.query(`UPDATE dashboard.leads SET status = $3,
+      owner_id = CASE WHEN $5 THEN $6::uuid ELSE coalesce(owner_id, $4) END, updated_at = now() WHERE tenant_id = $1 AND id = $2`,
+    [tenant, id, next, actor.id, reassign, owner]);
   await enterControl(db);
-  await audit(db, actor.id, tenant, 'lead.' + status, correlation, id);
-  return { id, status };
+  if (status !== undefined) await audit(db, actor.id, tenant, 'lead.' + status, correlation, id);
+  if (reassign) await audit(db, actor.id, tenant, 'lead.assign', correlation, id);
+  return { id, status: next };
 }

@@ -5,6 +5,11 @@ import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import CommandCenter from './CommandCenter.vue';
 import BargePanel from './BargePanel.vue';
+import QuickDetails, { type QuickTarget } from './QuickDetails.vue';
+import QuickEdit, { type EditTarget } from './QuickEdit.vue';
+import ContactPage from './ContactPage.vue';
+import LeadPage from './LeadPage.vue';
+import MemberPage from './MemberPage.vue';
 import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
@@ -75,8 +80,12 @@ const sections = computed(() => [
   ...(current.value?.modules ?? []).flatMap((module) => moduleSections[module] ?? [module]),
   ...(current.value?.permissions.includes('members') ? ['members'] : [])
 ].sort((a, b) => sectionOrder.indexOf(a) - sectionOrder.indexOf(b)));
-// A campaign opens at /workspaces/:workspace/campaigns/:campaign.
+// Records with a full profile open their own page at /workspaces/:workspace/:section/:slug, for example
+// /contacts/ana-cruz. Campaigns render here; contacts, leads and members have their own page components.
 const itemId = ref('');
+const detailSections = ['campaigns', 'contacts', 'leads', 'members'];
+const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members'].includes(section.value));
+const crumb = ref('');
 const detail = ref<CampaignDetail>();
 const campaignTab = ref<'overview' | 'contacts' | 'team'>('overview');
 const teamForm = ref({ managerId: '', agentIds: [] as string[], teamIds: [] as string[] });
@@ -93,7 +102,7 @@ const path = (part: string) => `/api/tenants/${workspaceId.value}/${part}`;
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 
 function resetContent() {
-  bargeOpen.value = '';
+  bargeOpen.value = ''; quick.value = undefined; edit.value = undefined; crumb.value = '';
   counts.value = []; queues.value = []; records.value = []; reports.value = []; members.value = [];
   floor.value = undefined; board.value = undefined; creating.value = false; detail.value = undefined; campaignTab.value = 'overview';
   newTeam.value = { open: false, name: '', memberIds: [] }; contactPick.value = []; addTarget.value = '';
@@ -120,6 +129,8 @@ async function loadSection(controller: AbortController) {
   const selected = section.value;
   const target = path(selected);
   try {
+    // Profile pages load their own record.
+    if (profile.value) return;
     if (selected === 'overview' || selected === 'analytics') {
       const data = await api<{ counts: Count[]; queues: { name: string; count: number }[] }>(target, 'GET', {}, signal);
       if (!signal.aborted) { counts.value = data.counts; queues.value = data.queues; }
@@ -146,6 +157,13 @@ async function loadSection(controller: AbortController) {
       if (!signal.aborted) { leadRows.value = data.leads; crmCanManage.value = data.canManage; }
     } else if (selected === 'campaigns') {
       const data = await api<CampaignBoard>(target, 'GET', {}, signal);
+      // Links from before slugs used the campaign id: resolve it and replace the address with the slug.
+      const legacy = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(itemId.value) ? data.campaigns.find((item) => item.id === itemId.value) : undefined;
+      if (legacy && !signal.aborted) {
+        itemId.value = legacy.slug;
+        lastRoute = campaignUrl(legacy.slug);
+        history.replaceState(null, '', lastRoute);
+      }
       const one = itemId.value ? await api<CampaignDetail>(path('campaigns/' + itemId.value), 'GET', {}, signal) : undefined;
       if (!signal.aborted) {
         board.value = data; clockOffset = 0; detail.value = one;
@@ -181,7 +199,7 @@ async function loadSection(controller: AbortController) {
 async function route(moveFocus = false) {
   const previous = view.value;
   const routePath = location.pathname;
-  const match = /^\/workspaces\/([a-f\d-]{36})(?:\/([a-z]+)(?:\/([a-f\d-]{36}))?)?$/i.exec(routePath);
+  const match = /^\/workspaces\/([a-f\d-]{36})(?:\/([a-z]+)(?:\/([a-z\d-]{1,100}))?)?$/i.exec(routePath);
   // Moving between pages of the open workspace keeps the shell (sidebar and top bar) mounted; only the
   // content area changes. The workspace context is still re-read, so plan and role changes apply.
   const soft = previous === 'workspace' && !!current.value && match?.[1]?.toLowerCase() === current.value.id && !location.search;
@@ -199,7 +217,7 @@ async function route(moveFocus = false) {
     const signal = controller.signal;
     if (soft) {
       section.value = match?.[2] ?? 'command';
-      itemId.value = section.value === 'campaigns' ? match?.[3]?.toLowerCase() ?? '' : '';
+      itemId.value = detailSections.includes(section.value) ? match?.[3]?.toLowerCase() ?? '' : '';
       loadingSection.value = true;
       const data = await api<Context>(path('context'),'GET',{},signal);
       if (signal.aborted) return;
@@ -245,7 +263,7 @@ async function route(moveFocus = false) {
         current.value = data;
         workspaceName.value = data.displayName;
         section.value = match?.[2] ?? 'command';
-        itemId.value = section.value === 'campaigns' ? match?.[3]?.toLowerCase() ?? '' : '';
+        itemId.value = detailSections.includes(section.value) ? match?.[3]?.toLowerCase() ?? '' : '';
         if (!sections.value.includes(section.value) || (match?.[3] && !itemId.value)) {
           view.value = 'error';
           error.value = 'Your role or plan does not allow this page.';
@@ -452,17 +470,42 @@ async function setMyState(state: string) {
 // Barge joins a live call as a third party. The server only allows the agent's own manager or the AI agent's owner.
 // Joining opens a slide-out panel with the call's status and live transcript; the rest of the page is inert while it is open.
 const bargeOpen = ref('');
-let bargeOpener: HTMLElement | null = null;
+// The drawer (QuickView) returns focus to whatever opened it when it closes.
 function openBarge(id: string) {
-  bargeOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  quick.value = undefined;
   bargeOpen.value = id;
 }
 function closeBarge() {
   bargeOpen.value = '';
-  const opener = bargeOpener;
-  bargeOpener = null;
-  void nextTick(() => { if (opener?.isConnected) opener.focus(); else main.value?.focus(); });
 }
+
+// Quick view: the magnifier in a table's control column. Summarized rows (conversations, calls, queues,
+// scorecards, prospect lists, agent performance) open in the slide-out drawer; records with a profile link to it.
+const quick = ref<QuickTarget>();
+function openQuick(target: QuickTarget) { bargeOpen.value = ''; quick.value = target; }
+function closeQuick() { quick.value = undefined; }
+function quickNavigate(url: string) { closeQuick(); navigate(url); }
+// Quick edit: the pencil beside the magnifier, shown only to roles that may change the record. It opens the
+// same drawer with a short form; the server re-checks the role and validates every value.
+const edit = ref<EditTarget>();
+const profileRevision = ref(0);
+function openEdit(target: EditTarget) { bargeOpen.value = ''; quick.value = undefined; edit.value = target; }
+async function editSaved(message: string) {
+  edit.value = undefined;
+  const controller = pending.value;
+  if (profile.value) profileRevision.value++;
+  else if (controller) await loadSection(controller);
+  if (controller === pending.value) notice.value = message;
+}
+const quickQueue = computed(() => {
+  if (quick.value?.kind !== 'queue' || !floor.value) return undefined;
+  const name = quick.value.id;
+  const stats = floor.value.queues.find((item) => item.name === name);
+  return stats ? { stats, calls: floor.value.calls.filter((item) => item.queue === name) } : undefined;
+});
+const quickEvaluation = computed(() => quick.value?.kind === 'evaluation' ? evaluations.value.find((item) => item.id === quick.value!.id) : undefined);
+const quickAgent = computed(() => quick.value?.kind === 'agent' ? team.value.find((item) => item.id === quick.value!.id) : undefined);
+const pageUrl = (part: string, slug: string) => '/workspaces/' + current.value?.id + '/' + part + '/' + slug;
 async function bargeCall(call: { id: string; agent: string | null }, join: boolean) {
   const controller = pending.value;
   await run(async () => {
@@ -553,7 +596,7 @@ const setLeadStatus = (lead: Lead, value: string) => crmAction(async () => {
 });
 
 // Campaign page: staffing and contacts.
-const campaignUrl = (id: string) => '/workspaces/' + current.value?.id + '/campaigns/' + id;
+const campaignUrl = (slug: string) => '/workspaces/' + current.value?.id + '/campaigns/' + slug;
 const addableCampaigns = computed(() => (board.value?.campaigns ?? []).filter((item) => item.canEdit && item.direction === 'outbound' && item.status !== 'completed'));
 const onCampaign = computed(() => new Set(detail.value?.contacts.map((item) => item.personId) ?? []));
 const addablePeople = computed(() => people.value.filter((item) => !item.doNotCall && !onCampaign.value.has(item.id) && matches(item)));
@@ -848,12 +891,23 @@ onBeforeUnmount(() => {
 
   <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
 
-  <div v-else-if="view === 'workspace' && current" class="shell" :inert="!!bargeOpen">
+  <div v-else-if="view === 'workspace' && current" class="shell" :inert="!!bargeOpen || !!quick || !!edit">
     <Teleport to="body">
       <Transition name="slide">
-        <div v-if="bargeOpen && section === 'calls'" class="barge-layer">
+        <div v-if="bargeOpen && section === 'calls'" class="panel-layer">
           <BargePanel :tenant="current.id" :call-id="bargeOpen" :busy="busy" @close="closeBarge"
             @leave="bargeCall({ id: bargeOpen, agent: floor?.calls.find((item) => item.id === bargeOpen)?.agent ?? null }, false)" />
+        </div>
+      </Transition>
+      <Transition name="slide">
+        <div v-if="quick" class="panel-layer">
+          <QuickDetails :tenant="current.id" :target="quick" :permissions="current.permissions" :queue="quickQueue" :evaluation="quickEvaluation" :agent="quickAgent"
+            @close="closeQuick" @navigate="quickNavigate" @open="openQuick" />
+        </div>
+      </Transition>
+      <Transition name="slide">
+        <div v-if="edit" class="panel-layer">
+          <QuickEdit :tenant="current.id" :target="edit" :permissions="current.permissions" @close="edit = undefined" @saved="editSaved" />
         </div>
       </Transition>
     </Teleport>
@@ -902,14 +956,14 @@ onBeforeUnmount(() => {
       <header class="stage-head">
         <button v-if="narrow" ref="menuButton" type="button" class="ghost icon-button menu-button" aria-label="Open menu" aria-controls="workspace-menu"
           :aria-expanded="drawerOpen" @click="openDrawer"><Icon name="menu" /></button>
-        <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span></p>
+        <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
         <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p>
       </header>
 
       <main id="main" ref="main" tabindex="-1" class="content">
         <Transition name="page" mode="out-in">
         <div :key="section + '/' + itemId" class="page">
-        <div class="page-head">
+        <div v-if="!profile" class="page-head">
           <div>
             <p v-if="detail" class="back"><a :href="'/workspaces/' + current.id + '/campaigns'" @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')">← Campaigns</a></p>
             <h1>{{ detail ? detail.campaign.name : label(section) }}</h1>
@@ -950,6 +1004,10 @@ onBeforeUnmount(() => {
         <div v-if="loadingSection" class="skeleton" role="status"><span class="sr-only">Loading {{ section }}…</span><i></i><i></i><i></i></div>
 
         <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :subject="person?.subject ?? ''" :sections="sections" @navigate="navigate" />
+
+        <ContactPage v-else-if="profile && section === 'contacts'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @quick="openQuick" @edit="openEdit" @title="(name) => crumb = name" />
+        <LeadPage v-else-if="profile && section === 'leads'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
+        <MemberPage v-else-if="profile && section === 'members'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
 
         <template v-else-if="section === 'overview' && !error">
           <dl class="kpis">
@@ -1017,7 +1075,7 @@ onBeforeUnmount(() => {
           <div v-if="visibleRecords.length" class="table-wrap bleed"><table class="inbox">
             <thead><tr>
               <th scope="col">Conversation</th><th scope="col">Queue</th><th scope="col" class="hide-sm">Opened</th>
-              <th scope="col">Status</th><th v-if="current.permissions.includes('assign')" scope="col">Assignee</th>
+              <th scope="col">Status</th><th v-if="current.permissions.includes('assign')" scope="col">Assignee</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th>
             </tr></thead>
             <tbody><tr v-for="record in visibleRecords" :key="record.id">
               <td><span class="subject">{{ record.subject }}</span><span class="meta"><span class="mono">#{{ record.id.slice(0,8) }}</span><span v-if="record.channel">{{ title(record.channel) }}</span><span class="show-sm">{{ ago(record.openedAt) }}</span></span></td>
@@ -1030,6 +1088,7 @@ onBeforeUnmount(() => {
               <td v-if="current.permissions.includes('assign')" class="cell-select">
                 <UiSelect variant="cell" :label="'Assignee for ' + record.id.slice(0,8)" :title="assigneeName(record.assignedUserId)" :model-value="record.assignedUserId ?? ''" :options="assigneeOptions" :disabled="busy" @change="(value) => saveAssignment(value, record)" />
               </td>
+              <td class="view-col"><span class="view-actions"><button v-if="current.permissions.includes('update')" class="view-button" type="button" :aria-label="'Quick edit ' + record.subject" data-tip="Quick edit" @click="openEdit({ kind: 'conversation', id: record.id })"><Icon name="edit" /></button><button class="view-button" type="button" :aria-label="'Quick view of ' + record.subject" data-tip="Quick view" @click="openQuick({ kind: 'conversation', id: record.id })"><Icon name="view" /></button></span></td>
             </tr></tbody>
           </table></div>
           <p v-else-if="records.length" class="empty">No {{ filter }} conversations right now.</p>
@@ -1072,7 +1131,7 @@ onBeforeUnmount(() => {
 
           <div class="block-head section-gap"><h2>{{ current.role === 'agent' ? 'Your live calls' : 'Live calls' }}</h2><span>{{ floor.calls.length }} on the floor</span></div>
           <div v-if="floor.calls.length" class="table-wrap bleed"><table class="calls-table">
-            <thead><tr><th scope="col">Call</th><th scope="col">Queue</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col" class="numeric">Time</th><th v-if="current.permissions.includes('barge')" scope="col"><span class="sr-only">Barge</span></th></tr></thead>
+            <thead><tr><th scope="col">Call</th><th scope="col">Queue</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col" class="numeric">Time</th><th v-if="current.permissions.includes('barge')" scope="col"><span class="sr-only">Barge</span></th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="call in floor.calls" :key="call.id">
               <td><span class="direction" :class="call.direction"><Icon :name="call.direction" />{{ title(call.direction) }}</span><span class="meta mono">{{ call.customer }}</span></td>
               <td><span class="queue-tag">{{ call.queue }}</span></td>
@@ -1089,6 +1148,7 @@ onBeforeUnmount(() => {
                 </span>
                 <button v-else-if="call.canBarge" class="barge small" type="button" :disabled="busy" :aria-label="'Barge into call with ' + call.agent" @click="bargeCall(call, true)"><Icon name="calls" />Barge</button>
               </td>
+              <td class="view-col"><button class="view-button" type="button" :aria-label="'Quick view of the ' + call.direction + ' call from ' + call.customer" data-tip="Quick view" @click="openQuick({ kind: 'call', id: call.id })"><Icon name="view" /></button></td>
             </tr></tbody>
           </table></div>
           <p v-else class="empty">No live calls right now.</p>
@@ -1097,7 +1157,7 @@ onBeforeUnmount(() => {
             <section class="block" aria-labelledby="call-queues">
               <div class="block-head"><h2 id="call-queues">Queues</h2><span>last 12 hours</span></div>
               <div class="table-wrap"><table class="legend queue-stats">
-                <thead><tr><th scope="col">Queue</th><th scope="col" class="numeric">Waiting</th><th scope="col" class="numeric">Longest</th><th scope="col" class="numeric">Live</th><th scope="col" class="numeric">SLA</th><th scope="col" class="numeric">Avg wait</th><th scope="col" class="numeric">Abandoned</th></tr></thead>
+                <thead><tr><th scope="col">Queue</th><th scope="col" class="numeric">Waiting</th><th scope="col" class="numeric">Longest</th><th scope="col" class="numeric">Live</th><th scope="col" class="numeric">SLA</th><th scope="col" class="numeric">Avg wait</th><th scope="col" class="numeric">Abandoned</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
                 <tbody><tr v-for="queue in floor.queues" :key="queue.name">
                   <td>{{ queue.name }}</td>
                   <td class="numeric"><strong :class="{ 'text-signal': queue.waiting }">{{ queue.waiting }}</strong></td>
@@ -1106,6 +1166,7 @@ onBeforeUnmount(() => {
                   <td class="numeric">{{ pct(queue.withinTarget, queue.answered) ?? '–' }}{{ queue.answered ? '%' : '' }}</td>
                   <td class="numeric mono">{{ clock(queue.averageWait) }}</td>
                   <td class="numeric">{{ queue.abandoned }}</td>
+                  <td class="view-col"><button class="view-button" type="button" :aria-label="'Quick view of the ' + queue.name + ' queue'" data-tip="Quick view" @click="openQuick({ kind: 'queue', id: queue.name })"><Icon name="view" /></button></td>
                 </tr></tbody>
               </table></div>
             </section>
@@ -1154,13 +1215,14 @@ onBeforeUnmount(() => {
 
           <div class="block-head section-gap"><h2>{{ current.role === 'agent' ? 'Your scorecards' : 'Scorecards' }}</h2><span>latest first</span></div>
           <div v-if="evaluations.length" class="table-wrap bleed"><table class="inbox">
-            <thead><tr><th scope="col">Conversation</th><th v-if="current.role !== 'agent'" scope="col">Agent</th><th scope="col" class="hide-sm">Breakdown</th><th scope="col" class="hide-sm">Reviewer</th><th scope="col" class="numeric">Score</th></tr></thead>
+            <thead><tr><th scope="col">Conversation</th><th v-if="current.role !== 'agent'" scope="col">Agent</th><th scope="col" class="hide-sm">Breakdown</th><th scope="col" class="hide-sm">Reviewer</th><th scope="col" class="numeric">Score</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in evaluations" :key="item.id">
               <td><span class="subject">{{ item.subject }}</span><span class="meta"><span>{{ item.queue }}</span><span>{{ ago(item.createdAt) }}</span></span><span v-if="item.notes" class="note">“{{ item.notes }}”</span></td>
               <td v-if="current.role !== 'agent'">{{ item.agent }}</td>
               <td class="hide-sm"><span class="breakdown"><span v-for="key in criteria" :key="key" :title="title(key) + ': ' + item[key] + '/5'"><i :style="{ height: item[key] * 20 + '%' }"></i></span></span></td>
               <td class="hide-sm muted">{{ item.reviewer }}</td>
               <td class="numeric"><span class="status" :class="band(item.score)">{{ item.score }}%</span></td>
+              <td class="view-col"><button class="view-button" type="button" :aria-label="'Quick view of the scorecard for ' + item.subject" data-tip="Quick view" @click="openQuick({ kind: 'evaluation', id: item.id })"><Icon name="view" /></button></td>
             </tr></tbody>
           </table></div>
           <p v-else class="empty">No scorecards yet.</p>
@@ -1191,7 +1253,7 @@ onBeforeUnmount(() => {
             <button class="ghost small" type="button" @click="contactPick = []">Clear</button>
           </div>
           <div v-if="shownPeople.length" class="table-wrap bleed"><table class="inbox">
-            <thead><tr><th v-if="addableCampaigns.length" scope="col" class="check-col"><span class="sr-only">Select</span></th><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm">Segment</th><th scope="col" class="hide-sm">Owner</th><th scope="col">Lead</th><th scope="col" class="status-col">Calling</th></tr></thead>
+            <thead><tr><th v-if="addableCampaigns.length" scope="col" class="check-col"><span class="sr-only">Select</span></th><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm">Segment</th><th scope="col" class="hide-sm">Owner</th><th scope="col">Lead</th><th scope="col" class="status-col">Calling</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in shownPeople" :key="item.id" :class="{ inactive: item.doNotCall }">
               <td v-if="addableCampaigns.length" class="check-col"><input v-model="contactPick" type="checkbox" :value="item.id" :disabled="item.doNotCall" :aria-label="'Select ' + item.name"></td>
               <td><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span><span v-if="item.title" class="hide-sm">{{ item.title }}</span><span v-if="item.email" class="hide-sm">{{ item.email }}</span></span></td>
@@ -1204,6 +1266,7 @@ onBeforeUnmount(() => {
               <td v-if="crmCanManage" class="cell-select with-dot" :class="item.doNotCall ? 'ink-open' : 'ink-closed'">
                 <UiSelect variant="cell" :model-value="item.doNotCall ? 'dnc' : 'ok'" :options="callableOptions" :disabled="busy" :label="'Calling preference for ' + item.name" @change="(value) => setCallable(item, value)" /></td>
               <td v-else><span class="status" :class="item.doNotCall ? 'lead-lost' : 'lead-qualified'">{{ item.doNotCall ? 'Do not call' : 'Callable' }}</span></td>
+              <td class="view-col"><span class="view-actions"><button v-if="crmCanManage" class="view-button" type="button" :aria-label="'Quick edit ' + item.name" data-tip="Quick edit" @click="openEdit({ kind: 'contact', slug: item.slug })"><Icon name="edit" /></button><a class="view-button" :href="pageUrl('contacts', item.slug)" :aria-label="'Open contact ' + item.name" data-tip="Open profile" @click.prevent="navigate(pageUrl('contacts', item.slug))"><Icon name="view" /></a></span></td>
             </tr></tbody>
           </table></div>
           <p v-else class="empty">{{ people.length ? 'No contacts match.' : 'No contacts yet.' }}</p>
@@ -1212,13 +1275,14 @@ onBeforeUnmount(() => {
         <template v-else-if="section === 'prospecting'">
           <div class="block-head"><h2>Prospect lists</h2><span>{{ prospectLists.length }} lists</span></div>
           <div v-if="prospectLists.length" class="table-wrap bleed"><table class="inbox">
-            <thead><tr><th scope="col">List</th><th scope="col" class="numeric">Callable</th><th scope="col" class="numeric hide-sm">Leads</th><th scope="col" class="numeric hide-sm">Campaigns</th><th v-if="crmCanManage" scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col">List</th><th scope="col" class="numeric">Callable</th><th scope="col" class="numeric hide-sm">Leads</th><th scope="col" class="numeric hide-sm">Campaigns</th><th v-if="crmCanManage" scope="col"><span class="sr-only">Actions</span></th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="list in prospectLists" :key="list.id">
               <td><span class="subject">{{ list.name }}</span><span class="meta"><span>{{ list.people }} people</span><span class="hide-sm">{{ list.createdBy }}</span><span>{{ ago(list.createdAt) }}</span></span></td>
               <td class="numeric">{{ list.callable }}</td>
               <td class="numeric hide-sm">{{ list.leads }}</td>
               <td class="numeric hide-sm">{{ list.campaigns }}</td>
               <td v-if="crmCanManage" class="numeric barge-cell"><button class="ghost small" type="button" :disabled="busy" @click="generateLeads(list)">Generate leads</button></td>
+              <td class="view-col"><button class="view-button" type="button" :aria-label="'Quick view of list ' + list.name" data-tip="Quick view" @click="openQuick({ kind: 'list', id: list.id })"><Icon name="view" /></button></td>
             </tr></tbody>
           </table></div>
           <p v-else class="empty">No prospect lists yet.</p>
@@ -1260,7 +1324,7 @@ onBeforeUnmount(() => {
             <button v-for="(text, key) in leadLabels" :key="key" type="button" class="filter" :aria-pressed="leadFilter === key" @click="leadFilter = key">{{ text }} <span>{{ leadCounts[key] }}</span></button>
           </div>
           <div v-if="shownLeads.length" class="table-wrap bleed"><table class="inbox">
-            <thead><tr><th scope="col">Person</th><th scope="col" class="hide-sm">Source</th><th scope="col" class="hide-sm">Owner</th><th scope="col" class="hide-sm">Updated</th><th scope="col" class="status-col">Status</th></tr></thead>
+            <thead><tr><th scope="col">Person</th><th scope="col" class="hide-sm">Source</th><th scope="col" class="hide-sm">Owner</th><th scope="col" class="hide-sm">Updated</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="lead in shownLeads" :key="lead.id">
               <td><span class="subject">{{ lead.name }}</span><span class="meta"><span v-if="lead.company">{{ lead.company }}</span><span class="mono">{{ lead.phone }}</span></span></td>
               <td class="hide-sm">{{ leadSources[lead.source] ?? lead.source }}<span v-if="lead.campaign" class="meta"><span>{{ lead.campaign }}</span></span></td>
@@ -1269,6 +1333,7 @@ onBeforeUnmount(() => {
               <td v-if="crmCanManage && openLeads.includes(lead.status)" class="cell-select with-dot" :class="'lead-' + lead.status">
                 <UiSelect variant="cell" :model-value="lead.status" :options="leadStatusOptions" :disabled="busy" :label="'Status of lead ' + lead.name" @change="(value) => setLeadStatus(lead, value)" /></td>
               <td v-else><span class="status" :class="'lead-' + lead.status">{{ leadLabels[lead.status] }}</span></td>
+              <td class="view-col"><span class="view-actions"><button v-if="crmCanManage && openLeads.includes(lead.status)" class="view-button" type="button" :aria-label="'Quick edit lead ' + lead.name" data-tip="Quick edit" @click="openEdit({ kind: 'lead', slug: lead.slug })"><Icon name="edit" /></button><a class="view-button" :href="pageUrl('leads', lead.slug)" :aria-label="'Open lead ' + lead.name" data-tip="Open profile" @click.prevent="navigate(pageUrl('leads', lead.slug))"><Icon name="view" /></a></span></td>
             </tr></tbody>
           </table></div>
           <p v-else class="empty">No leads here.</p>
@@ -1310,13 +1375,14 @@ onBeforeUnmount(() => {
             <p v-if="detail.campaign.direction === 'inbound'" class="empty">Inbound campaigns receive calls on {{ detail.campaign.number }}, so there is no contact list to dial.</p>
             <template v-else>
               <div v-if="detail.contacts.length" class="table-wrap bleed"><table class="inbox">
-                <thead><tr><th scope="col">Person</th><th scope="col" class="hide-sm">Phone</th><th scope="col">Dialing</th><th scope="col" class="numeric hide-sm">Attempts</th><th scope="col" class="hide-sm">Lead</th></tr></thead>
+                <thead><tr><th scope="col">Person</th><th scope="col" class="hide-sm">Phone</th><th scope="col">Dialing</th><th scope="col" class="numeric hide-sm">Attempts</th><th scope="col" class="hide-sm">Lead</th><th v-if="current.permissions.includes('crm')" scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
                 <tbody><tr v-for="item in detail.contacts" :key="item.id">
                   <td><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span></span></td>
                   <td class="mono hide-sm">{{ item.phone }}</td>
                   <td><span class="status" :class="'contact-' + item.status">{{ contactStatus[item.status] ?? item.status }}</span></td>
                   <td class="numeric hide-sm">{{ item.attempts }}</td>
                   <td class="hide-sm"><span v-if="item.leadStatus" class="status" :class="'lead-' + item.leadStatus">{{ leadLabels[item.leadStatus] }}</span><span v-else class="muted">–</span></td>
+                  <td v-if="current.permissions.includes('crm')" class="view-col"><a class="view-button" :href="pageUrl('contacts', item.personSlug)" :aria-label="'Open contact ' + item.name" data-tip="Open profile" @click.prevent="navigate(pageUrl('contacts', item.personSlug))"><Icon name="view" /></a></td>
                 </tr></tbody>
               </table></div>
               <p v-else class="empty">No contacts on this campaign yet.</p>
@@ -1417,9 +1483,9 @@ onBeforeUnmount(() => {
 
           <div class="block-head section-gap"><h2><Icon name="inbound" class="head-icon" />Inbound</h2><span>queues receive calls</span></div>
           <div v-if="inboundCampaigns.length" class="table-wrap bleed"><table class="inbox campaigns">
-            <thead><tr><th scope="col">Campaign</th><th scope="col" class="hide-sm">Queue</th><th scope="col" class="hide-sm">Answered by</th><th scope="col" class="numeric">Answered</th><th scope="col" class="numeric hide-sm">Avg wait</th><th scope="col" class="numeric hide-sm">Abandoned</th><th scope="col" class="status-col">Status</th></tr></thead>
+            <thead><tr><th scope="col">Campaign</th><th scope="col" class="hide-sm">Queue</th><th scope="col" class="hide-sm">Answered by</th><th scope="col" class="numeric">Answered</th><th scope="col" class="numeric hide-sm">Avg wait</th><th scope="col" class="numeric hide-sm">Abandoned</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in inboundCampaigns" :key="item.id">
-              <td><a class="subject row-link" :href="campaignUrl(item.id)" @click.prevent="navigate(campaignUrl(item.id))">{{ item.name }}</a><span class="meta"><span class="mono">{{ item.number }}</span><span class="hide-sm">{{ item.manager }}</span><span class="hide-sm">{{ staffSummary(item) }}</span><span v-if="item.live" class="live-dot">{{ item.live }} live</span></span></td>
+              <td><a class="subject row-link" :href="campaignUrl(item.slug)" @click.prevent="navigate(campaignUrl(item.slug))">{{ item.name }}</a><span class="meta"><span class="mono">{{ item.number }}</span><span class="hide-sm">{{ item.manager }}</span><span class="hide-sm">{{ staffSummary(item) }}</span><span v-if="item.live" class="live-dot">{{ item.live }} live</span></span></td>
               <td class="hide-sm"><span class="queue-tag">{{ item.queue }}</span></td>
               <td class="hide-sm"><span class="mode-icons"><span v-if="item.agentMode !== 'human'" class="kind kind-ai" role="img" tabindex="0" aria-label="AI agents" data-tip="AI agents"><Icon name="ai" /></span><span v-if="item.agentMode !== 'ai'" class="kind kind-human" role="img" tabindex="0" aria-label="Human agents" data-tip="Human agents"><Icon name="human" /></span></span></td>
               <td class="numeric">{{ item.answered }}<span class="muted"> / {{ item.calls }}</span></td>
@@ -1428,15 +1494,16 @@ onBeforeUnmount(() => {
               <td v-if="item.canEdit && nextStatus[item.status].length" class="cell-select with-dot" :class="'camp-' + item.status">
                 <UiSelect variant="cell" :model-value="item.status" :options="campaignStatusOptions(item)" :disabled="busy" :label="'Status of ' + item.name" @change="(value) => setCampaignStatus(item, value)" /></td>
               <td v-else><span class="status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
+              <td class="view-col"><a class="view-button" :href="campaignUrl(item.slug)" :aria-label="'Open campaign ' + item.name" data-tip="Open campaign" @click.prevent="navigate(campaignUrl(item.slug))"><Icon name="view" /></a></td>
             </tr></tbody>
           </table></div>
           <p v-else class="empty">No inbound campaigns yet.</p>
 
           <div class="block-head section-gap"><h2><Icon name="outbound" class="head-icon" />Outbound</h2><span>contact lists dialed in bulk</span></div>
           <div v-if="outboundCampaigns.length" class="table-wrap bleed"><table class="inbox campaigns">
-            <thead><tr><th scope="col">Campaign</th><th scope="col">Progress</th><th scope="col" class="hide-sm">Dialed by</th><th scope="col" class="numeric hide-sm">Lines</th><th scope="col" class="numeric hide-sm">Avg talk</th><th scope="col" class="status-col">Status</th></tr></thead>
+            <thead><tr><th scope="col">Campaign</th><th scope="col">Progress</th><th scope="col" class="hide-sm">Dialed by</th><th scope="col" class="numeric hide-sm">Lines</th><th scope="col" class="numeric hide-sm">Avg talk</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in outboundCampaigns" :key="item.id">
-              <td><a class="subject row-link" :href="campaignUrl(item.id)" @click.prevent="navigate(campaignUrl(item.id))">{{ item.name }}</a><span class="meta"><span>{{ modeLabels.outbound[item.agentMode] }}</span><span v-if="item.aiAgent" class="hide-sm">{{ item.aiAgent }}</span><span class="hide-sm">{{ item.manager }}</span><span v-if="item.agentMode !== 'ai'" class="hide-sm">{{ staffSummary(item) }}</span></span></td>
+              <td><a class="subject row-link" :href="campaignUrl(item.slug)" @click.prevent="navigate(campaignUrl(item.slug))">{{ item.name }}</a><span class="meta"><span>{{ modeLabels.outbound[item.agentMode] }}</span><span v-if="item.aiAgent" class="hide-sm">{{ item.aiAgent }}</span><span class="hide-sm">{{ item.manager }}</span><span v-if="item.agentMode !== 'ai'" class="hide-sm">{{ staffSummary(item) }}</span></span></td>
               <td>
                 <span class="progress" role="img" :aria-label="`${item.connected} reached, ${item.noAnswer} no answer, ${item.dialing} dialing, ${item.pending} to dial`">
                   <span class="p-connected" :style="{ flexGrow: item.connected }"></span><span class="p-dialing" :style="{ flexGrow: item.dialing }"></span><span class="p-missed" :style="{ flexGrow: item.noAnswer }"></span><span class="p-pending" :style="{ flexGrow: item.pending }"></span>
@@ -1449,6 +1516,7 @@ onBeforeUnmount(() => {
               <td v-if="item.canEdit && nextStatus[item.status].length" class="cell-select with-dot" :class="'camp-' + item.status">
                 <UiSelect variant="cell" :model-value="item.status" :options="campaignStatusOptions(item)" :disabled="busy" :label="'Status of ' + item.name" @change="(value) => setCampaignStatus(item, value)" /></td>
               <td v-else><span class="status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
+              <td class="view-col"><a class="view-button" :href="campaignUrl(item.slug)" :aria-label="'Open campaign ' + item.name" data-tip="Open campaign" @click.prevent="navigate(campaignUrl(item.slug))"><Icon name="view" /></a></td>
             </tr></tbody>
           </table></div>
           <p v-else class="empty">No outbound campaigns yet.</p>
@@ -1463,7 +1531,7 @@ onBeforeUnmount(() => {
           </dl>
           <div class="block-head section-gap"><h2>Agents</h2><span>{{ team.length }} people</span></div>
           <div v-if="team.length" class="table-wrap bleed"><table class="inbox">
-            <thead><tr><th scope="col">Agent</th><th scope="col" class="hide-sm">Now</th><th scope="col" class="numeric">Handled</th><th scope="col" class="numeric hide-sm">Resolution</th><th scope="col" class="numeric hide-sm">Avg handle</th><th scope="col">Quality</th></tr></thead>
+            <thead><tr><th scope="col">Agent</th><th scope="col" class="hide-sm">Now</th><th scope="col" class="numeric">Handled</th><th scope="col" class="numeric hide-sm">Resolution</th><th scope="col" class="numeric hide-sm">Avg handle</th><th scope="col">Quality</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="row in team" :key="row.id">
               <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ row.subject.slice(0,1).toUpperCase() }}</span><strong>{{ row.subject }}</strong></span></td>
               <td class="hide-sm"><span class="state" :class="'st-' + row.state">{{ stateLabels[row.state] ?? row.state }}</span></td>
@@ -1471,6 +1539,7 @@ onBeforeUnmount(() => {
               <td class="numeric hide-sm">{{ pct(row.closed, row.handled) ?? '–' }}{{ row.handled ? '%' : '' }}</td>
               <td class="numeric mono hide-sm">{{ clock(row.handleSeconds) }}</td>
               <td><span v-if="row.score !== null" class="quality-cell"><span class="bar-track" aria-hidden="true"><span :class="band(row.score)" :style="{ width: row.score + '%' }"></span></span><span class="status" :class="band(row.score)">{{ row.score }}%</span><span class="muted hide-sm" :title="row.evaluations + ' scorecards'">{{ row.evaluations }}</span></span><span v-else class="muted">Not scored</span></td>
+              <td class="view-col"><button class="view-button" type="button" :aria-label="'Quick view of ' + row.subject" data-tip="Quick view" @click="openQuick({ kind: 'agent', id: row.id })"><Icon name="view" /></button></td>
             </tr></tbody>
           </table></div>
           <p v-else class="empty">No agents in this workspace yet.</p>
@@ -1499,7 +1568,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="block-head section-gap"><h2 id="member-list">People</h2><span>{{ members.length }} total</span></div>
           <div class="table-wrap bleed"><table class="inbox members-table" aria-labelledby="member-list">
-            <thead><tr><th scope="col">Member</th><th scope="col">Role</th><th scope="col">Access</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col">Member</th><th scope="col">Role</th><th scope="col">Access</th><th scope="col"><span class="sr-only">Actions</span></th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="member in members" :key="member.id" :class="{ inactive: !member.active }">
               <td>
                 <form :id="'member-' + member.id" @input="dirty = true" @submit.prevent="changeMember(member,$event)"></form>
@@ -1508,6 +1577,7 @@ onBeforeUnmount(() => {
               <td class="cell-select"><UiSelect variant="cell" name="role" :form="'member-' + member.id" :label="'Role for ' + member.subject" :default-value="member.role" :options="roleSelectOptions" @change="dirty = true" /></td>
               <td><label class="check"><input name="active" type="checkbox" :form="'member-' + member.id" :checked="member.active" :disabled="!member.active" @change="dirty = true"> Active</label></td>
               <td class="numeric"><button class="ghost small" :form="'member-' + member.id" :disabled="busy || !member.active">Save access</button></td>
+              <td class="view-col"><span v-if="member.slug" class="view-actions"><button v-if="member.active" class="view-button" type="button" :aria-label="'Quick edit ' + member.subject" data-tip="Quick edit" @click="openEdit({ kind: 'member', slug: member.slug })"><Icon name="edit" /></button><a class="view-button" :href="pageUrl('members', member.slug)" :aria-label="'Open member ' + member.subject" data-tip="Open profile" @click.prevent="navigate(pageUrl('members', member.slug!))"><Icon name="view" /></a></span></td>
             </tr></tbody>
           </table></div>
         </template>

@@ -134,10 +134,33 @@ try {
   await bargePanel.getByRole('button', { name: 'Leave call' }).click();
   await bargePanel.waitFor({ state: 'hidden' });
   await manager.getByText('You left the call.').waitFor();
+  // Quick view: the magnifier opens a drawer for summarized rows and a slug page for profiles; the page survives a reload.
+  const viewCall = manager.getByRole('button', { name: /^Quick view of the (inbound|outbound) call/ }).first();
+  await viewCall.click();
+  const callDrawer = manager.getByRole('dialog', { name: /call$/ });
+  await callDrawer.getByText('Caller').waitFor();
+  assert.equal(await callDrawer.evaluate((element) => element.contains(document.activeElement)), true);
+  await manager.keyboard.press('Escape');
+  await callDrawer.waitFor({ state: 'hidden' });
+  assert.equal(await viewCall.evaluate((element) => document.activeElement === element), true);
+  await manager.getByRole('link', { name: 'Contacts' }).click();
+  await manager.getByRole('heading', { name: 'Contacts' }).waitFor();
+  await manager.getByRole('link', { name: /^Open contact / }).first().click();
+  await manager.getByRole('heading', { name: 'Leads' }).waitFor();
+  assert.match(new URL(manager.url()).pathname, /\/contacts\/[a-z0-9]+(?:-[a-z0-9]+)*$/);
+  const contactName = await manager.getByRole('heading', { level: 1 }).textContent();
+  await manager.reload();
+  await manager.getByRole('heading', { level: 1, name: contactName ?? '' }).waitFor();
+  await manager.getByRole('button', { name: 'Edit' }).click();
+  const editDrawer = manager.getByRole('dialog', { name: contactName ?? '' });
+  await editDrawer.getByLabel('Company').fill('Quick edit check');
+  await editDrawer.getByRole('button', { name: 'Save changes' }).click();
+  await editDrawer.waitFor({ state: 'hidden' });
+  await manager.getByText('Quick edit check').waitFor();
   await managerContext.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, and sign-out.');
 } finally {
   await browser.close();
 }

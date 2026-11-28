@@ -39,7 +39,7 @@ export async function campaigns(db: Client, tenant: string, actor: Actor) {
   const names = new Map((await roster(db, tenant)).map((row) => [row.id, row.subject]));
   await enterTenant(db, tenant);
   const agentOnly = workspace.role === 'agent';
-  const { rows } = await db.query(`SELECT c.id, c.name, c.direction, c.status, c.agent_mode AS "agentMode", c.number, c.pacing,
+  const { rows } = await db.query(`SELECT c.id, c.slug, c.name, c.direction, c.status, c.agent_mode AS "agentMode", c.number, c.pacing,
       q.id AS "queueId", q.name AS queue, a.name AS "aiAgent", pl.name AS "prospectList", c.created_by AS "createdBy", c.created_at AS "createdAt", c.manager_id AS "managerId",
       (SELECT count(*)::int FROM dashboard.campaign_agents x WHERE (x.tenant_id, x.campaign_id) = (c.tenant_id, c.id)) AS agents,
       (SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}') FROM dashboard.campaign_teams ct
@@ -165,28 +165,29 @@ export async function updateCampaign(db: Client, tenant: string, actor: Actor, i
   return { id, status };
 }
 
-// One campaign with its staffing and contacts. Agents may open only campaigns they work.
-export async function campaignDetail(db: Client, tenant: string, actor: Actor, id: string) {
+// One campaign with its staffing and contacts, opened by its slug. Agents may open only campaigns they work.
+export async function campaignDetail(db: Client, tenant: string, actor: Actor, slug: string) {
   const workspace = await context(db, tenant, actor.id, 'campaigns');
   const members = await roster(db, tenant);
   const names = new Map(members.map((row) => [row.id, row.subject]));
   await enterTenant(db, tenant);
-  const { rows: [campaign] } = await db.query(`SELECT c.id, c.name, c.direction, c.status, c.agent_mode AS "agentMode", c.number, c.pacing,
+  const { rows: [campaign] } = await db.query(`SELECT c.id, c.slug, c.name, c.direction, c.status, c.agent_mode AS "agentMode", c.number, c.pacing,
       q.name AS queue, a.name AS "aiAgent", pl.name AS "prospectList", c.manager_id AS "managerId", c.created_at AS "createdAt"
     FROM dashboard.campaigns c
     JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
     LEFT JOIN dashboard.ai_agents a ON (a.tenant_id, a.id) = (c.tenant_id, c.ai_agent_id)
     LEFT JOIN dashboard.prospect_lists pl ON (pl.tenant_id, pl.id) = (c.tenant_id, c.prospect_list_id)
-    WHERE c.tenant_id = $1 AND c.id = $2 AND ($3::boolean IS FALSE OR ${assignedTo('c', '$4::uuid')})`,
-    [tenant, id, workspace.role === 'agent', actor.id]);
+    WHERE c.tenant_id = $1 AND c.slug = $2 AND ($3::boolean IS FALSE OR ${assignedTo('c', '$4::uuid')})`,
+    [tenant, slug, workspace.role === 'agent', actor.id]);
   if (!campaign) reject(404, 'campaign_not_found');
+  const id = campaign.id as string;
   const { rows: agents } = await db.query('SELECT user_id AS id FROM dashboard.campaign_agents WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
   const { rows: assignedTeams } = await db.query('SELECT team_id AS id FROM dashboard.campaign_teams WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
   const { rows: teams } = await db.query(`SELECT t.id, t.name, coalesce(array_agg(tm.user_id) FILTER (WHERE tm.user_id IS NOT NULL), '{}') AS members
     FROM dashboard.teams t LEFT JOIN dashboard.team_members tm ON (tm.tenant_id, tm.team_id) = (t.tenant_id, t.id)
     WHERE t.tenant_id = $1 GROUP BY t.tenant_id, t.id ORDER BY t.name`, [tenant]);
   // Contacts show a masked number: the full phone stays on the CRM Contacts page.
-  const { rows: contacts } = await db.query(`SELECT k.id, p.id AS "personId", p.full_name AS name, p.company, ${maskSql('p.phone')} AS phone,
+  const { rows: contacts } = await db.query(`SELECT k.id, p.id AS "personId", p.slug AS "personSlug", p.full_name AS name, p.company, ${maskSql('p.phone')} AS phone,
       k.status, k.attempts, k.updated_at AS "updatedAt", l.status AS "leadStatus"
     FROM dashboard.campaign_contacts k
     JOIN dashboard.people p ON (p.tenant_id, p.id) = (k.tenant_id, k.person_id)

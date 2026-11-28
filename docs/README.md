@@ -9,6 +9,7 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Data and API contracts](03-data-api.md) | Entities, constraints and interface behavior |
 | [Delivery and acceptance](04-delivery-acceptance.md) | Milestones, test matrix and handover |
 | [Call center modules](08-call-center-modules.md) | Call dashboard, Quality, Team performance and their roles |
+| [Quick view and quick edit](09-quick-view.md) | Magnifier and pencil in every table, slug pages, the shared drawer and their endpoints |
 | [Codex kickoff prompt](05-codex-kickoff.md) | Paste-ready instructions for beginning implementation |
 
 Target directory observed during planning is `/Volumes/MACBAK/Projects/contact-center-pro`. It contained no project files. The separate CONNECT. project at `/Users/dudezkie/Projects/contact-center-demo` documents a Vue 3/Vite/Tailwind frontend, FastAPI token endpoint and LiveKit agent workers. Treat it as a reference and evaluate any reuse before copying. This package makes no changes to either project.

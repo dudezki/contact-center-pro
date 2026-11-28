@@ -219,8 +219,8 @@ test('call center modules, roles and isolation', async () => {
   assert.equal(renewal.canEdit, false, 'ns-admin manages the renewal drive');
   assert.equal(hotlineRow.canEdit, true);
   assert.equal((await call(N + '/campaigns/' + renewal.id, manager, 'PATCH', { status: 'paused' })).status, 403);
-  assert.equal((await call(N + '/campaigns/' + hotlineRow.id, agent)).status, 404, 'agents cannot open campaigns they do not work');
-  const renewalDetail = (await call(N + '/campaigns/' + renewal.id, agent)).data;
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.slug, agent)).status, 404, 'agents cannot open campaigns they do not work');
+  const renewalDetail = (await call(N + '/campaigns/' + renewal.slug, agent)).data;
   assert.equal(renewalDetail.canEdit, false);
   assert.ok(renewalDetail.contacts.every((item: { phone: string }) => /^•••-•••-\d{4}$/.test(item.phone)));
   assert.equal(renewal.agentMode, 'ai');
@@ -289,7 +289,7 @@ test('call center modules, roles and isolation', async () => {
   assert.equal(empty.contacts, 0);
   assert.equal((await call(N + '/campaigns/' + empty.id, manager, 'PATCH', { status: 'active' })).status, 409, 'no contacts to dial');
   // Staffing: managers assign agents and teams to their own campaigns; only admins hand a campaign to another manager.
-  const staff = (await call(N + '/campaigns/' + hotlineRow.id, manager)).data;
+  const staff = (await call(N + '/campaigns/' + hotlineRow.slug, manager)).data;
   const agentRef = staff.options.agents.find((item: { name: string }) => item.name === 'ns-agent');
   const managerId = (await call('/me', manager)).data.id;
   const adminId = (await call('/me', admin)).data.id;
@@ -323,6 +323,81 @@ test('call center modules, roles and isolation', async () => {
   assert.ok([403, 404].includes((await call(B + '/leads/' + lead.id, jordan, 'PATCH', { status: 'lost' })).status));
   assert.ok([403, 404].includes((await call(B + '/campaigns/' + created.id, jordan, 'PATCH', { status: 'paused' })).status));
   assert.equal((await call(N + '/campaigns', jordan)).status, 404);
+
+  // Quick view: profile pages open by a readable slug, drawers by id. Each detail endpoint authorizes like its list.
+  assert.equal(renewal.slug, 'plan-renewal-reminders');
+  assert.equal((await call(N + '/campaigns/' + renewal.id, manager)).status, 404, 'campaign pages open by slug, not id');
+  assert.equal((await call(N + '/campaigns/Not_A_Slug', manager)).status, 404);
+  const rheaRow = (await call(N + '/contacts', manager)).data.people.find((item: { id: string }) => item.id === rhea.id);
+  assert.equal(rheaRow.slug, 'rhea-calder');
+  const rheaProfile = (await call(N + '/contacts/rhea-calder', manager)).data;
+  assert.equal(rheaProfile.person.phone, person.phone);
+  assert.equal(rheaProfile.leads.length, 2, 'the converted lead and the one prospecting opened');
+  assert.ok(rheaProfile.lists.some((item: { id: string }) => item.id === prospectList.id));
+  assert.equal((await call(N + '/contacts/rhea-calder', agent)).status, 403);
+  assert.equal((await call(N + '/contacts/rhea-calder', jordan)).status, 404);
+  assert.ok([403, 404].includes((await call(B + '/contacts/rhea-calder', jordan)).status), 'another workspace never resolves the slug');
+  // The same name twice gets its own slug; the first keeps the plain one.
+  const twin = (await call(N + '/contacts', manager, 'POST', { name: 'Rhéa Calder', phone: '+1 (303) 555-0190' })).data;
+  const twinRow = (await call(N + '/contacts', manager)).data.people.find((item: { id: string }) => item.id === twin.id);
+  assert.equal(twinRow.slug, 'rhea-calder-2');
+  const leadRows = (await call(N + '/leads', manager)).data.leads.filter((item: { personId: string }) => item.personId === rhea.id);
+  assert.deepEqual(leadRows.map((item: { slug: string }) => item.slug).sort(), ['rhea-calder', 'rhea-calder-2']);
+  const leadPage = (await call(N + '/leads/rhea-calder', manager)).data;
+  assert.match(leadPage.lead.phone, /^•••-•••-0177$/, 'lead pages keep the masked number');
+  assert.equal(leadPage.history.length, 1);
+  assert.ok(leadPage.owners.some((item: { name: string }) => item.name === 'ns-manager'));
+  assert.equal((await call(N + '/leads/rhea-calder', quality)).status, 403);
+  // Members: admins only.
+  const roster = (await call(N + '/members', admin)).data;
+  assert.equal(roster.find((item: { subject: string }) => item.subject === 'maya.reyes').slug, 'maya-reyes');
+  const maya = (await call(N + '/members/maya-reyes', admin)).data;
+  assert.equal(maya.reportsTo.slug, 'ns-manager');
+  assert.equal((await call(N + '/members/maya-reyes', manager)).status, 403);
+  assert.equal((await call(N + '/members/nobody-here', admin)).status, 404);
+  const nsManager = (await call(N + '/members/ns-manager', admin)).data;
+  assert.ok(nsManager.reports.some((item: { slug: string }) => item.slug === 'maya-reyes'));
+  // Drawers: a call, a conversation, a prospect list and an agent's performance.
+  const liveFloor = (await call(N + '/calls', manager)).data;
+  const anyCall = liveFloor.calls[0];
+  const callView = (await call(N + '/calls/' + anyCall.id, manager)).data;
+  assert.equal(callView.id, anyCall.id);
+  assert.match(callView.customer, /•/, 'callers stay masked');
+  const othersCall = liveFloor.calls.find((item: { agent: string | null }) => item.agent && item.agent !== 'ns-agent');
+  assert.equal((await call(N + '/calls/' + othersCall.id, agent)).status, 404, 'agents open only their own calls');
+  assert.ok([403, 404].includes((await call(B + '/calls/' + anyCall.id, jordan)).status));
+  const managed = (await call(N + '/conversations', manager)).data;
+  const convo = (await call(N + '/conversations/' + managed[0].id, manager)).data;
+  assert.equal(convo.id, managed[0].id);
+  assert.ok('evaluation' in convo && 'assignee' in convo);
+  const listView = (await call(N + '/prospecting/' + prospectList.id, manager)).data;
+  assert.deepEqual(listView.people.map((item: { slug: string }) => item.slug), ['nia-brooks', 'rhea-calder', 'sam-ortiz']);
+  assert.equal((await call(N + '/prospecting/' + prospectList.id, agent)).status, 403);
+  const agentsBoard = (await call(N + '/performance', manager)).data;
+  const agentView = (await call(N + '/performance/' + agentsBoard[0].id, manager)).data;
+  assert.equal(agentView.slug, null, 'only admins get the member profile link');
+  assert.ok(Array.isArray(agentView.scorecards));
+  assert.equal((await call(N + '/performance/' + agentsBoard[0].id, admin)).data.slug, agentsBoard[0].subject.replace('.', '-'));
+  assert.equal((await call(N + '/performance/' + managerId, admin)).status, 404, 'only agents have performance drawers');
+  assert.equal((await call(N + '/performance/' + agentsBoard[0].id, agent)).status, 403);
+
+  // Quick edit: the same writes the lists use, with every field validated and role-checked on the server.
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { company: 'Ortiz & Sons', title: 'Owner', segment: 'small_business' })).status, 200);
+  const samView = (await call(N + '/contacts/sam-ortiz', manager)).data.person;
+  assert.deepEqual([samView.company, samView.title, samView.segment], ['Ortiz & Sons', 'Owner', 'small_business']);
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { name: 'Samuel Ortiz' })).status, 200);
+  assert.equal((await call(N + '/contacts/sam-ortiz', manager)).data.person.name, 'Samuel Ortiz', 'renaming keeps the slug and its links');
+  for (const bad of [{ name: ' ' }, { phone: 'nope' }, { email: 'x' }, { segment: 'vip' }, { doNotCall: 'yes' }, {}, { slug: 'taken' }]) {
+    assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { phone: '+1 303 555 0177' })).status, 409, 'phone of another contact');
+  assert.equal((await call(N + '/contacts/' + sam.id, quality, 'PATCH', { company: 'Nope' })).status, 403, 'quality analysts have no CRM');
+  const openLeadRow = leadRows.find((item: { status: string }) => item.status === 'new');
+  assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', { ownerId: adminId })).status, 200);
+  assert.equal((await call(N + '/leads/rhea-calder-2', manager)).data.lead.owner, 'ns-admin');
+  assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', { ownerId: qualityRef })).status, 400, 'owners need the CRM');
+  assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', { ownerId: null, status: 'contacted' })).data.status, 'contacted');
+  assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', {})).status, 400);
   const own = (await call(N + '/calls', agent)).data;
   assert.equal(own.me.state, 'available');
   assert.ok(own.calls.every((item: { agent: string }) => item.agent === 'ns-agent'));
