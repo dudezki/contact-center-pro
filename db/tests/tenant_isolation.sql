@@ -122,10 +122,36 @@ INSERT INTO dashboard.memberships VALUES
 INSERT INTO dashboard.campaigns (tenant_id, id, name, direction, queue_id, agent_mode, number, created_by) VALUES
     ('50000000-0000-0000-0000-000000000005', 'c0000000-0000-0000-0000-00000000000c', 'A hotline', 'inbound', '70000000-0000-0000-0000-000000000007', 'human', '555 0100', 'b0000000-0000-0000-0000-00000000000b'),
     ('60000000-0000-0000-0000-000000000006', 'd0000000-0000-0000-0000-00000000000d', 'B hotline', 'inbound', '80000000-0000-0000-0000-000000000008', 'human', '555 0200', 'b0000000-0000-0000-0000-00000000000b');
+INSERT INTO dashboard.people (tenant_id, id, full_name, phone) VALUES
+    ('50000000-0000-0000-0000-000000000005', 'e0000000-0000-0000-0000-00000000000e', 'A person', '555 0101'),
+    ('60000000-0000-0000-0000-000000000006', 'f0000000-0000-0000-0000-00000000000f', 'B person', '555 0101');
+INSERT INTO dashboard.prospect_lists (tenant_id, id, name, created_by) VALUES
+    ('50000000-0000-0000-0000-000000000005', 'e1000000-0000-0000-0000-00000000000e', 'A list', 'b0000000-0000-0000-0000-00000000000b');
+INSERT INTO dashboard.leads (tenant_id, person_id, source) VALUES
+    ('50000000-0000-0000-0000-000000000005', 'e0000000-0000-0000-0000-00000000000e', 'manual'),
+    ('60000000-0000-0000-0000-000000000006', 'f0000000-0000-0000-0000-00000000000f', 'manual');
 DO $$
 BEGIN
-    INSERT INTO dashboard.campaigns (tenant_id, name, direction, queue_id, agent_mode, pacing, ai_agent_id, created_by) VALUES
-        ('50000000-0000-0000-0000-000000000005', 'X', 'outbound', '70000000-0000-0000-0000-000000000007', 'ai', 2, 'a0000000-0000-0000-0000-00000000000a', 'b0000000-0000-0000-0000-00000000000b');
+    INSERT INTO dashboard.prospect_list_members (tenant_id, list_id, person_id) VALUES
+        ('50000000-0000-0000-0000-000000000005', 'e1000000-0000-0000-0000-00000000000e', 'f0000000-0000-0000-0000-00000000000f');
+    RAISE EXCEPTION 'Cross-tenant prospect list member was accepted';
+EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+END
+$$;
+DO $$
+BEGIN
+    INSERT INTO dashboard.leads (tenant_id, person_id, source) VALUES
+        ('50000000-0000-0000-0000-000000000005', 'e0000000-0000-0000-0000-00000000000e', 'manual');
+    RAISE EXCEPTION 'A second open lead for one person was accepted';
+EXCEPTION WHEN unique_violation THEN
+    NULL;
+END
+$$;
+DO $$
+BEGIN
+    INSERT INTO dashboard.campaigns (tenant_id, name, direction, queue_id, agent_mode, pacing, ai_agent_id, prospect_list_id, created_by) VALUES
+        ('50000000-0000-0000-0000-000000000005', 'X', 'outbound', '70000000-0000-0000-0000-000000000007', 'ai', 2, 'a0000000-0000-0000-0000-00000000000a', 'e1000000-0000-0000-0000-00000000000e', 'b0000000-0000-0000-0000-00000000000b');
     RAISE EXCEPTION 'Cross-tenant AI dialer reference was accepted';
 EXCEPTION WHEN foreign_key_violation THEN
     NULL;
@@ -133,8 +159,8 @@ END
 $$;
 DO $$
 BEGIN
-    INSERT INTO dashboard.campaign_contacts (tenant_id, campaign_id, phone) VALUES
-        ('50000000-0000-0000-0000-000000000005', 'd0000000-0000-0000-0000-00000000000d', '•••-0001');
+    INSERT INTO dashboard.campaign_contacts (tenant_id, campaign_id, person_id) VALUES
+        ('50000000-0000-0000-0000-000000000005', 'd0000000-0000-0000-0000-00000000000d', 'e0000000-0000-0000-0000-00000000000e');
     RAISE EXCEPTION 'Cross-tenant campaign contact was accepted';
 EXCEPTION WHEN foreign_key_violation THEN
     NULL;
@@ -151,7 +177,8 @@ $$;
 SET LOCAL ROLE dashboard_tenant;
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM dashboard.calls) OR EXISTS (SELECT FROM dashboard.ai_agents) OR EXISTS (SELECT FROM dashboard.campaigns) THEN
+    IF EXISTS (SELECT FROM dashboard.calls) OR EXISTS (SELECT FROM dashboard.ai_agents) OR EXISTS (SELECT FROM dashboard.campaigns)
+       OR EXISTS (SELECT FROM dashboard.people) OR EXISTS (SELECT FROM dashboard.leads) THEN
         RAISE EXCEPTION 'Missing tenant context exposed call rows';
     END IF;
 END
@@ -161,7 +188,9 @@ DO $$
 BEGIN
     IF (SELECT array_agg(customer) FROM dashboard.calls) IS DISTINCT FROM ARRAY['A']
        OR (SELECT array_agg(name) FROM dashboard.ai_agents) IS DISTINCT FROM ARRAY['A bot']
-       OR (SELECT array_agg(name) FROM dashboard.campaigns) IS DISTINCT FROM ARRAY['A hotline'] THEN
+       OR (SELECT array_agg(name) FROM dashboard.campaigns) IS DISTINCT FROM ARRAY['A hotline']
+       OR (SELECT array_agg(full_name) FROM dashboard.people) IS DISTINCT FROM ARRAY['A person']
+       OR (SELECT count(*) FROM dashboard.leads) <> 1 OR (SELECT count(*) FROM dashboard.prospect_lists) <> 1 THEN
         RAISE EXCEPTION 'Wrong call rows visible under tenant A context';
     END IF;
     UPDATE dashboard.calls SET status = 'ended';

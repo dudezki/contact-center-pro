@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { passwordHash } from '../server/auth.ts';
 import { pool } from '../server/db.ts';
+import { maskSql } from '../server/crm.ts';
 
 const identities = ['jordan', 'atlas-agent', 'atlas-admin', 'beacon-admin', 'provisioner', 'subscription-admin', 'platform-admin', 'invitee',
   'ns-admin', 'ns-manager', 'ns-quality', 'ns-agent'];
@@ -145,30 +146,71 @@ try {
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now()-make_interval(secs=>$9::int),CASE WHEN $4::text='queued' THEN NULL ELSE now()-make_interval(secs=>$9::int-8) END)`,
         [ns,choose(queueIds),direction,status,kind || null,human,bot,customer(),age]);
     }
+    // CRM people: synthetic names, fictional numbers in the reserved 555-01xx range, example.com addresses.
+    const firsts = ['Amara','Ben','Carla','Dev','Elena','Felix','Grace','Hiro','Ines','Jonah','Kira','Luis','Mina','Noah','Olga','Priya','Quinn','Rafael','Sana','Tomas','Uma','Victor','Wen','Yara'];
+    const lasts = ['Okafor','Lindqvist','Moreau','Patel','Santos','Kim','Novak','Haddad','Larsen','Ito','Mensah','Rossi'];
+    const firms: [string,string][] = [['Harbor Dental','small_business'],['Kestrel Logistics','enterprise'],['Bluefin Cafe','small_business'],['Orbit Freight','enterprise'],['Maple Fitness','small_business'],['Ridgeway Clinics','enterprise'],['','consumer'],['','consumer'],['','consumer']];
+    const titles = ['Owner','Office manager','Operations lead','IT director','Procurement lead'];
+    const people: { id: string; segment: string }[] = [];
+    for (let i = 0; i < 48; i++) {
+      const name = `${firsts[i % firsts.length]} ${lasts[(i * 5 + Math.floor(i / firsts.length) * 7) % lasts.length]}`;
+      const [company, segment] = firms[i % firms.length];
+      const phone = `+1 (${201 + (i % 7) * 101}) 555-01${String(i).padStart(2,'0')}`;
+      const email = `${name.toLowerCase().replace(' ', '.')}@example.com`;
+      const { rows: [person] } = await db.query(`INSERT INTO dashboard.people (tenant_id,full_name,phone,email,company,title,segment,do_not_call,source,owner_id,created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()-make_interval(days=>$11::int)) RETURNING id`,
+        [ns,name,phone,email,company || null,company ? titles[i % titles.length] : null,segment,i % 17 === 5,
+         ['import','manual','referral','inbound_call'][i % 4],users[i % 3 ? 'ns-manager' : 'ns-admin'],1 + (i % 40)]);
+      people.push({ id: person.id, segment });
+    }
+    const list = async (name: string, members: { id: string }[], by: string) => {
+      const { rows: [created] } = await db.query(`INSERT INTO dashboard.prospect_lists (tenant_id,name,created_by,created_at)
+        VALUES ($1,$2,$3,now()-interval '3 days') RETURNING id`, [ns,name,users[by]]);
+      await db.query('INSERT INTO dashboard.prospect_list_members (tenant_id,list_id,person_id) SELECT $1,$2,unnest($3::uuid[])', [ns,created.id,members.map((m) => m.id)]);
+      return created.id as string;
+    };
+    const businessList = await list('Business renewals Q4', people.filter((p) => p.segment !== 'consumer'), 'ns-admin');
+    const consumerList = await list('Lapsed home customers', people.filter((p) => p.segment === 'consumer'), 'ns-manager');
+    await list('Clinic referrals', people.filter((_, i) => i % 9 === 5 || i % 9 === 2).slice(0, 8), 'ns-manager');
+
     // Campaigns: an inbound hotline on the billing queue, an AI renewal drive that is dialing, and a human draft.
-    const campaign = async (name: string, direction: string, status: string, queue: string, mode: string, number: string | null, bot: string | null, pacing: number | null, by: string) =>
-      (await db.query(`INSERT INTO dashboard.campaigns (tenant_id,name,direction,status,queue_id,agent_mode,number,ai_agent_id,pacing,created_by,created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()-interval '2 days') RETURNING id`, [ns,name,direction,status,queue,mode,number,bot,pacing,users[by]])).rows[0].id as string;
-    const hotline = await campaign('Billing hotline','inbound','active',queueIds[0],'blended','+1 (555) 010-2400',null,null,'ns-manager');
-    await campaign('After-hours tech line','inbound','paused',queueIds[2],'ai','+1 (555) 010-2477',null,null,'ns-manager');
-    const renewals = await campaign('Plan renewal reminders','outbound','active',queueIds[1],'ai',null,bots[1],4,'ns-admin');
-    const winback = await campaign('Win-back follow-ups','outbound','draft',queueIds[1],'human',null,null,2,'ns-manager');
+    const campaign = async (name: string, direction: string, status: string, queue: string, mode: string, number: string | null, bot: string | null, pacing: number | null, prospects: string | null, by: string) =>
+      (await db.query(`INSERT INTO dashboard.campaigns (tenant_id,name,direction,status,queue_id,agent_mode,number,ai_agent_id,pacing,prospect_list_id,created_by,created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()-interval '2 days') RETURNING id`, [ns,name,direction,status,queue,mode,number,bot,pacing,prospects,users[by]])).rows[0].id as string;
+    const hotline = await campaign('Billing hotline','inbound','active',queueIds[0],'blended','+1 (555) 010-2400',null,null,null,'ns-manager');
+    await campaign('After-hours tech line','inbound','paused',queueIds[2],'ai','+1 (555) 010-2477',null,null,null,'ns-manager');
+    const renewals = await campaign('Plan renewal reminders','outbound','active',queueIds[1],'ai',null,bots[1],4,businessList,'ns-admin');
+    const winback = await campaign('Win-back follow-ups','outbound','draft',queueIds[1],'human',null,null,2,consumerList,'ns-manager');
+    for (const [id,prospects] of [[renewals,businessList],[winback,consumerList]]) {
+      await db.query(`INSERT INTO dashboard.campaign_contacts (tenant_id,campaign_id,person_id)
+        SELECT m.tenant_id,$2,m.person_id FROM dashboard.prospect_list_members m JOIN dashboard.people p ON (p.tenant_id,p.id)=(m.tenant_id,m.person_id)
+        WHERE m.tenant_id=$1 AND m.list_id=$3 AND NOT p.do_not_call ORDER BY p.created_at`, [ns,id,prospects]);
+    }
     await db.query(`UPDATE dashboard.calls SET campaign_id=$2 WHERE tenant_id=$1 AND queue_id=$3 AND direction='inbound'`, [ns,hotline,queueIds[0]]);
-    await db.query(`UPDATE dashboard.calls SET campaign_id=$2 WHERE tenant_id=$1 AND direction='outbound' AND ai_agent_id=$3`, [ns,renewals,bots[1]]);
-    const { rows: renewalCalls } = await db.query(`SELECT id, customer, status, answered_at IS NOT NULL AS answered FROM dashboard.calls
-      WHERE tenant_id=$1 AND campaign_id=$2`, [ns,renewals]);
-    for (const call of renewalCalls) {
-      await db.query(`INSERT INTO dashboard.campaign_contacts (tenant_id,campaign_id,phone,status,attempts,call_id) VALUES ($1,$2,$3,$4,1,$5)`,
-        [ns,renewals,call.customer,call.status === 'active' || call.status === 'ringing' ? 'dialing' : call.answered ? 'connected' : 'no_answer',call.id]);
-    }
-    for (let i = 0; i < 5; i++) {
-      await db.query(`INSERT INTO dashboard.campaign_contacts (tenant_id,campaign_id,phone,status,attempts) VALUES ($1,$2,$3,'no_answer',2)`,
-        [ns,renewals,`•••-•••-${String(Math.floor(random() * 10000)).padStart(4,'0')}`]);
-    }
-    for (const [id,count] of [[renewals,24],[winback,18]] as const) {
-      for (let i = 0; i < count; i++) {
-        await db.query('INSERT INTO dashboard.campaign_contacts (tenant_id,campaign_id,phone) VALUES ($1,$2,$3)', [ns,id,`•••-•••-${String(Math.floor(random() * 10000)).padStart(4,'0')}`]);
+    // The renewal drive has already dialed part of its list: link its calls to the first contacts.
+    const { rows: renewalCalls } = await db.query(`SELECT id, status, answered_at IS NOT NULL AS answered FROM dashboard.calls
+      WHERE tenant_id=$1 AND direction='outbound' AND ai_agent_id=$2 ORDER BY created_at`, [ns,bots[1]]);
+    const { rows: renewalContacts } = await db.query(`SELECT k.id, k.person_id, ${maskSql('p.phone')} AS phone FROM dashboard.campaign_contacts k
+      JOIN dashboard.people p ON (p.tenant_id,p.id)=(k.tenant_id,k.person_id) WHERE k.tenant_id=$1 AND k.campaign_id=$2 ORDER BY k.id`, [ns,renewals]);
+    for (const [index,call] of renewalCalls.slice(0, renewalContacts.length - 6).entries()) {
+      const contact = renewalContacts[index];
+      const live = call.status === 'active' || call.status === 'ringing';
+      const missed = !live && index % 5 === 4;
+      await db.query(`UPDATE dashboard.calls SET campaign_id=$3, customer=$4,
+          answered_at=CASE WHEN $5 THEN NULL ELSE answered_at END WHERE tenant_id=$1 AND id=$2`, [ns,call.id,renewals,contact.phone,missed]);
+      await db.query(`UPDATE dashboard.campaign_contacts SET status=$3, attempts=$4, call_id=$5 WHERE tenant_id=$1 AND id=$2`,
+        [ns,contact.id,live ? 'dialing' : missed ? 'no_answer' : 'connected',missed ? 2 : 1,call.id]);
+      if (!live && !missed) {
+        await db.query(`INSERT INTO dashboard.leads (tenant_id,person_id,status,source,campaign_id,owner_id,created_at,updated_at)
+          VALUES ($1,$2,$3,'outbound_campaign',$4,$5,now()-interval '1 day',now()-make_interval(mins=>$6::int))`,
+          [ns,contact.person_id,['contacted','qualified','converted','contacted','lost','qualified'][index % 6],renewals,index % 2 ? users['ns-manager'] : null,index * 17]);
       }
+    }
+    // Leads from prospecting and manual entry.
+    for (const [index,person] of people.filter((p) => p.segment === 'consumer').slice(0, 5).entries()) {
+      await db.query(`INSERT INTO dashboard.leads (tenant_id,person_id,status,source,owner_id,created_at,updated_at)
+        VALUES ($1,$2,$3,$4,$5,now()-make_interval(hours=>$6::int),now()-make_interval(hours=>$6::int))`,
+        [ns,person.id,index < 3 ? 'new' : 'qualified',index === 4 ? 'manual' : 'prospecting',users['ns-manager'],2 + index * 5]);
     }
   }
   await db.query('COMMIT');

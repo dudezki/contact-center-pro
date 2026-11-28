@@ -21,20 +21,28 @@ Northstar Contact Solutions is a fictional call center company on Enterprise pla
 
 An agent's status is one of Available, Break, Training or Offline. On a call and Wrap-up come from the agent's live calls and are not stored. The dashboard refreshes every 5 seconds while open.
 
+## CRM
+
+The CRM module (`crm`, Enterprise v2) is its own sidebar group with three pages. Admins and managers can change CRM records, supervisors can read them, and agents and quality analysts have no access.
+
+- **Contacts:** the People model: name, phone, email, company, job title, segment (consumer, small business, enterprise), owner, source and a do-not-call flag. Phone numbers are unique per tenant by their digits. Marking someone do not call removes them from every campaign that has not reached them yet.
+- **Prospecting:** prospect lists of up to 300 people, built by searching and filtering callable people who have no open lead. A list can be dialed by an outbound campaign, or turned straight into leads with Generate leads.
+- **Leads:** people with buying interest, with status New → Contacted → Qualified → Converted or Lost. A person has at most one open lead, and Converted and Lost are final. Leads come from outbound campaigns (an answered campaign call creates a Contacted lead), prospect lists, or by hand from Contacts.
+
+People are personal data. They live in tenant-scoped tables under row-level security, every write is audited, and call records, campaign calls and the Leads page show a masked number (last four digits) instead of the phone. Only the Contacts page shows full numbers. All seeded people are synthetic, with numbers in the reserved 555-01xx range and example.com addresses. A production deployment would still need encryption at rest, retention rules and consent records for real contact data.
+
 ## Campaigns
 
-The Campaigns page (`campaigns` module, Enterprise v2, requires the Call dashboard) sits under Operations. Admins and managers create and run campaigns, supervisors can view them, and agents and quality analysts have no access.
+The Campaigns page (`campaigns` module, Enterprise v2, requires the Call dashboard and CRM) sits under Operations. Admins and managers create and run campaigns, supervisors can view them, and agents and quality analysts have no access.
 
 | Type | What it does | Settings |
 | --- | --- | --- |
 | Inbound | Puts a published number on a queue. Callers dial in and wait in the queue; nothing is dialed out. Calls the queue receives while the campaign is running belong to it. | Queue that answers, the number callers dial, and who answers: AI agents, human agents, or both. |
-| Outbound | Dials a contact list in bulk at a set pace. | Who dials (AI dialer, human agents, or humans first with AI overflow), the AI agent that dials, lines at once (1 to 20), and a contact list of up to 500 numbers. |
+| Outbound | Dials the people on a CRM prospect list in bulk at a set pace. | Who dials (AI dialer, human agents, or humans first with AI overflow), the AI agent that dials, lines at once (1 to 20), and the prospect list. |
 
-Campaigns start as drafts. Status moves Draft → Running ⇄ Paused → Completed, and Completed is final. An outbound campaign needs contacts left to dial before it can run, and a queue can have only one running inbound campaign. Every create and status change is audited.
+When an outbound campaign is created it copies its prospect list, leaving out anyone marked do not call. Campaigns start as drafts. Status moves Draft → Running ⇄ Paused → Completed, and Completed is final. An outbound campaign needs contacts left to dial before it can run, and a queue can have only one running inbound campaign. Every create and status change is audited.
 
-Contact numbers are masked before they are stored, keeping only the last four digits, because this demo has no telephony. Real numbers will need an encrypted store when live voice arrives. Duplicate numbers in one list are dropped.
-
-With `DEMO_SIMULATION=1`, running outbound campaigns dial pending contacts up to their line limit. An AI dialer runs every line at once, and human agents dial only when they are Available. About a quarter of attempts go unanswered, and an unreached contact is tried once more before it is marked No answer. A campaign completes itself when no contacts are left. Inbound calls to a queue with a running campaign are tagged with it and are answered only by the agent type the campaign allows.
+With `DEMO_SIMULATION=1`, running outbound campaigns dial pending contacts up to their line limit. An AI dialer runs every line at once, and human agents dial only when they are Available. About a quarter of attempts go unanswered, and an unreached contact is tried once more before it is marked No answer. Answered calls create or advance a lead. A campaign completes itself when no contacts are left. Inbound calls to a queue with a running campaign are tagged with it and are answered only by the agent type the campaign allows.
 
 ## Barge
 
@@ -44,7 +52,7 @@ In the seed, ns-agent, maya.reyes and leo.tan report to ns-manager and ana.cruz 
 
 ## Navigation
 
-The Call dashboard, Campaigns, Quality and Team performance sit under an Operations group in the sidebar, which can be collapsed. On narrow screens they appear under an Operations heading in the More menu. The signed-in user menu stays pinned to the bottom of the sidebar, and only the page area scrolls.
+Contacts, Prospecting and Leads sit under a CRM group, and the Call dashboard, Campaigns, Quality and Team performance under an Operations group. Both groups can be collapsed. On narrow screens they appear under CRM and Operations headings in the More menu. The signed-in user menu stays pinned to the bottom of the sidebar, and only the page area scrolls.
 
 ## Demo activity
 

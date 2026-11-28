@@ -8,6 +8,7 @@ import { audit, HttpError, pool, reject, transaction, verifyRuntime } from './db
 import { context, platform, uuid } from './policy.ts';
 import { barge, calls, evaluate, performance, quality, setState } from './callcenter.ts';
 import { campaigns, createCampaign, updateCampaign } from './campaigns.ts';
+import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
@@ -95,7 +96,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'DELETE' && action === 'bootstrap-invitations' && child) return cancelBootstrap(db, actor, uuid(id), uuid(child), correlation);
     }
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -118,6 +119,21 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'calls' && !suffix) {
         if (method === 'GET' && !child) return calls(db, tenant, actor);
         if (method === 'PUT' && child === 'state') return setState(db, tenant, actor, body, correlation);
+      }
+      if (module === 'contacts' && !suffix) {
+        if (method === 'GET' && !child) return contacts(db, tenant, actor);
+        if (method === 'POST' && !child) return createContact(db, tenant, actor, body, correlation);
+        if (method === 'PATCH' && child) return updateContact(db, tenant, actor, uuid(child), body, correlation);
+      }
+      if (module === 'prospecting') {
+        if (method === 'GET' && !child && !suffix) return prospecting(db, tenant, actor);
+        if (method === 'POST' && !child && !suffix) return createList(db, tenant, actor, body, correlation);
+        if (method === 'POST' && child && suffix === 'leads') return generateLeads(db, tenant, actor, uuid(child), correlation);
+      }
+      if (module === 'leads' && !suffix) {
+        if (method === 'GET' && !child) return leads(db, tenant, actor);
+        if (method === 'POST' && !child) return createLead(db, tenant, actor, body, correlation);
+        if (method === 'PATCH' && child) return updateLead(db, tenant, actor, uuid(child), body, correlation);
       }
       if (module === 'campaigns' && !suffix) {
         if (method === 'GET' && !child) return campaigns(db, tenant, actor);

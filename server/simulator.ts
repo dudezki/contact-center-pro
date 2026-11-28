@@ -3,6 +3,7 @@
 // never changes the availability people set for themselves, and only routes calls to humans
 // who marked themselves available.
 import { enterTenant, transaction, type Client } from './db.ts';
+import { maskSql } from './crm.ts';
 
 const live = "('ringing', 'active', 'hold', 'wrap_up')";
 const pick = <T>(items: T[]) => items[Math.floor(Math.random() * items.length)];
@@ -84,6 +85,13 @@ type Take = (allowed?: readonly ('human' | 'ai')[]) => { kind: 'human' | 'ai'; i
 
 // Outbound campaigns: settle finished attempts, then dial pending contacts up to each campaign's pacing.
 async function campaignsTick(db: Client, tenant: string, take: Take) {
+  // An answered campaign call makes the person a lead, or moves their new lead to contacted.
+  await db.query(`INSERT INTO dashboard.leads (tenant_id, person_id, status, source, campaign_id)
+    SELECT DISTINCT ON (k.person_id) k.tenant_id, k.person_id, 'contacted', 'outbound_campaign', k.campaign_id FROM dashboard.campaign_contacts k
+    JOIN dashboard.calls c ON (c.tenant_id, c.id) = (k.tenant_id, k.call_id)
+    WHERE k.tenant_id = $1 AND k.status = 'dialing' AND c.answered_at IS NOT NULL AND c.status IN ('wrap_up', 'ended')
+    ON CONFLICT (tenant_id, person_id) WHERE status IN ('new', 'contacted', 'qualified')
+    DO UPDATE SET status = 'contacted', updated_at = now() WHERE dashboard.leads.status = 'new'`, [tenant]);
   // A contact that was not reached gets one more attempt later.
   await db.query(`UPDATE dashboard.campaign_contacts k SET updated_at = now(),
       status = CASE WHEN c.answered_at IS NOT NULL THEN 'connected' WHEN k.attempts < 2 THEN 'pending' ELSE 'no_answer' END
@@ -103,8 +111,10 @@ async function campaignsTick(db: Client, tenant: string, take: Take) {
       const human = campaign.agent_mode !== 'ai' ? take(['human']) : undefined;
       if (!human && campaign.agent_mode === 'human') break;
       const agent = human ?? { kind: 'ai' as const, id: campaign.ai_agent_id as string };
-      const { rows: [contact] } = await db.query(`SELECT id, phone FROM dashboard.campaign_contacts
-        WHERE tenant_id = $1 AND campaign_id = $2 AND status = 'pending' ORDER BY attempts, id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      const { rows: [contact] } = await db.query(`SELECT k.id, ${maskSql('p.phone')} AS phone FROM dashboard.campaign_contacts k
+        JOIN dashboard.people p ON (p.tenant_id, p.id) = (k.tenant_id, k.person_id)
+        WHERE k.tenant_id = $1 AND k.campaign_id = $2 AND k.status = 'pending' AND NOT p.do_not_call
+        ORDER BY k.attempts, k.id LIMIT 1 FOR UPDATE OF k SKIP LOCKED`,
         [tenant, campaign.id]);
       if (!contact) break;
       const { rows: [call] } = await db.query(`INSERT INTO dashboard.calls

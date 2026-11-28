@@ -19,11 +19,23 @@ export type Reviewable = { id: string; subject: string; queue: string; channel: 
 export type Campaign = {
   id: string; name: string; direction: 'inbound' | 'outbound'; status: 'draft' | 'active' | 'paused' | 'completed';
   agentMode: 'ai' | 'human' | 'blended'; number: string | null; pacing: number | null; queueId: string; queue: string;
-  aiAgent: string | null; createdBy: string; createdAt: string;
+  aiAgent: string | null; prospectList: string | null; createdBy: string; createdAt: string;
   contacts: number; pending: number; dialing: number; connected: number; noAnswer: number;
   calls: number; live: number; answered: number; abandoned: number; ai: number; avgWait: number | null; avgTalk: number | null;
 };
-export type CampaignBoard = { canManage: boolean; campaigns: Campaign[]; queues: { id: string; name: string }[]; aiAgents: { id: string; name: string; purpose: string }[] };
+export type CampaignBoard = { canManage: boolean; campaigns: Campaign[]; queues: { id: string; name: string }[]; aiAgents: { id: string; name: string; purpose: string }[]; prospectLists: { id: string; name: string; callable: number }[] };
+export type Segment = 'consumer' | 'small_business' | 'enterprise';
+export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'converted' | 'lost';
+export type Person = {
+  id: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
+  doNotCall: boolean; source: string; owner: string | null; createdAt: string; leadStatus: LeadStatus | null; lists: number; lastCalled: string | null;
+};
+export type ProspectList = { id: string; name: string; createdBy: string; createdAt: string; people: number; callable: number; leads: number; campaigns: number };
+export type Prospect = { id: string; name: string; company: string | null; title: string | null; segment: Segment };
+export type Lead = {
+  id: string; status: LeadStatus; source: string; createdAt: string; updatedAt: string; owner: string | null;
+  personId: string; name: string; company: string | null; title: string | null; segment: Segment; phone: string; campaign: string | null;
+};
 export type AgentPerformance = { id: string; subject: string; state: string; handled: number; closed: number; handleSeconds: number | null; score: number | null; evaluations: number };
 export type Count = { status: string; count: number };
 export type Report = { id: string; status: string };
@@ -53,8 +65,18 @@ const messages: Record<string,string> = {
   invalid_name: 'Give the campaign a name of up to 80 characters.',
   invalid_number: 'Enter the phone number callers dial, using digits, spaces, brackets or dashes.',
   invalid_pacing: 'Set between 1 and 20 lines.',
-  invalid_contacts: 'Each contact needs a phone number of 7 to 15 digits, one per line.',
-  too_many_contacts: 'Add up to 500 contacts at a time.',
+  invalid_prospect_list: 'Choose a prospect list.',
+  invalid_phone: 'Enter a phone number of at least 7 digits, using digits, spaces, brackets or dashes.',
+  invalid_email: 'Enter a valid email address or leave it empty.',
+  invalid_contact: 'Check the contact details and try again.',
+  invalid_segment: 'Choose a segment.',
+  invalid_people: 'Choose between 1 and 300 people for the list.',
+  person_exists: 'A contact with this phone number already exists.',
+  person_not_found: 'That contact no longer exists.',
+  list_not_found: 'That prospect list no longer exists.',
+  lead_open: 'This person already has an open lead.',
+  lead_closed: 'Converted and lost leads are final. Create a new lead instead.',
+  lead_not_found: 'That lead no longer exists.',
   invalid_queue: 'Choose a queue.',
   invalid_ai_agent: 'Choose an active AI agent.',
   invalid_transition: 'This campaign cannot move to that status.',

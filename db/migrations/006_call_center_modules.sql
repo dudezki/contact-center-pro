@@ -1,4 +1,4 @@
--- Call center modules: Call dashboard, Campaigns, Quality and Team performance, with Manager and Quality analyst roles.
+-- Call center modules: CRM, Call dashboard, Campaigns, Quality and Team performance, with Manager and Quality analyst roles.
 -- Plan versions are immutable, so the modules arrive as Enterprise version 2. Existing subscriptions keep version 1.
 BEGIN;
 
@@ -11,17 +11,17 @@ ALTER TABLE dashboard.invitations ADD CONSTRAINT invitations_role_check
 
 ALTER TABLE dashboard.plans DROP CONSTRAINT plans_modules_check;
 ALTER TABLE dashboard.plans ADD CONSTRAINT plans_modules_check
-    CHECK (modules <@ ARRAY['overview','conversations','analytics','voice','exports','calls','campaigns','quality','performance']);
+    CHECK (modules <@ ARRAY['overview','conversations','analytics','voice','exports','calls','campaigns','crm','quality','performance']);
 ALTER TABLE dashboard.plans ADD CONSTRAINT plans_calls_dependency
     CHECK (NOT ('calls' = ANY(modules)) OR 'conversations' = ANY(modules));
 ALTER TABLE dashboard.plans ADD CONSTRAINT plans_campaigns_dependency
-    CHECK (NOT ('campaigns' = ANY(modules)) OR 'calls' = ANY(modules));
+    CHECK (NOT ('campaigns' = ANY(modules)) OR ('calls' = ANY(modules) AND 'crm' = ANY(modules)));
 ALTER TABLE dashboard.plans ADD CONSTRAINT plans_quality_dependency
     CHECK (NOT ('quality' = ANY(modules)) OR 'conversations' = ANY(modules));
 ALTER TABLE dashboard.plans ADD CONSTRAINT plans_performance_dependency
     CHECK (NOT ('performance' = ANY(modules)) OR ('analytics' = ANY(modules) AND 'quality' = ANY(modules)));
 INSERT INTO dashboard.plans VALUES
-    ('enterprise', 2, ARRAY['overview','conversations','analytics','voice','exports','calls','campaigns','quality','performance'], 50, 5);
+    ('enterprise', 2, ARRAY['overview','conversations','analytics','voice','exports','crm','calls','campaigns','quality','performance'], 50, 5);
 
 -- Reporting line: the manager a member reports to, within the same tenant. Barge rights follow it.
 ALTER TABLE dashboard.memberships ADD COLUMN reports_to uuid,
