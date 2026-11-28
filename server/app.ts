@@ -218,7 +218,7 @@ async function catchUp() {
 
 // A short, non-sensitive label for why the runtime database check failed, for /api/health and the logs.
 function databaseProblem(error: unknown) {
-  if (!process.env.DATABASE_URL && serverless) return 'not_configured';
+  if (!process.env.DATABASE_URL && !process.env.POSTGRES_URL && serverless) return 'not_configured';
   const code = (error as { code?: string }).code ?? '';
   if (['28P01', '28000'].includes(code)) return 'login_failed';
   if (code === '3D000') return 'database_not_found';

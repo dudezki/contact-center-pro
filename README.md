@@ -34,13 +34,19 @@ Instead of the psql loop above, `npm run db:migrate` applies each migration once
 
 The repository builds into Vercel's Build Output API with `npm run build:vercel` (`vercel.json` sets this as the build command). The SPA is served as static files with the same security headers, and the API runs as one Node.js function (`server/vercel.ts`) that bundles the same handler `npm start` uses. Direct links such as `/workspaces/<id>/campaigns/<id>` fall back to the SPA.
 
-1. Create a hosted PostgreSQL 16+ database, for example Neon or Vercel Postgres. Its owner role needs permission to create roles.
-2. From your machine, with `DATABASE_ADMIN_URL` pointing at that database (with `sslmode=require`) and `RUNTIME_PASSWORD` set, run `npm run db:migrate`, then `npm run db:seed > credentials.json`. Keep that file private.
-3. Import the repository in Vercel. Leave the framework preset as Other. In the project's environment variables set:
-   - `DATABASE_URL`: the `dashboard_runtime` connection string with `RUNTIME_PASSWORD` and `sslmode=require`. Never use the owner login here; the app refuses to start with it.
-   - `DEMO_AUTH=1` and `DEMO_AUTH_PUBLIC=1` for the synthetic sign-in. Anyone who has a seeded password can sign in, so share them only with the people who should see the demo.
-   - Optional: `DEMO_SIMULATION=1` to keep calls moving, `APP_ORIGIN` if you use a custom domain, and `PG_POOL_MAX` (default 3 per function instance).
-4. Deploy, then open `/api/health` on the deployment. It answers `{"database":"ok"}` when the app can use the database. Otherwise it names the problem: `not_configured` (no `DATABASE_URL`), `unreachable`, `login_failed`, `database_not_found`, or `not_migrated_or_not_runtime_login` (migrations not applied, or `DATABASE_URL` uses the owner login). Environment variable changes take effect after a redeploy. Writes are accepted only from the production, branch and deployment URLs Vercel provides, plus `APP_ORIGIN`.
+**Quick path.** Import the repository in Vercel (framework preset: Other), then add a Postgres database to the project from its Storage tab, for example Neon, and redeploy. That is all. During each build, `scripts/vercel-db.ts`:
+
+- applies any new migrations with the owner login the integration provides,
+- creates or updates the restricted `dashboard_runtime` login, whose password is derived from the owner password (or `RUNTIME_PASSWORD` when set), and
+- seeds the demo once, on an empty database. **The demo passwords are printed only in that build's log** (Deployments → the build → Build Logs, after "seeding the demo").
+
+At runtime the function swaps the owner login in `DATABASE_URL` for `dashboard_runtime`, so requests never run as the owner and row-level security applies. The synthetic sign-in and the simulator are on by default for a Vercel deployment; set `DEMO_AUTH=0` or `DEMO_SIMULATION=0` in the project to turn them off. Anyone who has a seeded password can sign in, so share them only with the people who should see the demo.
+
+**Manual path.** To manage the database yourself, run `npm run db:migrate` and `npm run db:seed` from your machine with `DATABASE_ADMIN_URL` (with `sslmode=require`) and `RUNTIME_PASSWORD`, then set `DATABASE_URL` in Vercel to the `dashboard_runtime` connection string. The build then leaves the database alone.
+
+After deploying, open `/api/health` on the deployment. It answers `{"database":"ok"}` when the app can use the database. Otherwise it names the problem: `not_configured` (no database variables), `unreachable`, `login_failed`, `database_not_found`, or `not_migrated_or_not_runtime_login`. Environment variable changes take effect after a redeploy, and preview deployments need the variables enabled for Preview. Optional settings: `APP_ORIGIN` for a custom domain and `PG_POOL_MAX` (default 3 per function instance). Writes are accepted only from the production, branch and deployment URLs Vercel provides, plus `APP_ORIGIN`.
+
+The migration roles are cluster-wide, so use a database of its own (a Neon project or branch) for each deployment environment you want isolated.
 
 On Vercel there are no background timers. The export worker runs at most once a second and the simulator at most once every 4 seconds, just before an API request is answered, so reports and calls advance while someone is using the app. Sign-in rate limiting is kept per function instance.
 

@@ -30,6 +30,12 @@ await build({
 const runtime = `nodejs${process.versions.node.split('.')[0]}.x`;
 await writeFile(`${fn}/.vc-config.json`, JSON.stringify({
   runtime, handler: 'index.mjs', launcherType: 'Nodejs', shouldAddHelpers: false, supportsResponseStreaming: false,
+  // A Vercel deployment is a hosted demo with synthetic accounts unless the project sets these to 0.
+  environment: {
+    DEMO_AUTH: process.env.DEMO_AUTH ?? '1',
+    DEMO_AUTH_PUBLIC: process.env.DEMO_AUTH_PUBLIC ?? '1',
+    DEMO_SIMULATION: process.env.DEMO_SIMULATION ?? '1',
+  },
 }, null, 2));
 await writeFile(`${fn}/package.json`, JSON.stringify({ type: 'module' }));
 
