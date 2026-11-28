@@ -98,6 +98,12 @@ try {
   assert.equal(await small.getByRole('dialog', { name: 'Menu' }).count(), 0);
   await small.getByText('Account support').first().waitFor();
   assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  // The conversation follows to other pages as a floating chat: a button on phones that opens a small window.
+  await small.getByRole('button', { name: 'Open chat' }).click();
+  const floating = small.getByRole('region', { name: 'Assistant' });
+  await floating.getByText('Checked 2 sources.').waitFor();
+  await floating.getByRole('button', { name: 'Minimize chat' }).click();
+  await small.getByRole('button', { name: 'Open chat' }).waitFor();
   const adminContext = await browser.newContext();
   const admin = await adminContext.newPage();
   await login(admin, 'atlas-admin');

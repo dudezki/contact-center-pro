@@ -11,8 +11,9 @@
 //   capped in size before they are sent to the model.
 // - Requests are size-capped, rate-limited per user, and recorded in the audit log.
 import { audit, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
-import { context, type Action } from './policy.ts';
+import { context, tenantAction, uuid, type Action } from './policy.ts';
 import { assistantConfig } from './integrations.ts';
+import { formatters, help, topicsFor, topicTools, type Topic } from './basic.ts';
 import { ProviderError, startChat, type Prompt, type ToolOutcome, type Turn } from './llm.ts';
 import { calls, performance, quality } from './callcenter.ts';
 import { campaigns } from './campaigns.ts';
@@ -110,8 +111,10 @@ async function workspaceFor(tenant: string, actor: Actor) {
 export async function assistantStatus(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'overview');
   const provider = await assistantConfig(db, tenant, false);
+  // Without a language model the assistant still answers in basic mode (server/basic.ts).
   return {
-    available: Boolean(provider),
+    available: true,
+    mode: provider ? 'model' as const : 'basic' as const,
     provider: provider ? { label: provider.label, model: provider.model, source: provider.source } : null,
     sources: tools.filter((tool) => workspace.permissions.includes(tool.action)).map((tool) => tool.label),
   };
@@ -133,16 +136,98 @@ Current time: ${new Date().toISOString().slice(0, 16)}Z.`;
   return { stable, person };
 }
 
+// Saved chats: the Command Center's history drawer. Each person sees only their own chats in each workspace;
+// row-level security keeps every row inside its tenant, and every query also filters on the caller.
+const MAX_CHATS = 50;
+const MAX_SAVED = 400;
+type SavedTurn = Turn & { sources?: string[] };
+
+export async function listChats(db: Client, tenant: string, actor: Actor) {
+  await tenantAction(db, tenant, actor.id, 'overview');
+  const { rows } = await db.query(`SELECT id, title, updated_at AS "updatedAt", jsonb_array_length(messages) AS turns
+    FROM dashboard.assistant_chats WHERE tenant_id=$1 AND user_id=$2 ORDER BY updated_at DESC LIMIT $3`, [tenant, actor.id, MAX_CHATS]);
+  return rows;
+}
+
+export async function readChat(db: Client, tenant: string, actor: Actor, id: string) {
+  await tenantAction(db, tenant, actor.id, 'overview');
+  const { rows: [row] } = await db.query(`SELECT id, title, messages AS turns, updated_at AS "updatedAt"
+    FROM dashboard.assistant_chats WHERE tenant_id=$1 AND id=$2 AND user_id=$3`, [tenant, id, actor.id]);
+  return row ?? reject(404, 'chat_not_found');
+}
+
+export async function deleteChat(db: Client, tenant: string, actor: Actor, id: string) {
+  await tenantAction(db, tenant, actor.id, 'overview');
+  const result = await db.query('DELETE FROM dashboard.assistant_chats WHERE tenant_id=$1 AND id=$2 AND user_id=$3', [tenant, id, actor.id]);
+  if (!result.rowCount) reject(404, 'chat_not_found');
+  return { deleted: true };
+}
+
+// Appends one question and its answer to the caller's chat, or starts a new chat titled by the question.
+// Only the newest MAX_CHATS chats are kept for each person in each workspace.
+async function saveTurns(tenant: string, actor: Actor, chatId: string | null, saved: SavedTurn[]) {
+  return transaction(async (db) => {
+    await tenantAction(db, tenant, actor.id, 'overview');
+    if (chatId) {
+      const { rows: [row] } = await db.query(`UPDATE dashboard.assistant_chats
+        SET messages = CASE WHEN jsonb_array_length(messages) + 2 > $4 THEN jsonb_path_query_array(messages, '$[2 to last]') ELSE messages END || $5::jsonb,
+            updated_at = now()
+        WHERE tenant_id=$1 AND id=$2 AND user_id=$3 RETURNING id`, [tenant, chatId, actor.id, MAX_SAVED, JSON.stringify(saved)]);
+      if (row) return row.id as string;
+    }
+    const title = saved[0]!.content.replace(/\s+/g, ' ').trim().slice(0, 80);
+    const { rows: [row] } = await db.query(`INSERT INTO dashboard.assistant_chats (tenant_id, user_id, title, messages)
+      VALUES ($1,$2,$3,$4::jsonb) RETURNING id`, [tenant, actor.id, title, JSON.stringify(saved)]);
+    await db.query(`DELETE FROM dashboard.assistant_chats WHERE tenant_id=$1 AND user_id=$2 AND id NOT IN (
+      SELECT id FROM dashboard.assistant_chats WHERE tenant_id=$1 AND user_id=$2 ORDER BY updated_at DESC LIMIT $3)`, [tenant, actor.id, MAX_CHATS]);
+    return row!.id as string;
+  });
+}
+
 export async function ask(tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+  const chatId = body.chatId == null ? null : uuid(body.chatId);
   const turns = history(body);
+  if (chatId) await transaction((db) => readChat(db, tenant, actor, chatId));
+  const result = await answer(tenant, actor, turns, correlation);
+  // The answer is still returned when saving fails; the chat then just isn't in the history drawer.
+  const saved = await saveTurns(tenant, actor, chatId, [turns.at(-1)!, { role: 'assistant', content: result.reply, sources: result.sources }])
+    .catch((error) => { console.error('assistant_chat_save_failed', correlation, error instanceof HttpError ? error.code : 'internal'); return null; });
+  return { ...result, chatId: saved };
+}
+
+// Basic mode: no model, fixed rules. The question picks topics, each topic runs its tool as the caller, and
+// the results are summarized with fixed templates. Only tools the caller's role and plan allow are run.
+async function basicAnswer(tenant: string, actor: Actor, agent: boolean, question: string, allowed: Tool[]) {
+  const available = new Set(allowed.map((tool) => tool.name));
+  const picked = topicsFor(question, available);
+  if (!picked.length) return { reply: help(available), sources: [], mode: 'basic' as const };
+  const topics = (picked[0] === 'briefing'
+    ? (['conversations', 'calls', 'campaigns', 'leads'] as const).filter((topic) => available.has(topicTools[topic]))
+    : picked) as Exclude<Topic, 'briefing'>[];
+  const parts: string[] = [];
+  const used = new Set<string>();
+  for (const topic of topics) {
+    const tool = allowed.find((item) => item.name === topicTools[topic])!;
+    try {
+      parts.push(formatters[topic](await transaction((db) => tool.run(db, tenant, actor)), agent));
+      used.add(tool.label);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      parts.push(`I couldn’t read ${tool.label.toLowerCase()} just now (${error.code}).`);
+    }
+  }
+  return { reply: parts.join('\n\n'), sources: [...used], mode: 'basic' as const };
+}
+
+async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: string) {
   const workspace = await workspaceFor(tenant, actor);
   // The workspace's own provider when an admin has chosen one, otherwise the platform's Anthropic key.
   const provider = await transaction((db) => assistantConfig(db, tenant));
-  if (!provider) return reject(503, 'assistant_unavailable');
   limit(actor.id);
-  await transaction((db) => audit(db, actor.id, tenant, 'assistant.ask', correlation));
+  await transaction((db) => audit(db, actor.id, tenant, provider ? 'assistant.ask' : 'assistant.ask_basic', correlation));
 
   const allowed = tools.filter((tool) => workspace.permissions.includes(tool.action));
+  if (!provider) return basicAnswer(tenant, actor, workspace.role === 'agent', turns.at(-1)!.content, allowed);
   const chat = startChat(provider, systemPrompt(workspace, actor, allowed), allowed, turns);
   const used = new Set<string>();
   const started = Date.now();
