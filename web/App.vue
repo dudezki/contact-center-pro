@@ -5,6 +5,7 @@ import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import CommandCenter from './CommandCenter.vue';
 import AssistantDock from './AssistantDock.vue';
+import ThemeToggle from './ThemeToggle.vue';
 import { assistant, resetAssistant } from './assistant';
 import BargePanel from './BargePanel.vue';
 import QuickDetails, { type QuickTarget } from './QuickDetails.vue';
@@ -1081,11 +1082,11 @@ onBeforeUnmount(() => {
           :aria-expanded="drawerOpen" @click="openDrawer"><Icon name="menu" /></button>
         <template v-if="!current">
           <p class="crumbs"><span>Platform</span><span aria-hidden="true">/</span><span>{{ platformPageLabels[platformPage] }}</span></p>
-          <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ person?.platform.map((item) => platformLabels[item] ?? item).join(' · ') }}</p>
+          <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ person?.platform.map((item) => platformLabels[item] ?? item).join(' · ') }}</p><ThemeToggle /></div>
         </template>
         <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
-        <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p>
+        <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><ThemeToggle /></div>
         </template>
       </header>
 
@@ -1853,7 +1854,9 @@ onBeforeUnmount(() => {
         </div>
         <span class="muted hide-sm">{{ person.subject }}</span>
         <button class="ghost" type="button" :disabled="busy" @click="logout">Sign out</button>
+        <ThemeToggle />
       </div>
+      <ThemeToggle v-else />
     </header>
 
     <main id="main" ref="main" tabindex="-1" class="standalone">
