@@ -183,10 +183,8 @@ label { display: grid; gap: 5px; font-size: 12.5px; font-weight: 600; color: var
 .rail { position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; gap: 14px; padding: 16px 14px; overflow-y: auto; }
 .rail-brand { padding-inline: 6px; }
 .switcher { position: relative; display: flex; align-items: center; }
-.switcher .chip-mono { position: absolute; left: 7px; pointer-events: none; }
-.switcher select { width: 100%; min-height: 44px; padding: 6px 30px 6px 44px; appearance: none; font-weight: 650; color: var(--ink); background: var(--surface); }
-.switcher .caret { position: absolute; right: 11px; width: 12px; height: 12px; fill: none; stroke: var(--muted); stroke-width: 1.6; pointer-events: none; }
-.switcher.compact select { min-height: 36px; padding-left: 12px; font-weight: 600; }
+.switcher .ui-select { min-height: 44px; padding-left: 8px; font-weight: 650; }
+.switcher.compact .ui-select { min-height: 36px; padding-left: 10px; font-weight: 600; }
 nav { display: grid; gap: 2px; }
 nav a { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 10px; border: 1px solid transparent; border-radius: var(--radius); color: var(--ink-2); text-decoration: none; font-weight: 500; }
 nav a:hover { background: rgba(255,255,255,.6); color: var(--ink); }
@@ -228,7 +226,13 @@ nav a[aria-current] .icon { color: var(--signal); }
 .role-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--pine); }
 /* The content area has no inline padding: each section sets its own, and tables run to the edges. */
 .content { padding: 28px 0 48px; outline: none; }
-.content > :not(.bleed) { margin-inline: var(--gutter); }
+.page > :not(.bleed) { margin-inline: var(--gutter); }
+/* Page changes: only the content area moves; the sidebar and top bar stay put. */
+.page-enter-active { transition: opacity .2s ease-out, transform .2s ease-out; }
+.page-leave-active { transition: opacity .09s ease-in; }
+.page-enter-from { opacity: 0; transform: translateY(6px); }
+.page-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .page-enter-from { transform: none; } }
 .bleed { border-top: 1px solid var(--line); }
 .bleed th:first-child, .bleed td:first-child { padding-left: var(--gutter); }
 .bleed th:last-child, .bleed td:last-child { padding-right: var(--gutter); }
@@ -377,20 +381,19 @@ th:last-child, td:last-child { padding-right: 0; }
 .is-canceled { color: var(--muted); background: var(--slate-soft); }
 /* A select inside a table cell fills the cell edge to edge with no border, so the cell itself is the control. */
 table td.cell-select { position: relative; padding: 0; }
-.cell-select select {
-  display: block; width: 100%; height: 100%; min-height: 44px; padding: 0 30px 0 12px; border: 0; border-radius: 0;
-  background: transparent;
-  appearance: none; color: inherit; font-weight: 500; cursor: pointer;
+.cell-select .ui-select {
+  width: 100%; height: 100%; min-height: 44px; padding: 0 30px 0 12px; border: 0; border-radius: 0;
+  background: transparent; color: inherit; font-weight: 500;
 }
-.cell-select select:hover:not(:disabled) { background-color: var(--sunk); }
-.cell-select select:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.cell-select select:disabled { cursor: default; opacity: .6; }
-.bleed td.cell-select:first-child select { padding-left: var(--gutter); }
-.bleed td.cell-select:last-child select { padding-right: calc(var(--gutter) + 18px); }
+.cell-select .ui-select::after { display: none; }
+.cell-select .ui-select:hover:not(:disabled), .cell-select .ui-select.open { background-color: var(--sunk); }
+.cell-select .ui-select:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.bleed td.cell-select:first-child .ui-select { padding-left: var(--gutter); }
+.bleed td.cell-select:last-child .ui-select { padding-right: calc(var(--gutter) + 18px); }
 /* Chevron drawn in CSS: the app's content security policy blocks data: images. */
 table td.cell-select::after { content: ""; position: absolute; right: 13px; top: 50%; width: 6px; height: 6px; margin-top: -5px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); pointer-events: none; }
 .bleed td.cell-select:last-child::after { right: calc(var(--gutter) + 2px); }
-.cell-select.with-dot select { padding-left: 27px; font-weight: 600; }
+.cell-select.with-dot .ui-select { padding-left: 27px; font-weight: 600; }
 .cell-select.with-dot::before { content: ""; position: absolute; left: 12px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: currentColor; pointer-events: none; }
 .ink-open { color: var(--signal); }
 .ink-pending { color: var(--amber); }
@@ -564,7 +567,7 @@ span.status.lead-lost { background: var(--slate-soft); }
 }
 .list-builder .table-wrap { max-height: 420px; overflow-y: auto; border-bottom: 1px solid var(--line); }
 .list-builder thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); }
-.content > .list-builder { margin-inline: 0; }
+.page > .list-builder { margin-inline: 0; }
 .list-builder > :not(.bleed) { margin-inline: var(--gutter); }
 .check-col input { padding: 0; margin: 0; vertical-align: middle; }
 
@@ -583,7 +586,7 @@ nav a.nav-campaigns { margin-top: 2px; font-weight: 600; color: var(--ink); }
 .staffing fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 10px; justify-items: start; }
 .staffing legend { margin-bottom: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .manager-pick { max-width: 320px; }
-.manager-pick select { min-height: 36px; border-radius: var(--radius); }
+
 .choice-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; width: 100%; }
 .choice-list.compact { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
 .choice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; font-weight: 500; color: var(--ink); cursor: pointer; }
@@ -594,7 +597,7 @@ nav a.nav-campaigns { margin-top: 2px; font-weight: 600; color: var(--ink); }
 .new-team { display: grid; gap: 10px; width: 100%; padding: 12px; border: 1px dashed var(--line-strong); border-radius: 8px; }
 .new-team label { max-width: 320px; }
 .bulk-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: var(--ink); color: #fff; }
-.bulk-bar select { min-height: 32px; border-radius: 6px; color: var(--ink); }
+.bulk-bar .ui-select { min-height: 32px; border-radius: 6px; min-width: 240px; }
 .bulk-bar .ghost { color: #fff; border-color: rgba(255,255,255,.35); background: transparent; }
 .contact-pending { color: var(--muted); }
 .contact-dialing { color: var(--signal); }
@@ -605,6 +608,46 @@ span.status.contact-pending, span.status.contact-skipped { background: var(--sla
 span.status.contact-dialing { background: #fbe9e4; }
 span.status.contact-connected { background: var(--pine-soft); }
 span.status.contact-no_answer { background: var(--amber-soft); }
-.content > .panel { margin-inline: 0; }
+.page > .panel { margin-inline: 0; }
 .panel > :not(.bleed):not(.list-builder) { margin-inline: var(--gutter); }
 .panel > .list-builder { margin-inline: 0; }
+
+/* Custom select (web/UiSelect.vue): a button that opens a listbox layer. */
+.ui-select {
+  position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 30px 6px 10px;
+  border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); text-align: left; font-weight: 500;
+}
+.ui-select::after {
+  content: ""; position: absolute; right: 13px; top: 50%; width: 6px; height: 6px; margin-top: -5px;
+  border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); transition: transform .15s ease;
+}
+.ui-select.open::after { transform: translateY(3px) rotate(-135deg); }
+.ui-select:hover:not(:disabled) { border-color: #b9b2a7; }
+.ui-select:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; border-color: var(--focus); }
+.ui-select:disabled { cursor: default; opacity: .6; }
+.ui-select.empty .ui-select-value { color: var(--muted); font-weight: 400; }
+.ui-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-select-icon, .ui-option-icon { display: grid; place-items: center; color: var(--muted); }
+.ui-select-icon .icon, .ui-option-icon .icon { width: 16px; height: 16px; }
+.ui-select-avatar, .ui-option-avatar { display: grid; place-items: center; flex: none; border-radius: 50%; color: #fff; font-weight: 700; letter-spacing: .02em; }
+.ui-select-avatar { width: 26px; height: 26px; font-size: 10.5px; }
+.ui-option-avatar { width: 28px; height: 28px; font-size: 11px; }
+.ui-select-list {
+  position: fixed; z-index: 60; overflow-y: auto; margin: 0; padding: 4px; list-style: none; outline: none;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(18,20,23,.16), 0 2px 6px rgba(18,20,23,.08);
+}
+.ui-option { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 10px; border-radius: 6px; color: var(--ink); cursor: pointer; }
+.ui-option.active { background: var(--sunk); }
+.ui-select-list:focus-visible .ui-option.active { box-shadow: inset 0 0 0 1.5px var(--focus); }
+.ui-option.chosen .ui-option-label { font-weight: 650; }
+.ui-option[aria-disabled] { opacity: .45; cursor: default; }
+.ui-option-text { display: grid; flex: 1; min-width: 0; }
+.ui-option-label, .ui-option-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-option-detail { font-size: 12px; color: var(--muted); }
+.ui-select-list .ui-option-dot { flex: none; width: 8px; height: 8px; margin-inline: 3px 1px; border-radius: 50%; background: currentColor; }
+.ui-option-check { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--ink); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pop-enter-active { transition: opacity .12s ease-out, transform .12s ease-out; }
+.pop-leave-active { transition: opacity .08s ease-in; }
+.pop-enter-from { opacity: 0; transform: translateY(-4px) scale(.98); }
+.pop-leave-to { opacity: 0; }

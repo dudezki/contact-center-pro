@@ -51,7 +51,8 @@ try {
   });
   await page.getByRole('link', { name: 'Conversations' }).click();
   await delayStarted;
-  await page.getByLabel('Switch workspace').selectOption({ label: 'Atlas Support' });
+  await page.getByRole('combobox', { name: 'Switch workspace' }).click();
+  await page.getByRole('option', { name: /Atlas Support/ }).click();
   await page.getByText('Agent · Starter').waitFor();
   releaseResponse();
   assert.equal(await page.getByText('Old tenant response').count(), 0);
