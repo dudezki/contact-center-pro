@@ -1,6 +1,10 @@
 import pg from 'pg';
 
-export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+// Serverless instances each hold their own pool, so keep it small there (PG_POOL_MAX overrides).
+export const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: Number(process.env.PG_POOL_MAX ?? (process.env.VERCEL ? 3 : 10)),
+});
 export type Client = pg.PoolClient;
 export type Actor = { id: string; subject: string };
 

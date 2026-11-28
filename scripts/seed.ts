@@ -1,12 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { passwordHash } from '../server/auth.ts';
-import { pool } from '../server/db.ts';
+import pg from 'pg';
 import { maskSql } from '../server/crm.ts';
 
 const identities = ['jordan', 'atlas-agent', 'atlas-admin', 'beacon-admin', 'provisioner', 'subscription-admin', 'platform-admin', 'invitee',
   'ns-admin', 'ns-manager', 'ns-quality', 'ns-agent'];
 // Synthetic floor colleagues for the call center tenant. They have no credentials and cannot sign in.
 const colleagues = ['maya.reyes', 'leo.tan', 'ana.cruz'];
+// Seed as the database owner. Unset, pg falls back to the PG* variables, as scripts/check-local.sh uses.
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_ADMIN_URL });
 const db = await pool.connect();
 const credentials: { user: string; password: string }[] = [];
 try {

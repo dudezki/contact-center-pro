@@ -1,0 +1,54 @@
+// Writes a Vercel Build Output API (v3) bundle to .vercel/output after `vite build`:
+// the SPA as static files, and the API as one Node.js function bundled with its dependencies.
+import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { build } from 'vite';
+
+const output = '.vercel/output';
+const fn = `${output}/functions/api.func`;
+await rm(output, { recursive: true, force: true });
+await cp('dist', `${output}/static`, { recursive: true });
+
+await build({
+  configFile: false,
+  logLevel: 'warn',
+  ssr: { noExternal: true, target: 'node' },
+  build: {
+    ssr: 'server/vercel.ts',
+    outDir: fn,
+    emptyOutDir: true,
+    target: 'node22',
+    minify: false,
+    rolldownOptions: {
+      // pg loads its optional native binding only when asked to; the pure JS client is used.
+      external: ['pg-native'],
+      output: { format: 'es', entryFileNames: 'index.mjs', codeSplitting: false },
+    },
+  },
+});
+
+// Use the same Node.js major the build runs on, which is the version selected for the project.
+const runtime = `nodejs${process.versions.node.split('.')[0]}.x`;
+await writeFile(`${fn}/.vc-config.json`, JSON.stringify({
+  runtime, handler: 'index.mjs', launcherType: 'Nodejs', shouldAddHelpers: false, supportsResponseStreaming: false,
+}, null, 2));
+await writeFile(`${fn}/package.json`, JSON.stringify({ type: 'module' }));
+
+const security = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'Strict-Transport-Security': 'max-age=63072000',
+};
+const spa = '^/(?:platform|workspaces/[0-9a-fA-F-]{36}(?:/[a-z]+(?:/[0-9a-fA-F-]{36})?)?)?$';
+await mkdir(output, { recursive: true });
+await writeFile(`${output}/config.json`, JSON.stringify({
+  version: 3,
+  routes: [
+    { src: '/(.*)', headers: security, continue: true },
+    { src: '^/assets/(.*)$', headers: { 'Cache-Control': 'public, max-age=31536000, immutable' }, continue: true },
+    { src: '^/api/(.*)$', dest: '/api?__path=$1' },
+    { handle: 'filesystem' },
+    { src: spa, headers: { 'Cache-Control': 'no-store' }, dest: '/index.html' },
+  ],
+}, null, 2));
+console.log(`Vercel output written to ${output} (${runtime})`);

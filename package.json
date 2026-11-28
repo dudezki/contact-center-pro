@@ -4,8 +4,11 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
+    "build:vercel": "vite build && node scripts/build-vercel.ts",
     "typecheck": "vue-tsc --noEmit",
     "start": "node --env-file-if-exists=.env server/index.ts",
+    "db:migrate": "node --env-file-if-exists=.env scripts/migrate.ts",
+    "db:seed": "node --env-file-if-exists=.env scripts/seed.ts",
     "test": "node --test tests/*.test.ts"
   },
   "dependencies": {
