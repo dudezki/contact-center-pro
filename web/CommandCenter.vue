@@ -1,29 +1,30 @@
 <script setup lang="ts">
-// Command Center: the workspace landing page. A few live figures, then a chat with the assistant.
-// The chat history lives only in this component, so it clears when the person leaves the page or the workspace.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+// Command Center: the workspace landing page. It opens like a chat app: a greeting, one centered input,
+// three suggested questions and the workspace's live figures at the bottom, each of which starts a question.
+// Once a question is sent the page becomes a chat window with the input pinned to the bottom. The chat state
+// lives in ./assistant.ts, so the conversation continues in the floating chat on other pages. Saved chats open
+// from the history drawer on the right.
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
-import { api, ApiError, type CallFloor, type CampaignBoard, type Context, type Count } from './api';
+import ChatLog from './ChatLog.vue';
+import QuickView from './QuickView.vue';
+import { api, type CallFloor, type CampaignBoard, type Context, type Count } from './api';
+import { assistant, loadChats, loadStatus, newChat, openChat, removeChat, send } from './assistant';
 
 const props = defineProps<{ workspace: Context; subject: string; sections: string[] }>();
 const emit = defineEmits<{ navigate: [href: string] }>();
 
-type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[] };
-type Figure = { label: string; value: string; note: string; section: string; alert?: boolean };
+type Figure = { label: string; value: string; note: string; section: string; alert?: boolean; question: string };
 
-type Status = { available: boolean; sources: string[]; provider: { label: string; model: string; source: 'workspace' | 'platform' } | null };
-const status = ref<Status>();
 const figures = ref<Figure[]>([]);
-const turns = ref<Turn[]>([]);
-const draft = ref('');
-const thinking = ref(false);
-const problem = ref('');
-const log = ref<HTMLElement>();
 const field = ref<HTMLTextAreaElement>();
 const controller = new AbortController();
 const base = `/api/tenants/${props.workspace.id}`;
 const can = (permission: string) => props.workspace.permissions.includes(permission);
 const agent = computed(() => props.workspace.role === 'agent');
+const chatting = computed(() => assistant.turns.length > 0 || assistant.thinking);
+const ready = computed(() => !!assistant.status?.available);
+const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const suggestions = computed(() => [
   can('calls') && (agent.value ? 'How is my day going on calls?' : 'Which queue needs attention right now?'),
@@ -32,12 +33,13 @@ const suggestions = computed(() => [
   can('crm') && 'Which open leads should we follow up first?',
   can('quality') && (agent.value ? 'What do my quality scores say I should work on?' : 'Where are quality scores lowest?'),
   'Give me a quick briefing on the workspace.',
-].filter((item): item is string => Boolean(item)).slice(0, 4));
+].filter((item): item is string => Boolean(item)).slice(0, 3));
 
 const clock = (seconds: number) => {
   const value = Math.max(0, Math.round(seconds));
   return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
 };
+
 
 async function loadFigures() {
   const signal = controller.signal;
@@ -48,158 +50,165 @@ async function loadFigures() {
   ]);
   const count = (key: string) => summary.counts.find((item) => item.status === key)?.count ?? 0;
   const list: Figure[] = [
-    { label: 'Open', value: String(count('open')), note: agent.value ? 'assigned to you' : 'waiting on the team', section: 'conversations', alert: count('open') > 0 },
-    { label: 'Pending', value: String(count('pending')), note: 'waiting on the customer', section: 'conversations' },
+    { label: 'Open', value: String(count('open')), note: agent.value ? 'assigned to you' : 'waiting on the team', section: 'conversations', alert: count('open') > 0, question: agent.value ? 'Which of my open conversations should I handle first?' : 'Which open conversations need attention first?' },
+    { label: 'Pending', value: String(count('pending')), note: 'waiting on the customer', section: 'conversations', question: 'What are the pending conversations waiting on?' },
   ];
   if (floor) {
     const waiting = floor.calls.filter((call) => call.status === 'queued').length;
     const longest = Math.max(0, ...floor.queues.map((queue) => queue.longestWait));
-    list.push({ label: 'Live calls', value: String(floor.calls.length - waiting), note: `${waiting} waiting · longest ${clock(longest)}`, section: 'calls', alert: waiting > 0 });
+    list.push({ label: 'Live calls', value: String(floor.calls.length - waiting), note: `${waiting} waiting · longest ${clock(longest)}`, section: 'calls', alert: waiting > 0, question: 'How is the call floor right now?' });
   }
   if (board) {
     const active = board.campaigns.filter((item) => item.status === 'active');
-    list.push({ label: 'Active campaigns', value: String(active.length), note: `${active.reduce((sum, item) => sum + item.live, 0)} calls live`, section: 'campaigns' });
+    list.push({ label: 'Active campaigns', value: String(active.length), note: `${active.reduce((sum, item) => sum + item.live, 0)} calls live`, section: 'campaigns', question: 'How are the active campaigns performing?' });
   }
   figures.value = list.slice(0, 4);
 }
 
-onMounted(async () => {
-  const signal = controller.signal;
-  const [state] = await Promise.allSettled([api<Status>(`${base}/assistant`, 'GET', {}, signal), loadFigures()]);
-  if (signal.aborted) return;
-  if (state.status === 'fulfilled') status.value = state.value;
-  else problem.value = state.reason instanceof ApiError ? state.reason.message : 'Connection interrupted. Try again.';
-});
-onBeforeUnmount(() => controller.abort());
-
-async function scrollDown() {
+// Scroll the newest turn into view. The page scrolls (the stage on desktop, the window on phones), so the
+// pinned input stays put and the conversation moves under its fade.
+async function scrollDown(smooth = false) {
   await nextTick();
-  log.value?.lastElementChild?.scrollIntoView({ block: 'end', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  const behavior = smooth && !reduced() ? 'smooth' : 'auto';
+  const stage = document.querySelector<HTMLElement>('.stage');
+  if (stage && stage.scrollHeight > stage.clientHeight + 1 && getComputedStyle(stage).overflowY !== 'visible') stage.scrollTo({ top: stage.scrollHeight, behavior });
+  else window.scrollTo({ top: document.documentElement.scrollHeight, behavior });
 }
 
-async function send(text = draft.value) {
-  const question = text.trim();
-  if (!question || thinking.value || !status.value?.available) return;
-  problem.value = '';
-  turns.value.push({ role: 'user', content: question });
-  draft.value = '';
-  thinking.value = true;
+async function ask(text?: string) {
+  const sending = send(text);
+  void scrollDown(true);
+  await sending;
   void scrollDown();
-  // Send at most the last 19 turns, starting on a question, so the history stays within the server's limit.
-  let history = turns.value.slice(-19);
-  if (history[0]?.role === 'assistant') history = history.slice(1);
-  try {
-    const answer = await api<{ reply: string; sources: string[] }>(`${base}/assistant`, 'POST',
-      { messages: history.map(({ role, content }) => ({ role, content: content.slice(0, 4000) })) }, controller.signal);
-    turns.value.push({ role: 'assistant', content: answer.reply, sources: answer.sources });
-  } catch (reason) {
-    if (controller.signal.aborted) return;
-    turns.value.pop();
-    draft.value = question;
-    problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
-  } finally {
-    thinking.value = false;
-    void scrollDown();
-    await nextTick();
-    field.value?.focus();
-  }
+  await nextTick();
+  field.value?.focus();
 }
 
 function keydown(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send(); }
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void ask(); }
 }
 
-function clear() { turns.value = []; problem.value = ''; field.value?.focus(); }
-
-// A small Markdown subset for answers: paragraphs, lists, tables, bold and inline code.
-// Everything is escaped first, so the answer can never inject markup.
-const escape = (value: string) => value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-const inline = (value: string) => escape(value)
-  .replace(/`([^`]+)`/g, '<code>$1</code>')
-  .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-function render(markdown: string) {
-  const out: string[] = [];
-  const lines = markdown.replace(/\r/g, '').split('\n');
-  for (let index = 0; index < lines.length;) {
-    const line = lines[index]!;
-    if (!line.trim()) { index++; continue; }
-    if (/^\s*\|.*\|\s*$/.test(line)) {
-      const rows: string[][] = [];
-      while (index < lines.length && /^\s*\|.*\|\s*$/.test(lines[index]!)) {
-        const cells = lines[index]!.trim().slice(1, -1).split('|').map((cell) => cell.trim());
-        if (!cells.every((cell) => /^:?-{2,}:?$/.test(cell))) rows.push(cells);
-        index++;
-      }
-      const [head, ...body] = rows;
-      out.push(`<div class="cc-table"><table><thead><tr>${(head ?? []).map((cell) => `<th>${inline(cell)}</th>`).join('')}</tr></thead><tbody>${
-        body.map((row) => `<tr>${row.map((cell) => `<td>${inline(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
-    } else if (/^\s*([-*]|\d+[.)])\s+/.test(line)) {
-      const ordered = /^\s*\d/.test(line);
-      const items: string[] = [];
-      while (index < lines.length && /^\s*([-*]|\d+[.)])\s+/.test(lines[index]!)) {
-        items.push(`<li>${inline(lines[index]!.replace(/^\s*([-*]|\d+[.)])\s+/, ''))}</li>`);
-        index++;
-      }
-      out.push(ordered ? `<ol>${items.join('')}</ol>` : `<ul>${items.join('')}</ul>`);
-    } else if (/^#{1,6}\s/.test(line)) {
-      out.push(`<p class="cc-heading">${inline(line.replace(/^#+\s*/, ''))}</p>`);
-      index++;
-    } else {
-      const block: string[] = [];
-      while (index < lines.length && lines[index]!.trim() && !/^\s*([-*]|\d+[.)])\s+|^\s*\||^#{1,6}\s/.test(lines[index]!)) block.push(lines[index++]!);
-      out.push(`<p>${block.map(inline).join('<br>')}</p>`);
-    }
+function startNew() { newChat(); void nextTick(() => field.value?.focus()); }
+function openHistory() { assistant.historyOpen = true; void loadChats(); }
+async function pick(id: string) { await openChat(id); void scrollDown(); }
+// Each saved chat is one session. The drawer groups sessions by when they were last used.
+const groups = computed(() => {
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const day = 86_400_000;
+  const bucket = (value: string) => {
+    const time = Date.parse(value);
+    if (time >= start.getTime()) return 'Today';
+    if (time >= start.getTime() - day) return 'Yesterday';
+    if (time >= start.getTime() - 6 * day) return 'Previous 7 days';
+    return 'Older';
+  };
+  const out: { label: string; items: typeof assistant.chats }[] = [];
+  for (const item of assistant.chats) {
+    const label = bucket(item.updatedAt);
+    const group = out.find((entry) => entry.label === label);
+    if (group) group.items.push(item); else out.push({ label, items: [item] });
   }
-  return out.join('');
-}
+  return out;
+});
+const when = (value: string) => {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+};
+
+onMounted(async () => {
+  // The floating chat stays hidden here; the page is the full chat.
+  assistant.dock = 'icon';
+  if (!assistant.status) void loadStatus();
+  try { await loadFigures(); } catch { /* the figures are optional; the chat still works */ }
+  if (chatting.value) void scrollDown();
+  else if (matchMedia('(pointer: fine)').matches) field.value?.focus({ preventScroll: true });
+});
+// Leaving with a conversation going opens the floating chat on the next page (as a button on phones).
+onBeforeUnmount(() => { controller.abort(); assistant.historyOpen = false; if (chatting.value) assistant.dock = matchMedia('(min-width: 641px)').matches ? 'open' : 'icon'; });
+watch(() => assistant.chatId, () => void scrollDown());
 </script>
 
 <template>
-  <dl v-if="figures.length" class="kpis cc-figures" :class="'n' + figures.length">
-    <div v-for="item in figures" :key="item.label" class="kpi" :class="{ 'kpi-open': item.alert }">
-      <dt><a :href="'/workspaces/' + workspace.id + '/' + item.section" @click.prevent="emit('navigate', '/workspaces/' + workspace.id + '/' + item.section)">{{ item.label }}</a></dt>
-      <dd>{{ item.value }}</dd><span class="kpi-note">{{ item.note }}</span>
-    </div>
-  </dl>
-
-  <section class="block cc" aria-labelledby="assistant-title">
-    <div class="block-head">
-      <h2 id="assistant-title"><Icon name="ai" /> Assistant</h2>
-      <span v-if="status?.available" class="cc-scope">Can read {{ status.sources.join(', ') }}<template v-if="status.provider?.source === 'workspace'"> · {{ status.provider.label }}</template></span>
-      <button v-if="turns.length" class="ghost small" type="button" @click="clear">New chat</button>
+  <div class="cc-page" :class="{ 'cc-chatting': chatting }">
+    <h1 class="sr-only">Command Center</h1>
+    <div class="cc-tools">
+      <span v-if="ready" class="cc-scope hide-sm" :title="'Can read ' + assistant.status!.sources.join(', ')">
+        <Icon name="ai" />Reads {{ assistant.status!.sources.length }} sources<template v-if="assistant.status!.provider?.source === 'workspace'"> · {{ assistant.status!.provider.label }}</template>
+      </span>
+      <button v-if="chatting" class="ghost small" type="button" :disabled="assistant.thinking" @click="startNew"><Icon name="plus" />New chat</button>
+      <button class="ghost icon-button" type="button" aria-label="Chat history" data-tip="Chat history" :aria-expanded="assistant.historyOpen" @click="openHistory"><Icon name="history" /></button>
     </div>
 
-    <p v-if="status && !status.available" class="notice cc-off" role="status">
-      <template v-if="workspace.permissions.includes('settings')">The assistant isn’t set up yet. Choose a language model provider in <a :href="`/workspaces/${workspace.id}/integrations`" @click.prevent="emit('navigate', `/workspaces/${workspace.id}/integrations`)">Settings, Integrations</a>.</template>
-      <template v-else>The assistant isn’t set up for this workspace yet. A workspace admin can turn it on in Settings.</template>
-    </p>
-    <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
+    <p v-if="assistant.problem" class="alert" role="alert">{{ assistant.problem }}</p>
 
-    <div v-if="!turns.length && status?.available" class="cc-welcome">
-      <p class="cc-hello">What do you want to know about {{ workspace.displayName }}?</p>
-      <p class="muted">Answers come from the data your role can see. The assistant can read, but it can’t change anything.</p>
-      <div class="cc-suggestions">
-        <button v-for="item in suggestions" :key="item" class="ghost" type="button" :disabled="thinking" @click="send(item)">{{ item }}</button>
-      </div>
-    </div>
-
-    <ol v-if="turns.length" ref="log" class="cc-log" aria-live="polite" aria-label="Conversation with the assistant">
-      <li v-for="(turn, index) in turns" :key="index" :class="'cc-' + turn.role">
-        <p v-if="turn.role === 'user'" class="cc-bubble">{{ turn.content }}</p>
-        <div v-else class="cc-answer">
-          <!-- render() escapes all text before adding its own tags. -->
-          <div class="cc-text" v-html="render(turn.content)"></div>
-          <p v-if="turn.sources?.length" class="cc-sources">From {{ turn.sources.join(', ') }}</p>
+    <template v-if="!chatting">
+      <div class="cc-start">
+        <p class="cc-greet"><span class="cc-hi">Hi {{ subject }},</span> what is your command?</p>
+        <p v-if="assistant.status && !ready" class="notice cc-off" role="status">
+          <template v-if="can('settings')">The assistant isn’t set up yet. Choose a language model provider in <a :href="`/workspaces/${workspace.id}/integrations`" @click.prevent="emit('navigate', `/workspaces/${workspace.id}/integrations`)">Settings, Integrations</a>.</template>
+          <template v-else>The assistant isn’t set up for this workspace yet. A workspace admin can turn it on in Settings.</template>
+        </p>
+        <form class="cc-compose cc-compose-hero" @submit.prevent="ask()">
+          <label class="sr-only" for="assistant-input">Ask the assistant</label>
+          <textarea id="assistant-input" ref="field" v-model="assistant.draft" rows="2" maxlength="4000" placeholder="Ask about queues, calls, campaigns, leads or your team…"
+            :disabled="!ready" @keydown="keydown"></textarea>
+          <button class="primary" type="submit" :disabled="!ready || !assistant.draft.trim()" aria-label="Send"><Icon name="arrow" /></button>
+        </form>
+        <p class="cc-note">Answers come from the data your role can see. The assistant can read, but it can’t change anything.</p>
+        <div v-if="ready" class="cc-suggestions">
+          <button v-for="item in suggestions" :key="item" type="button" @click="ask(item)">{{ item }}</button>
         </div>
-      </li>
-      <li v-if="thinking" class="cc-assistant cc-wait" role="status"><span class="cc-dots" aria-hidden="true"><i></i><i></i><i></i></span> Looking at your workspace…</li>
-    </ol>
+      </div>
 
-    <form v-if="status?.available" class="cc-compose" @submit.prevent="send()">
-      <label class="sr-only" for="assistant-input">Ask the assistant</label>
-      <textarea id="assistant-input" ref="field" v-model="draft" rows="1" maxlength="4000" placeholder="Ask about queues, calls, campaigns, leads or your team…"
-        :disabled="thinking" @keydown="keydown"></textarea>
-      <button class="primary" type="submit" :disabled="thinking || !draft.trim()" aria-label="Send"><Icon name="arrow" /></button>
-    </form>
-  </section>
+      <dl v-if="figures.length" class="kpis cc-figures" :class="'n' + figures.length">
+        <div v-for="item in figures" :key="item.label" class="kpi" :class="{ 'kpi-open': item.alert }">
+          <dt>{{ item.label }}</dt>
+          <dd>{{ item.value }}</dd><span class="kpi-note">{{ item.note }}</span>
+          <span class="cc-figure-actions">
+            <button v-if="ready" class="text-action" type="button" @click="ask(item.question)">Ask about this</button>
+            <a :href="'/workspaces/' + workspace.id + '/' + item.section" :aria-label="'Open ' + item.label" data-tip="Open page" @click.prevent="emit('navigate', '/workspaces/' + workspace.id + '/' + item.section)"><Icon name="arrow" /></a>
+          </span>
+        </div>
+      </dl>
+    </template>
+
+    <template v-else>
+      <ChatLog :turns="assistant.turns" :thinking="assistant.thinking" />
+      <div class="cc-dock">
+        <form class="cc-compose" @submit.prevent="ask()">
+          <label class="sr-only" for="assistant-input">Ask the assistant</label>
+          <textarea id="assistant-input" ref="field" v-model="assistant.draft" rows="1" maxlength="4000" placeholder="Ask a follow-up…"
+            :disabled="!ready || assistant.thinking" @keydown="keydown"></textarea>
+          <button class="primary" type="submit" :disabled="!ready || assistant.thinking || !assistant.draft.trim()" aria-label="Send"><Icon name="arrow" /></button>
+        </form>
+      </div>
+    </template>
+  </div>
+
+  <Teleport to="body">
+    <Transition name="slide">
+      <div v-if="assistant.historyOpen" class="panel-layer">
+        <QuickView title="Chats" @close="assistant.historyOpen = false">
+          <template #eyebrow>Command Center</template>
+          <div class="cc-history-wrap">
+          <button class="ghost cc-history-new" type="button" :disabled="assistant.thinking" @click="startNew(); assistant.historyOpen = false"><Icon name="plus" />New chat</button>
+          <p v-if="assistant.chatsLoaded && !assistant.chats.length" class="empty">No saved chats yet. Chats are saved here when you ask a question.</p>
+          <p v-else-if="!assistant.chatsLoaded" class="muted">Loading chats…</p>
+          <section v-for="group in groups" v-else :key="group.label" class="cc-history-group" :aria-label="group.label">
+          <h3 class="cc-history-label">{{ group.label }}</h3>
+          <ul class="cc-history">
+            <li v-for="item in group.items" :key="item.id" :class="{ current: item.id === assistant.chatId }">
+              <button type="button" class="cc-history-open" :aria-current="item.id === assistant.chatId ? 'true' : undefined" :disabled="assistant.thinking" @click="pick(item.id)">
+                <span class="cc-history-title">{{ item.title }}</span>
+                <span class="cc-history-meta">{{ when(item.updatedAt) }} · {{ Math.ceil(item.turns / 2) }} {{ item.turns > 2 ? 'questions' : 'question' }}</span>
+              </button>
+              <button type="button" class="icon-button cc-history-delete" :aria-label="'Delete chat: ' + item.title" data-tip="Delete" @click="removeChat(item.id)"><Icon name="close" /></button>
+            </li>
+          </ul>
+          </section>
+          </div>
+        </QuickView>
+      </div>
+    </Transition>
+  </Teleport>
 </template>

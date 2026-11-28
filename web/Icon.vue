@@ -33,6 +33,9 @@ const paths: Record<string, string> = {
   view: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20 20',
   edit: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
   out: 'M14 5h5v14h-5M10 8l-4 4 4 4M6 12h9',
+  history: 'M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4M12 8v4.5l3 2',
+  expand: 'M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7',
+  minus: 'M5 12h14',
   plus: 'M12 5v14M5 12h14'
 };
 </script>

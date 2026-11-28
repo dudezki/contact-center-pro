@@ -11,7 +11,7 @@ import { barge, bargeView, calls, evaluate, performance, quality, setState } fro
 import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, saveCampaignSetup, updateCampaign } from './campaigns.ts';
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
-import { ask, assistantStatus } from './assistant.ts';
+import { ask, assistantStatus, deleteChat, listChats, readChat } from './assistant.ts';
 import { chooseAssistant, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { probe, ProviderError } from './llm.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
@@ -166,6 +166,14 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (kind === 'sources' && method === 'GET' && !child && !suffix) return enrichmentSources(db, tenant, actor);
       if (kind === 'sources' && method === 'PUT' && child && !suffix) return configureSource(db, tenant, actor, child, body, correlation);
       if (kind === 'runs' && method === 'POST' && child && suffix) return applyEnrichment(db, tenant, actor, uuid(child), body, correlation);
+    }
+
+    const chatPath = /^\/api\/tenants\/([^/]+)\/assistant\/chats(?:\/([^/]+))?$/.exec(path);
+    if (chatPath) {
+      const [, id, chat] = chatPath;
+      if (method === 'GET' && !chat) return listChats(db, uuid(id), actor);
+      if (method === 'GET' && chat) return readChat(db, uuid(id), actor, uuid(chat));
+      if (method === 'DELETE' && chat) return deleteChat(db, uuid(id), actor, uuid(chat));
     }
 
     const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup))?$/.exec(path);

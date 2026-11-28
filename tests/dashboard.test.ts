@@ -476,6 +476,44 @@ test('call center modules, roles and isolation', async () => {
   assert.equal((await call(N + '/members/' + qualityId, admin, 'PATCH', { role: 'quality', active: true })).status, 200);
 });
 
+test('command center chats are saved per person and workspace', async () => {
+  const manager = await signIn('ns-manager');
+  const agent = await signIn('ns-agent');
+  const jordan = await signIn('jordan');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  const N = '/tenants/' + northstar.id;
+
+  const first = await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Give me a   briefing.' }] });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.match(first.data.chatId, /^[0-9a-f-]{36}$/);
+  const chat = first.data.chatId;
+  const follow = await call(N + '/assistant', manager, 'POST', { chatId: chat, messages: [
+    { role: 'user', content: 'Give me a briefing.' }, { role: 'assistant', content: first.data.reply }, { role: 'user', content: 'And the calls?' }] });
+  assert.equal(follow.status, 200, JSON.stringify(follow.data));
+  assert.equal(follow.data.chatId, chat);
+
+  const list = (await call(N + '/assistant/chats', manager)).data;
+  assert.equal(list[0].id, chat);
+  assert.equal(list[0].title, 'Give me a briefing.');
+  assert.equal(list[0].turns, 4);
+  const saved = (await call(N + '/assistant/chats/' + chat, manager)).data;
+  assert.deepEqual(saved.turns.map((turn: { role: string }) => turn.role), ['user', 'assistant', 'user', 'assistant']);
+  assert.equal(saved.turns[2].content, 'And the calls?');
+  assert.ok(Array.isArray(saved.turns[1].sources));
+
+  // Someone else's chat stays theirs: other members, other workspaces and signed-out callers get nothing.
+  assert.equal((await call(N + '/assistant/chats/' + chat, agent)).status, 404);
+  assert.ok(!(await call(N + '/assistant/chats', agent)).data.some((item: { id: string }) => item.id === chat));
+  assert.equal((await call(N + '/assistant/chats/' + chat, agent, 'DELETE')).status, 404);
+  assert.equal((await call(N + '/assistant', agent, 'POST', { chatId: chat, messages: [{ role: 'user', content: 'Hi' }] })).status, 404);
+  assert.equal((await call(N + '/assistant/chats', jordan)).status, 404);
+  assert.equal((await call(N + '/assistant/chats', '')).status, 401);
+  assert.equal((await call(N + '/assistant/chats/not-a-chat', manager)).status, 400);
+
+  assert.equal((await call(N + '/assistant/chats/' + chat, manager, 'DELETE')).status, 200);
+  assert.equal((await call(N + '/assistant/chats/' + chat, manager)).status, 404);
+});
+
 test('command center assistant follows the caller’s role, plan and workspace', async () => {
   const manager = await signIn('ns-manager');
   const agent = await signIn('ns-agent');

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import SignIn from './SignIn.vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import CommandCenter from './CommandCenter.vue';
+import AssistantDock from './AssistantDock.vue';
+import { assistant, resetAssistant } from './assistant';
 import BargePanel from './BargePanel.vue';
 import QuickDetails, { type QuickTarget } from './QuickDetails.vue';
 import QuickEdit, { type EditTarget } from './QuickEdit.vue';
@@ -159,6 +161,7 @@ function showError(reason: unknown) {
     workspaces.value = [];
     current.value = undefined;
     resetContent();
+    resetAssistant();
     view.value = 'login';
   }
   error.value = describe(reason);
@@ -388,6 +391,7 @@ async function logout() {
     if (!canLeave()) return;
     await api('/api/sign-out','POST');
     signingOut = true;
+    resetAssistant();
     exportRequests.clear();
     dirty.value = false;
     navigate('/');
@@ -938,6 +942,11 @@ const visibleGroups = computed(() => navGroups.map((group) => ({ ...group, items
 const groupsOpen = ref<Record<string, boolean>>({ crm: true, operations: true, settings: true });
 // The plan card is for the people who manage the workspace; other roles cannot change the plan.
 const showPlan = computed(() => !!current.value?.permissions.includes('members'));
+// The Command Center chat belongs to one workspace: switching workspace or person starts a fresh one.
+watch(() => current.value?.id, (id) => { if (id && id !== assistant.tenant) resetAssistant(id); });
+// Other pages show the active conversation as a floating chat.
+const showDock = computed(() => view.value === 'workspace' && !!current.value && section.value !== 'command'
+  && assistant.tenant === current.value.id && (assistant.turns.length > 0 || assistant.thinking));
 async function openDrawer() {
   drawerOpen.value = true;
   document.documentElement.classList.add('drawer-lock');
@@ -991,7 +1000,7 @@ onBeforeUnmount(() => {
 
   <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
 
-  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :inert="!!bargeOpen || !!quick || !!edit || settingsDrawer || !!enriching">
+  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :inert="!!bargeOpen || !!quick || !!edit || settingsDrawer || !!enriching || assistant.historyOpen">
     <Teleport v-if="current" to="body">
       <Transition name="slide">
         <div v-if="bargeOpen && section === 'calls'" class="panel-layer">
@@ -1083,7 +1092,7 @@ onBeforeUnmount(() => {
       <main v-if="current" id="main" ref="main" tabindex="-1" class="content">
         <Transition name="page" mode="out-in">
         <div :key="section + '/' + itemId" class="page">
-        <div v-if="!profile" class="page-head">
+        <div v-if="!profile && section !== 'command'" class="page-head">
           <div>
             <p v-if="detail" class="back"><a :href="'/workspaces/' + current.id + '/campaigns'" @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')">← Campaigns</a></p>
             <h1>{{ detail ? detail.campaign.name : label(section) }}</h1>
@@ -1830,6 +1839,7 @@ onBeforeUnmount(() => {
         </div>
         </Transition>
       </main>
+      <AssistantDock v-if="showDock && current" :workspace-id="current.id" @navigate="navigate" />
     </div>
   </div>
 
