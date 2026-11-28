@@ -1190,3 +1190,27 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
   .enrich-confidence { grid-column: 3; grid-row: 1; }
   .enrich-values { grid-column: 2 / 4; grid-row: 2; }
 }
+
+/* Notification bell (web/NotificationBell.vue) in the workspace header. */
+.bell { position: relative; }
+.bell-button { position: relative; }
+.bell-badge { position: absolute; top: 3px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--signal); color: var(--on-signal); font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center; }
+.bell-panel { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; width: min(360px, calc(100vw - 24px)); max-height: min(70vh, 480px); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 1px 2px rgba(22,24,27,.06), 0 14px 36px rgba(22,24,27,.16); }
+.bell-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.bell-head h2 { margin: 0; font-size: 13.5px; }
+.bell-list { margin: 0; padding: 0; list-style: none; overflow-y: auto; }
+.bell-list li + li { border-top: 1px solid var(--line); }
+.bell-item { display: flex; justify-content: flex-start; align-items: flex-start; gap: 10px; width: 100%; padding: 10px 14px; border: 0; border-radius: 0; background: none; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+.bell-item:hover { background: var(--hover); }
+.bell-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.bell-dot { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: transparent; }
+.bell-item.unread .bell-dot { background: var(--signal); }
+.bell-text { display: grid; gap: 2px; min-width: 0; }
+.bell-title { font-size: 13px; font-weight: 600; }
+.bell-item:not(.unread) .bell-title { font-weight: 500; color: var(--ink-2); }
+.bell-body { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.bell-time { font-size: 11.5px; color: var(--muted); }
+.bell-empty { margin: 0; padding: 18px 14px; font-size: 13px; color: var(--muted); }
+.pop-enter-active, .pop-leave-active { transition: opacity .12s ease-out, transform .12s ease-out; }
+.pop-enter-from, .pop-leave-to { opacity: 0; transform: translateY(-4px); }
+@media (max-width: 900px) { .bell-panel { position: fixed; top: calc(var(--stage-head) + 4px); right: 12px; left: 12px; width: auto; } }

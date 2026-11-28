@@ -1,6 +1,9 @@
 import { audit, enterControl, enterTenant, HttpError, lockTenant, reject, transaction, type Actor, type Client } from './db.ts';
 import { context, tenantAction, uuid } from './policy.ts';
 import { randomUUID } from 'node:crypto';
+import { notify } from './notifications.ts';
+import { emit } from './outbox.ts';
+import { channels } from './realtime.ts';
 
 export async function overview(db: Client, tenant: string, actor: Actor, analytics = false) {
   const workspace = await tenantAction(db, tenant, actor.id, analytics ? 'analytics' : 'overview');
@@ -51,6 +54,9 @@ export async function updateConversation(db: Client, tenant: string, actor: Acto
   const { rows: [row] } = await db.query(`SELECT c.id, c.status, c.subject, c.opened_at AS "openedAt", c.channel, q.name AS queue, c.assigned_user_id AS "assignedUserId"
     FROM dashboard.conversations c JOIN dashboard.queues q ON (q.tenant_id,q.id)=(c.tenant_id,c.queue_id)
     WHERE c.tenant_id=$1 AND c.id=$2`, [tenant,id]);
+  if (member && member !== actor.id) {
+    await notify(db, tenant, member, 'conversation_assigned', 'A conversation was assigned to you', row.subject ?? '', 'conversations');
+  }
   return row;
 }
 
@@ -109,6 +115,9 @@ export async function processExports() {
       // The tenant lock spans authorization, bounded generation and publication.
       await db.query(`UPDATE dashboard.exports SET status=$3,artifact=$4 WHERE tenant_id=$1 AND id=$2`,
         [job.tenant_id,job.id,artifact ? 'ready' : 'canceled',artifact]);
+      // The requester's Reports page updates itself, and they get a notification wherever they are in the app.
+      if (artifact) await notify(db, job.tenant_id, job.requester_id, 'export_ready', 'Your report is ready', 'Download the CSV from Reports.', 'exports');
+      emit(channels.user(job.tenant_id, job.requester_id), 'exports');
     });
   }
 }

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // Slide-out panel for a call the manager has barged into: who is on it, how long, and the live transcript.
-// It polls the server every 3 seconds, which re-checks that the viewer is still on the call. The drawer itself
-// (focus, Escape, backdrop) is the shared QuickView.
+// With live updates the server pushes the call and its transcript to the call's own channel, which only the person
+// on the call may subscribe to. Otherwise, or when pushes stop for 10 seconds, it re-reads every 3 seconds, which
+// re-checks that the viewer is still on the call. The drawer itself (focus, Escape, backdrop) is the shared QuickView.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
 import { api, ApiError, type BargeView } from './api';
+import { channel, isLive, listen, onResume } from './realtime';
 
 const props = defineProps<{ tenant: string; callId: string; busy: boolean }>();
 const emit = defineEmits<{ close: []; leave: [] }>();
@@ -17,6 +19,8 @@ const log = ref<HTMLElement>();
 let offset = 0;
 let poll: number | undefined;
 let tick: number | undefined;
+let lastPush = 0;
+let stopListening: (() => void)[] = [];
 const controller = new AbortController();
 
 const labels: Record<string, string> = { ringing: 'Ringing', active: 'Talking', hold: 'On hold', wrap_up: 'Wrap-up', ended: 'Ended', abandoned: 'Abandoned', completed: 'Ended' };
@@ -29,14 +33,26 @@ const clock = (from: string | null, to?: string | null) => {
 const stamp = (value: string) => new Date(value).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 const call = computed(() => view.value?.call);
 
+async function show(data: BargeView) {
+  if (data.call.id !== props.callId) return;
+  offset = Date.parse(data.serverTime) - Date.now();
+  const grew = data.transcript.length !== view.value?.transcript.length;
+  view.value = data;
+  problem.value = '';
+  if (grew) { await nextTick(); log.value?.lastElementChild?.scrollIntoView({ block: 'end', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
+}
+
+function follow() {
+  stopListening.forEach((stop) => stop());
+  stopListening = [
+    listen(channel.call(props.callId), 'barge', (data: BargeView) => { lastPush = Date.now(); if (!controller.signal.aborted) void show(data); }),
+    onResume(() => { void load(); }),
+  ];
+}
+
 async function load() {
   try {
-    const data = await api<BargeView>(`/api/tenants/${props.tenant}/calls/${props.callId}/barge`, 'GET', {}, controller.signal);
-    offset = Date.parse(data.serverTime) - Date.now();
-    const grew = data.transcript.length !== view.value?.transcript.length;
-    view.value = data;
-    problem.value = '';
-    if (grew) { await nextTick(); log.value?.lastElementChild?.scrollIntoView({ block: 'end', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
+    await show(await api<BargeView>(`/api/tenants/${props.tenant}/calls/${props.callId}/barge`, 'GET', {}, controller.signal));
   } catch (reason) {
     if (controller.signal.aborted) return;
     problem.value = reason instanceof ApiError && reason.status === 409 ? 'You are no longer on this call.' : reason instanceof ApiError ? reason.message : 'Connection interrupted. Retrying…';
@@ -45,12 +61,13 @@ async function load() {
 }
 
 onMounted(async () => {
+  follow();
   await load();
-  poll = window.setInterval(() => { if (!document.hidden) void load(); }, 3000);
+  poll = window.setInterval(() => { if (!document.hidden && (!isLive() || Date.now() - lastPush > 10_000)) void load(); }, 3000);
   tick = window.setInterval(() => { now.value = Date.now(); }, 1000);
 });
-watch(() => props.callId, () => { view.value = undefined; void load(); });
-onBeforeUnmount(() => { controller.abort(); window.clearInterval(poll); window.clearInterval(tick); });
+watch(() => props.callId, () => { view.value = undefined; lastPush = 0; follow(); void load(); });
+onBeforeUnmount(() => { controller.abort(); stopListening.forEach((stop) => stop()); window.clearInterval(poll); window.clearInterval(tick); });
 </script>
 
 <template>

@@ -7,6 +7,7 @@
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { maskSql } from './crm.ts';
 import { context, uuid } from './policy.ts';
+import { notify } from './notifications.ts';
 
 const modes = ['ai', 'human', 'blended'] as const;
 const live = "('ringing', 'active', 'hold', 'wrap_up')";
@@ -235,6 +236,7 @@ export async function assignCampaign(db: Client, tenant: string, actor: Actor, i
   }
   const { rows: [{ found }] } = await db.query('SELECT count(*)::int AS found FROM dashboard.teams WHERE tenant_id = $1 AND id = ANY($2::uuid[])', [tenant, teams]);
   if (found !== teams.length) reject(400, 'invalid_teams');
+  const { rows: before } = await db.query('SELECT user_id FROM dashboard.campaign_agents WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
   await db.query('UPDATE dashboard.campaigns SET manager_id = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2', [tenant, id, manager]);
   await db.query('DELETE FROM dashboard.campaign_agents WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
   await db.query('DELETE FROM dashboard.campaign_teams WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
@@ -242,6 +244,18 @@ export async function assignCampaign(db: Client, tenant: string, actor: Actor, i
   await db.query('INSERT INTO dashboard.campaign_teams (tenant_id, campaign_id, team_id) SELECT $1, $2, unnest($3::uuid[])', [tenant, id, teams]);
   await enterControl(db);
   await audit(db, actor.id, tenant, 'campaign.assign', correlation, id);
+  // The new manager and newly added agents hear about it. Team members are not told one by one.
+  await enterTenant(db, tenant);
+  const { rows: [named] } = await db.query('SELECT name, slug FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+  const page = 'campaigns/' + named.slug;
+  if (manager !== campaign.manager_id && manager !== actor.id) {
+    await notify(db, tenant, manager, 'campaign_assigned', 'You now manage a campaign', named.name, page);
+  }
+  const had = new Set(before.map((row) => row.user_id as string));
+  for (const agent of agents.filter((agent) => !had.has(agent) && agent !== actor.id)) {
+    await notify(db, tenant, agent, 'campaign_assigned', 'You were added to a campaign', named.name, page);
+  }
+  await enterControl(db);
   return { id, managerId: manager, agents: agents.length, teams: teams.length };
 }
 

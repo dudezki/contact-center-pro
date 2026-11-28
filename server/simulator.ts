@@ -1,9 +1,12 @@
-// Local demo only (DEMO_SIMULATION=1): moves synthetic calls through their lifecycle so the
+// Demo only (DEMO_SIMULATION=1): moves synthetic calls through their lifecycle so the
 // Call dashboard has something to observe. It runs per tenant under the tenant-scoped role,
 // never changes the availability people set for themselves, and only routes calls to humans
 // who marked themselves available.
 import { enterTenant, transaction, type Client } from './db.ts';
 import { maskSql } from './crm.ts';
+import { publishBarges, publishFloor } from './callcenter.ts';
+import { emit } from './outbox.ts';
+import { channels, realtimeEnabled } from './realtime.ts';
 
 const live = "('ringing', 'active', 'hold', 'wrap_up')";
 const pick = <T>(items: T[]) => items[Math.floor(Math.random() * items.length)];
@@ -52,7 +55,7 @@ async function tick(db: Client, tenant: string) {
   const allowedFor = (mode: string | null) => mode === 'ai' ? ['ai'] as const : mode === 'human' ? ['human'] as const : undefined;
 
   const staffing = await staffOf(db, tenant);
-  await campaignsTick(db, tenant, take, staffing);
+  const campaignsChanged = await campaignsTick(db, tenant, take, staffing);
 
   // Route waiting calls, oldest first. An inbound campaign decides who may answer its calls.
   const { rows: waiting } = await db.query(`SELECT c.id, c.campaign_id, k.agent_mode FROM dashboard.calls c
@@ -84,6 +87,7 @@ async function tick(db: Client, tenant: string) {
           AND direction = 'inbound' AND status = 'active'))`, [tenant, pick(queues).id, customer()]);
     }
   }
+  return campaignsChanged;
 }
 
 type Take = (allowed?: readonly ('human' | 'ai')[], staff?: Set<string>) => { kind: 'human' | 'ai'; id: string } | undefined;
@@ -100,23 +104,24 @@ async function staffOf(db: Client, tenant: string) {
 
 // Outbound campaigns: settle finished attempts, then dial pending contacts up to each campaign's pacing.
 async function campaignsTick(db: Client, tenant: string, take: Take, staffing: Map<string, Set<string>>) {
+  let changed = 0;
   // An answered campaign call makes the person a lead, or moves their new lead to contacted.
-  await db.query(`INSERT INTO dashboard.leads (tenant_id, person_id, status, source, campaign_id)
+  changed += (await db.query(`INSERT INTO dashboard.leads (tenant_id, person_id, status, source, campaign_id)
     SELECT DISTINCT ON (k.person_id) k.tenant_id, k.person_id, 'contacted', 'outbound_campaign', k.campaign_id FROM dashboard.campaign_contacts k
     JOIN dashboard.calls c ON (c.tenant_id, c.id) = (k.tenant_id, k.call_id)
     WHERE k.tenant_id = $1 AND k.status = 'dialing' AND c.answered_at IS NOT NULL AND c.status IN ('wrap_up', 'ended')
     ON CONFLICT (tenant_id, person_id) WHERE status IN ('new', 'contacted', 'qualified')
-    DO UPDATE SET status = 'contacted', updated_at = now() WHERE dashboard.leads.status = 'new'`, [tenant]);
+    DO UPDATE SET status = 'contacted', updated_at = now() WHERE dashboard.leads.status = 'new'`, [tenant])).rowCount ?? 0;
   // A contact that was not reached gets one more attempt later.
-  await db.query(`UPDATE dashboard.campaign_contacts k SET updated_at = now(),
+  changed += (await db.query(`UPDATE dashboard.campaign_contacts k SET updated_at = now(),
       status = CASE WHEN c.answered_at IS NOT NULL THEN 'connected' WHEN k.attempts < 2 THEN 'pending' ELSE 'no_answer' END
     FROM dashboard.calls c
     WHERE k.tenant_id = $1 AND k.status = 'dialing' AND (c.tenant_id, c.id) = (k.tenant_id, k.call_id)
-      AND c.status IN ('wrap_up', 'ended', 'abandoned')`, [tenant]);
-  await db.query(`UPDATE dashboard.campaigns c SET status = 'completed', updated_at = now()
+      AND c.status IN ('wrap_up', 'ended', 'abandoned')`, [tenant])).rowCount ?? 0;
+  changed += (await db.query(`UPDATE dashboard.campaigns c SET status = 'completed', updated_at = now()
     WHERE c.tenant_id = $1 AND c.direction = 'outbound' AND c.status = 'active'
       AND NOT EXISTS (SELECT FROM dashboard.campaign_contacts k WHERE (k.tenant_id, k.campaign_id) = (c.tenant_id, c.id)
-        AND k.status IN ('pending', 'dialing'))`, [tenant]);
+        AND k.status IN ('pending', 'dialing'))`, [tenant])).rowCount ?? 0;
   const { rows: running } = await db.query(`SELECT c.id, c.queue_id, c.agent_mode, c.ai_agent_id, c.pacing,
       (SELECT count(*)::int FROM dashboard.calls l WHERE (l.tenant_id, l.campaign_id) = (c.tenant_id, c.id) AND l.status IN ${live}) AS lines
     FROM dashboard.campaigns c WHERE c.tenant_id = $1 AND c.direction = 'outbound' AND c.status = 'active'`, [tenant]);
@@ -139,8 +144,21 @@ async function campaignsTick(db: Client, tenant: string, take: Take, staffing: M
          contact.phone, campaign.id, contact.person_id]);
       await db.query(`UPDATE dashboard.campaign_contacts SET status = 'dialing', call_id = $3, attempts = attempts + 1, updated_at = now()
         WHERE tenant_id = $1 AND id = $2`, [tenant, contact.id, call.id]);
+      changed++;
     }
   }
+  return changed > 0;
+}
+
+// Live updates (server/realtime.ts): the new floor, barged calls' transcripts, and a signal for campaign pages.
+// They are published when the tick's transaction commits.
+async function announce(db: Client, tenant: string, campaignsChanged: boolean) {
+  if (!realtimeEnabled) return;
+  await publishFloor(db, tenant);
+  await publishBarges(db, tenant);
+  const { rows: [{ dialing }] } = await db.query(`SELECT EXISTS (SELECT FROM dashboard.calls WHERE tenant_id = $1
+    AND campaign_id IS NOT NULL AND status IN ${live}) AS dialing`, [tenant]);
+  if (campaignsChanged || dialing) emit(channels.all(tenant), 'campaigns');
 }
 
 export async function simulateCalls() {
@@ -152,7 +170,9 @@ export async function simulateCalls() {
     await transaction(async (db) => {
       // Skip a tenant whose previous tick is still running.
       const { rows: [lock] } = await db.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1)) AS held', ['calls:' + id]);
-      if (lock.held) await tick(db, id);
+      if (!lock.held) return;
+      const campaignsChanged = await tick(db, id);
+      await announce(db, id, campaignsChanged === true);
     });
   }
 }

@@ -7,7 +7,10 @@ import { accept, cancelBootstrap, invite, membership, platformGrants, provision,
 import { audit, demoPassword, HttpError, reject, transaction, verifyRuntime } from './db.ts';
 import { context, platform, slug, uuid } from './policy.ts';
 import { addContactNote, agentDetail, callDetail, contactProfile, conversationDetail, leadProfile, listDetail, memberProfile } from './details.ts';
-import { barge, bargeView, calls, evaluate, performance, quality, setState } from './callcenter.ts';
+import { barge, bargeView, calls, evaluate, performance, publishFloor, quality, setState } from './callcenter.ts';
+import { markRead, notifications } from './notifications.ts';
+import { emit } from './outbox.ts';
+import { background, channels, realtimeAccess, realtimeEnabled, revokeTokens } from './realtime.ts';
 import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, saveCampaignSetup, updateCampaign } from './campaigns.ts';
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
@@ -181,6 +184,11 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
       if (method === 'GET' && module === 'context' && !child) return context(db, tenant, actor.id);
+      if (method === 'GET' && module === 'realtime' && !child) return realtimeAccess(db, tenant, actor);
+      if (method === 'GET' && module === 'notifications' && !child) return notifications(db, tenant, actor);
+      if (method === 'POST' && module === 'notifications' && child === 'read') return markRead(db, tenant, actor, body);
+      // Demo only: one open Call dashboard per workspace calls this to keep the simulator moving (see web/realtime.ts).
+      if (method === 'GET' && module === 'pulse' && !child) return { ok: !!(await context(db, tenant, actor.id, 'calls')) };
       if (method === 'GET' && module === 'assistant' && !child) return assistantStatus(db, tenant, actor);
       if (method === 'GET' && !child && (module === 'overview' || module === 'analytics')) {
         return overview(db, tenant, actor, module === 'analytics');
@@ -265,6 +273,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     }
     throw error;
   });
+  if (write) announce(path, method!);
   if (path === '/api/sign-out') res.setHeader('Set-Cookie', `cc_session=; ${cookieAttributes}; Max-Age=0`);
   if (typeof result === 'string') {
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -273,6 +282,22 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     return;
   }
   return result;
+}
+
+// After a write commits: tell the browsers that show what changed (server/realtime.ts), and start queued work.
+function announce(path: string, method: string) {
+  const match = /^\/api\/(?:platform\/)?tenants\/([0-9a-f-]{36})\/([a-z-]+)(?:\/([^/]+))?(?:\/([a-z]+))?$/.exec(path);
+  if (!match) return;
+  const [, tenant, module, child, suffix] = match;
+  // A report is generated right away instead of waiting for the next request (on Vercel) or worker pass (locally).
+  if (module === 'exports' && method === 'POST' && !child) background(processExports());
+  if (!realtimeEnabled) return;
+  if (module === 'campaigns' || module === 'teams') emit(channels.all(tenant), 'campaigns');
+  if (module === 'conversations') emit(channels.all(tenant), 'conversations');
+  if (module === 'calls' && (child === 'state' || suffix === 'barge')) background(transaction((db) => publishFloor(db, tenant)));
+  // Membership, plan and settings changes make every open browser re-read what it may see.
+  if (['members', 'settings', 'subscription', 'invitations'].includes(module)) emit(channels.all(tenant), 'context');
+  if (module === 'members' && child) background(revokeTokens(child));
 }
 
 const json = (res: ServerResponse, status: number, value: unknown) => {
@@ -285,17 +310,13 @@ const staticTypes: Record<string, string> = { js: 'text/javascript', css: 'text/
 let verified: Promise<void> | undefined;
 let lastExports = 0;
 let lastSimulation = 0;
-let background: Promise<void> | undefined;
+let running: Promise<void> | undefined;
 
 // Serverless functions cannot keep timers alive between requests, so on Vercel the export worker and the
 // demo simulator run at most once per interval, alongside API requests. They never delay the response: the
 // work is handed to Vercel's waitUntil, which keeps the function alive until it finishes. With a database in
-// another region, one simulator pass can take several seconds.
-function afterResponse(work: Promise<void>) {
-  const context = (globalThis as { [key: symbol]: { get?: () => { waitUntil?: (p: Promise<unknown>) => void } } | undefined })[
-    Symbol.for('@vercel/request-context')]?.get?.();
-  if (context?.waitUntil) context.waitUntil(work);
-}
+// another region, one simulator pass can take several seconds. With live updates on, browsers stop polling, so
+// one open Call dashboard per workspace sends a light pulse request to keep the demo moving (web/realtime.ts).
 
 async function catchUp() {
   const now = Date.now();
@@ -304,11 +325,11 @@ async function catchUp() {
   if (!exportsDue && !simulationDue) return;
   if (exportsDue) lastExports = now;
   if (simulationDue) lastSimulation = now;
-  background ??= (async () => {
+  running ??= (async () => {
     if (exportsDue) await processExports().catch((error) => console.error('export_worker_failed', error?.code ?? 'internal'));
     if (simulationDue) await simulateCalls().catch((error) => console.error('call_simulator_failed', error?.code ?? 'internal'));
-  })().finally(() => { background = undefined; });
-  await background;
+  })().finally(() => { running = undefined; });
+  await running;
 }
 
 // A short, non-sensitive label for why the runtime database check failed, for /api/health and the logs.
@@ -327,7 +348,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   try {
     const path = new URL(req.url ?? '/', origin).pathname;
     if (path === '/api/demo-password' && req.method === 'GET') {
@@ -350,7 +371,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
         console.error('database_unavailable', problem, (error as { code?: string }).code ?? '');
         reject(503, `database_${problem}`);
       });
-      if (serverless) afterResponse(catchUp());
+      if (serverless) background(catchUp());
       const value = await api(req, res, path, correlation);
       if (!res.writableEnded) json(res, 200, value);
       return;

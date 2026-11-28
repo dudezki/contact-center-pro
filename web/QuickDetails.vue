@@ -6,6 +6,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
+import { isLive, onFloor } from './realtime';
 import { api, ApiError, type AgentDetail, type AgentPerformance, type Call, type CallDetail, type CallQueue, type ConversationDetail, type Evaluation, type ListDetail, type Scores } from './api';
 
 export type QuickTarget =
@@ -90,13 +91,21 @@ function start() {
   window.clearInterval(poll);
   data.value = undefined; problem.value = '';
   void load();
-  // A live call keeps changing, so its drawer refreshes like the Call dashboard does.
-  if (props.target.kind === 'call') poll = window.setInterval(() => { if (!document.hidden && (live.value || !data.value)) void load(); }, 5000);
+  // A live call keeps changing, so its drawer refreshes like the Call dashboard does: on each live floor update that
+  // changes this call, or every 5 seconds without live updates.
+  if (props.target.kind === 'call') poll = window.setInterval(() => { if (!document.hidden && !isLive() && (live.value || !data.value)) void load(); }, 5000);
 }
+
+// The live floor says when the call changed status or someone barged in, or left it (it ended).
+const stopFloor = onFloor((floor) => {
+  if (props.target.kind !== 'call' || !call.value || !live.value) return;
+  const row = floor.calls.find((item) => item.id === props.target.id);
+  if (!row || row.status !== call.value.status || row.bargedBy !== call.value.bargedBy) void load();
+});
 
 onMounted(() => { start(); tick = window.setInterval(() => { now.value = Date.now(); }, 1000); });
 watch(() => props.target, start);
-onBeforeUnmount(() => { controller.abort(); window.clearInterval(poll); window.clearInterval(tick); });
+onBeforeUnmount(() => { controller.abort(); stopFloor(); window.clearInterval(poll); window.clearInterval(tick); });
 </script>
 
 <template>

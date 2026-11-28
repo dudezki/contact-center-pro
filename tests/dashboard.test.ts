@@ -748,3 +748,107 @@ test('contact enrichment: providers, field review, integrity and isolation', asy
   assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'apollo', personIds: ids })).status, 409);
   assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { enabled: true })).status, 200);
 });
+
+// Live updates (server/realtime.ts). The check runs the app with a test Ably key and a stand-in for Ably's REST API.
+const mock = process.env.MOCK_ANTHROPIC_URL ?? 'http://127.0.0.1:4181';
+type Published = { url: string; body: { channels: string[]; messages: { name: string; data: string; encoding: string }[] }[] };
+async function published(match: (channel: string, name: string, data: any) => boolean) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const log = await (await fetch(mock + '/ably-log')).json() as Published[];
+    // Newest first: earlier tests publish to the same channels.
+    for (const entry of log.filter((item) => item.url === '/ably/messages').reverse()) {
+      for (const spec of [...entry.body].reverse()) for (const message of [...spec.messages].reverse()) {
+        const data = JSON.parse(message.data);
+        if (spec.channels.some((channel) => match(channel, message.name, data))) return data;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return undefined;
+}
+
+test('live updates: scoped tokens, post-commit publishing and notifications', async () => {
+  const Ably = (await import('ably')).default;
+  const manager = await signIn('ns-manager');
+  const agent = await signIn('ns-agent');
+  const quality = await signIn('ns-quality');
+  const atlasOnly = await signIn('atlas-agent');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  const N = '/tenants/' + northstar.id;
+  const managerId = (await call('/me', manager)).data.id;
+  const agentId = (await call('/me', agent)).data.id;
+
+  // A token names only this member's channels in this workspace, and Ably's own SDK signs it the same way.
+  const access = (await call(N + '/realtime', manager)).data;
+  assert.equal(access.enabled, true);
+  const granted = JSON.parse(access.tokenRequest.capability);
+  assert.deepEqual(Object.keys(granted).sort(), [`t:${northstar.id}:all`, `t:${northstar.id}:floor`, `t:${northstar.id}:u:${managerId}`].sort());
+  assert.ok(Object.values(granted).every((ops) => JSON.stringify(ops) === '["subscribe"]'));
+  assert.equal(access.tokenRequest.clientId, managerId);
+  assert.ok(!JSON.stringify(access).includes('check-secret'));
+  const sdk = await new Ably.Rest({ key: 'appid.keyid:check-secret' }).auth.createTokenRequest({
+    clientId: managerId, capability: access.tokenRequest.capability, ttl: access.tokenRequest.ttl,
+    timestamp: access.tokenRequest.timestamp, nonce: access.tokenRequest.nonce });
+  assert.equal(sdk.capability, access.tokenRequest.capability);
+  assert.equal(sdk.mac, access.tokenRequest.mac);
+  assert.equal(access.tokenRequest.keyName, 'appid.keyid');
+  // Agents see only their own calls, so they get their floor on their own channel, not the whole floor.
+  const agentAccess = JSON.parse((await call(N + '/realtime', agent)).data.tokenRequest.capability);
+  assert.ok(!(`t:${northstar.id}:floor` in agentAccess));
+  assert.ok(`t:${northstar.id}:u:${agentId}` in agentAccess);
+  assert.equal((await call(N + '/realtime', atlasOnly)).status, 404);
+  assert.equal((await call(N + '/realtime')).status, 401);
+
+  // A change publishes the new floor after it commits: the whole floor, and the agent's own view to them.
+  assert.equal((await call(N + '/calls/state', agent, 'PUT', { state: 'training' })).status, 200);
+  const whole = await published((channel, name, data) => channel === `t:${northstar.id}:floor` && name === 'floor'
+    && data.agents?.some((item: { id: string; state: string }) => item.id === agentId && item.state === 'training'));
+  assert.ok(whole?.calls, 'whole floor published');
+  assert.ok(whole.calls.every((item: Record<string, unknown>) => 'lineId' in item && !('humanId' in item)));
+  const own = await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'floor' && data.me?.state === 'training');
+  assert.ok(own, 'agent floor published');
+  assert.ok(own.calls.every((item: { agentId: string }) => item.agentId === agentId));
+  assert.equal((await call(N + '/calls/state', agent, 'PUT', { state: 'available' })).status, 200);
+  assert.ok(await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'floor' && data.me?.state === 'available'));
+
+  // A rejected write publishes nothing.
+  const floors = async () => ((await (await fetch(mock + '/ably-log')).json()) as Published[])
+    .flatMap((entry) => entry.url === '/ably/messages' ? entry.body : []).filter((spec) => spec.messages.some((item) => item.name === 'floor')).length;
+  // Let publishes from earlier writes (they go out after the response) finish first.
+  let before = await floors();
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const now = await floors();
+    if (now === before) break;
+    before = now;
+  }
+  assert.equal((await call(N + '/calls/state', manager, 'PUT', { state: 'available' })).status, 403);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(await floors(), before);
+
+  // Notifications: assigning a conversation tells the assignee, live and in their list; nobody else sees it.
+  const conversation = (await call(N + '/conversations', manager)).data.find((item: { assignedUserId: string | null }) => item.assignedUserId !== agentId);
+  const start = (await call(N + '/notifications', agent)).data;
+  assert.equal((await call(N + '/conversations/' + conversation.id, manager, 'PATCH', { assignedUserId: agentId })).status, 200);
+  const pushed = await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'notification' && data.kind === 'conversation_assigned');
+  assert.equal(pushed?.link, `/workspaces/${northstar.id}/conversations`);
+  assert.ok(await published((channel, name) => channel === `t:${northstar.id}:all` && name === 'conversations'));
+  const inbox = (await call(N + '/notifications', agent)).data;
+  assert.equal(inbox.unread, start.unread + 1);
+  assert.equal(inbox.items[0].id, pushed.id);
+  assert.ok(!(await call(N + '/notifications', quality)).data.items.some((item: { id: string }) => item.id === pushed.id));
+  assert.equal((await call(N + '/notifications', atlasOnly)).status, 404);
+  // Marking read: someone else's id changes nothing; the owner's does.
+  assert.equal((await call(N + '/notifications/read', quality, 'POST', { ids: [pushed.id] })).status, 200);
+  assert.equal((await call(N + '/notifications', agent)).data.unread, start.unread + 1);
+  assert.equal((await call(N + '/notifications/read', agent, 'POST', { ids: ['nope'] })).status, 400);
+  assert.equal((await call(N + '/notifications/read', agent, 'POST', { ids: [pushed.id] })).data.unread, start.unread);
+  assert.equal((await call(N + '/notifications/read', agent, 'POST', { all: true })).data.unread, 0);
+
+  // Reports: the requester hears when theirs is ready, without polling.
+  const report = await call(N + '/exports', manager, 'POST', { requestKey: randomUUID() });
+  assert.equal(report.status, 200);
+  const ready = await published((channel, name, data) => channel === `t:${northstar.id}:u:${managerId}` && name === 'notification' && data.kind === 'export_ready');
+  assert.equal(ready?.link, `/workspaces/${northstar.id}/exports`);
+  assert.equal((await call(N + '/exports', manager)).data.find((job: { id: string }) => job.id === report.data.id).status, 'ready');
+});
