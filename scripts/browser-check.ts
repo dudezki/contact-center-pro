@@ -82,7 +82,7 @@ try {
   const admin = await adminContext.newPage();
   await login(admin, 'atlas-admin');
   await admin.getByRole('link', { name: 'Members' }).click();
-  const memberRow = admin.getByRole('listitem').filter({ hasText: 'atlas-agent' });
+  const memberRow = admin.getByRole('row').filter({ hasText: 'atlas-agent' });
   await memberRow.getByRole('checkbox', { name: 'Active' }).uncheck();
   const revokedAt = Date.now();
   await memberRow.getByRole('button', { name: 'Save access' }).click();

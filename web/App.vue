@@ -728,16 +728,14 @@ onBeforeUnmount(() => {
               <td><span class="subject">{{ record.subject }}</span><span class="meta"><span class="mono">#{{ record.id.slice(0,8) }}</span><span v-if="record.channel">{{ title(record.channel) }}</span><span class="show-sm">{{ ago(record.openedAt) }}</span></span></td>
               <td><span class="queue-tag">{{ record.queue }}</span></td>
               <td class="hide-sm muted"><time :datetime="record.openedAt" :title="stamp(record.openedAt)">{{ ago(record.openedAt) }}</time></td>
-              <td>
-                <span v-if="current.permissions.includes('update')" class="status-select" :class="'is-' + record.status">
-                  <select :aria-label="'Status for ' + record.id.slice(0,8)" :value="record.status" :disabled="busy" @change="saveStatus($event,record)">
-                    <option v-for="status in ['open','pending','closed']" :key="status" :value="status">{{ title(status) }}</option>
-                  </select>
-                </span>
-                <span v-else class="status" :class="'is-' + record.status">{{ title(record.status) }}</span>
+              <td v-if="current.permissions.includes('update')" class="cell-select with-dot" :class="'ink-' + record.status">
+                <select :aria-label="'Status for ' + record.id.slice(0,8)" :value="record.status" :disabled="busy" @change="saveStatus($event,record)">
+                  <option v-for="status in ['open','pending','closed']" :key="status" :value="status">{{ title(status) }}</option>
+                </select>
               </td>
-              <td v-if="current.permissions.includes('assign')">
-                <select class="plain-select" :aria-label="'Assignee for ' + record.id.slice(0,8)" :title="assigneeName(record.assignedUserId)" :value="record.assignedUserId ?? ''" :disabled="busy" @change="saveAssignment($event,record)">
+              <td v-else><span class="status" :class="'is-' + record.status">{{ title(record.status) }}</span></td>
+              <td v-if="current.permissions.includes('assign')" class="cell-select">
+                <select :aria-label="'Assignee for ' + record.id.slice(0,8)" :title="assigneeName(record.assignedUserId)" :value="record.assignedUserId ?? ''" :disabled="busy" @change="saveAssignment($event,record)">
                   <option value="">Unassigned</option>
                   <option v-for="member in members" :key="member.id" :value="member.id">{{ member.subject }}</option>
                 </select>
@@ -914,19 +912,19 @@ onBeforeUnmount(() => {
               <label v-if="invitationToken">Invitation token<input class="mono" readonly :value="invitationToken" @focus="($event.target as HTMLInputElement).select()"></label>
             </form>
           </div>
-          <section class="block" aria-labelledby="member-list">
-            <div class="block-head"><h2 id="member-list">People</h2><span>{{ members.length }} total</span></div>
-            <ul class="rows members">
-              <li v-for="member in members" :key="member.id" :class="{ inactive: !member.active }">
-                <form class="member-form" @input="dirty = true" @submit.prevent="changeMember(member,$event)">
-                  <span class="row-main"><span class="avatar" aria-hidden="true">{{ member.subject.slice(0,1).toUpperCase() }}</span><strong>{{ member.subject }}</strong><span v-if="member.id === person?.id" class="muted">You</span></span>
-                  <label><span class="sr-only">Role for {{ member.subject }}</span><select name="role" :value="member.role"><option v-for="role in roleOptions" :key="role" :value="role">{{ roleLabel(role) }}</option></select></label>
-                  <label class="check"><input name="active" type="checkbox" :checked="member.active" :disabled="!member.active"> Active</label>
-                  <button class="ghost small" :disabled="busy || !member.active">Save access</button>
-                </form>
-              </li>
-            </ul>
-          </section>
+          <div class="block-head section-gap"><h2 id="member-list">People</h2><span>{{ members.length }} total</span></div>
+          <div class="table-wrap bleed"><table class="inbox members-table" aria-labelledby="member-list">
+            <thead><tr><th scope="col">Member</th><th scope="col">Role</th><th scope="col">Access</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody><tr v-for="member in members" :key="member.id" :class="{ inactive: !member.active }">
+              <td>
+                <form :id="'member-' + member.id" @input="dirty = true" @submit.prevent="changeMember(member,$event)"></form>
+                <span class="row-main"><span class="avatar" aria-hidden="true">{{ member.subject.slice(0,1).toUpperCase() }}</span><strong>{{ member.subject }}</strong><span v-if="member.id === person?.id" class="muted">You</span></span>
+              </td>
+              <td class="cell-select"><select name="role" :form="'member-' + member.id" :aria-label="'Role for ' + member.subject" :value="member.role" @change="dirty = true"><option v-for="role in roleOptions" :key="role" :value="role">{{ roleLabel(role) }}</option></select></td>
+              <td><label class="check"><input name="active" type="checkbox" :form="'member-' + member.id" :checked="member.active" :disabled="!member.active" @change="dirty = true"> Active</label></td>
+              <td class="numeric"><button class="ghost small" :form="'member-' + member.id" :disabled="busy || !member.active">Save access</button></td>
+            </tr></tbody>
+          </table></div>
         </template>
       </main>
     </div>
@@ -1006,16 +1004,18 @@ onBeforeUnmount(() => {
         </div>
         <section v-if="person?.platform.includes('subscription_admin')" class="block" aria-labelledby="subscriptions">
           <div class="block-head"><h2 id="subscriptions">Subscriptions</h2><span>{{ catalog.length }} workspaces</span></div>
-          <ul class="rows">
-            <li v-for="item in catalog" :key="item.id">
-              <form class="member-form" @input="dirty = true" @submit.prevent="changeSubscription(item,$event)">
+          <div class="table-wrap"><table class="inbox">
+            <thead><tr><th scope="col">Workspace</th><th scope="col">Plan</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody><tr v-for="item in catalog" :key="item.id">
+              <td>
+                <form :id="'subscription-' + item.id" @input="dirty = true" @submit.prevent="changeSubscription(item,$event)"></form>
                 <span class="row-main"><span class="chip-mono" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span><strong>{{ item.displayName }}</strong></span>
-                <label>Plan<select name="plan" :value="item.plan ?? 'starter'"><option v-for="plan in ['starter','professional','enterprise']" :key="plan" :value="plan">{{ title(plan) }}</option></select></label>
-                <label>Status<select name="status" :value="item.status ?? 'active'"><option value="active">Active</option><option value="suspended">Suspended</option></select></label>
-                <button class="ghost small" :disabled="busy">Save subscription</button>
-              </form>
-            </li>
-          </ul>
+              </td>
+              <td class="cell-select"><select name="plan" :form="'subscription-' + item.id" :aria-label="'Plan for ' + item.displayName" :value="item.plan ?? 'starter'" @change="dirty = true"><option v-for="plan in ['starter','professional','enterprise']" :key="plan" :value="plan">{{ title(plan) }}</option></select></td>
+              <td class="cell-select"><select name="status" :form="'subscription-' + item.id" :aria-label="'Status for ' + item.displayName" :value="item.status ?? 'active'" @change="dirty = true"><option value="active">Active</option><option value="suspended">Suspended</option></select></td>
+              <td class="numeric"><button class="ghost small" :form="'subscription-' + item.id" :disabled="busy">Save subscription</button></td>
+            </tr></tbody>
+          </table></div>
         </section>
         <section v-if="person?.platform.includes('platform_admin')" class="block" aria-labelledby="grants">
           <div class="block-head"><h2 id="grants">Platform grants</h2><span>{{ grants.length }} grants</span></div>

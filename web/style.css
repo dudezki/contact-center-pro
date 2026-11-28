@@ -249,7 +249,7 @@ nav a[aria-current] .icon { color: var(--signal); }
 .direction .icon { width: 15px; height: 15px; }
 .direction.inbound .icon { color: var(--pine); }
 .direction.outbound .icon { color: #24508f; }
-.calls-table td { height: 58px; }
+.calls-table .direction { font-size: 13px; }
 .calls-table .meta { display: block; }
 .agent-cell { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .kind { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px 1px 5px; border-radius: 4px; font-size: 11.5px; font-weight: 700; letter-spacing: .02em; }
@@ -303,33 +303,50 @@ nav a[aria-current] .icon { color: var(--signal); }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
 th { padding: 8px 12px; font-size: 12px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); white-space: nowrap; }
-td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+td { padding: 6px 12px; height: 44px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 th:first-child, td:first-child { padding-left: 0; }
 th:last-child, td:last-child { padding-right: 0; }
 .numeric { text-align: right; }
-.legend td { height: 44px; }
+.legend td { height: 40px; }
 .filters { display: flex; width: fit-content; gap: 2px; padding: 3px; margin-bottom: 16px; border-radius: 8px; background: #f1eee9; flex-wrap: wrap; }
 .filter { min-height: 30px; padding: 4px 12px; border-radius: 6px; background: transparent; font-weight: 600; color: var(--ink-2); }
 .filter span { font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
 .filter[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(22,24,27,.1); }
 .inbox tbody tr:hover { background: var(--sunk); }
-.inbox td { height: 60px; }
-.subject { display: block; font-weight: 600; }
-.meta { display: flex; gap: 8px; font-size: 12px; color: var(--muted); }
+.inbox td { line-height: 1.35; }
+.subject { display: block; font-weight: 600; font-size: 13.5px; }
+.meta { display: flex; gap: 8px; font-size: 11.5px; color: var(--muted); }
 .queue-tag { display: inline-block; padding: 2px 8px; border-radius: 4px; background: var(--slate-soft); font-size: 12.5px; white-space: nowrap; }
 .show-sm { display: none; }
-.status, .status-select { display: inline-flex; align-items: center; gap: 6px; border-radius: 99px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.status { display: inline-flex; align-items: center; gap: 6px; border-radius: 99px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
 .status { padding: 3px 10px; }
-.status::before, .status-select::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
-.status-select { position: relative; }
-.status-select::before { position: absolute; left: 10px; pointer-events: none; }
-.status-select select { min-width: 108px; min-height: 30px; padding: 3px 8px 3px 23px; border-radius: 99px; border-color: transparent; background: transparent; color: inherit; font-weight: 600; }
-.status-select select:hover:not(:disabled) { border-color: currentColor; }
+.status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
 .is-open { color: var(--signal); background: var(--signal-soft); }
 .is-pending, .is-queued { color: var(--amber); background: var(--amber-soft); }
 .is-closed, .is-ready { color: var(--pine); background: var(--pine-soft); }
 .is-canceled { color: var(--muted); background: var(--slate-soft); }
-.plain-select { min-height: 32px; max-width: 170px; }
+/* A select inside a table cell fills the cell edge to edge with no border, so the cell itself is the control. */
+table td.cell-select { position: relative; padding: 0; }
+.cell-select select {
+  display: block; width: 100%; height: 100%; min-height: 44px; padding: 0 30px 0 12px; border: 0; border-radius: 0;
+  background: transparent;
+  appearance: none; color: inherit; font-weight: 500; cursor: pointer;
+}
+.cell-select select:hover:not(:disabled) { background-color: var(--sunk); }
+.cell-select select:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.cell-select select:disabled { cursor: default; opacity: .6; }
+.bleed td.cell-select:first-child select { padding-left: var(--gutter); }
+.bleed td.cell-select:last-child select { padding-right: calc(var(--gutter) + 18px); }
+/* Chevron drawn in CSS: the app's content security policy blocks data: images. */
+table td.cell-select::after { content: ""; position: absolute; right: 13px; top: 50%; width: 6px; height: 6px; margin-top: -5px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); pointer-events: none; }
+.bleed td.cell-select:last-child::after { right: calc(var(--gutter) + 2px); }
+.cell-select.with-dot select { padding-left: 27px; font-weight: 600; }
+.cell-select.with-dot::before { content: ""; position: absolute; left: 12px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: currentColor; pointer-events: none; }
+.ink-open { color: var(--signal); }
+.ink-pending { color: var(--amber); }
+.ink-closed { color: var(--pine); }
+.members-table tr.inactive td:first-child { opacity: .55; }
+.members-table .check { min-height: 0; }
 
 /* Lists, cards, forms */
 .rows { border-top: 1px solid var(--line); }
@@ -339,8 +356,6 @@ th:last-child, td:last-child { padding-right: 0; }
 .row-main .mono { color: var(--muted); }
 .row-action { font-size: 13px; }
 .members li.inactive .row-main { opacity: .55; }
-.member-form { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; width: 100%; }
-.member-form label:not(.check) { grid-auto-flow: column; align-items: center; gap: 8px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; margin-top: 20px; }
 .card { display: grid; gap: 12px; align-content: start; padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .card > button { justify-self: start; }
@@ -428,6 +443,6 @@ th:last-child, td:last-child { padding-right: 0; }
 }
 @media (pointer: coarse) {
   button, input, select, nav a, .wordmark, .text-action, .picker-option { min-height: 44px; }
-  .status-select select, .filter, .small { min-height: 40px; }
+  .filter, .small { min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; } }
