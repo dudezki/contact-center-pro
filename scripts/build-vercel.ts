@@ -29,7 +29,7 @@ await build({
 // Use the same Node.js major the build runs on, which is the version selected for the project.
 const runtime = `nodejs${process.versions.node.split('.')[0]}.x`;
 await writeFile(`${fn}/.vc-config.json`, JSON.stringify({
-  runtime, handler: 'index.mjs', launcherType: 'Nodejs', shouldAddHelpers: false, supportsResponseStreaming: false,
+  runtime, handler: 'index.mjs', maxDuration: 60, launcherType: 'Nodejs', shouldAddHelpers: false, supportsResponseStreaming: false,
   // A Vercel deployment is a hosted demo with synthetic accounts unless the project sets these to 0.
   environment: {
     DEMO_AUTH: process.env.DEMO_AUTH ?? '1',

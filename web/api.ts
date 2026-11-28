@@ -107,7 +107,7 @@ const messages: Record<string,string> = {
 };
 export class ApiError extends Error {
   constructor(status: number, code: string) {
-    super(messages[code] ?? 'The action could not be completed.');
+    super(messages[code] ?? `The action could not be completed (${code || `HTTP ${status}`}).`);
     this.status = status;
   }
   readonly status: number;

@@ -201,7 +201,15 @@ let lastSimulation = 0;
 let background: Promise<void> | undefined;
 
 // Serverless functions cannot keep timers alive between requests, so on Vercel the export worker and the
-// demo simulator run at most once per interval, before an API request is answered.
+// demo simulator run at most once per interval, alongside API requests. They never delay the response: the
+// work is handed to Vercel's waitUntil, which keeps the function alive until it finishes. With a database in
+// another region, one simulator pass can take several seconds.
+function afterResponse(work: Promise<void>) {
+  const context = (globalThis as { [key: symbol]: { get?: () => { waitUntil?: (p: Promise<unknown>) => void } } | undefined })[
+    Symbol.for('@vercel/request-context')]?.get?.();
+  if (context?.waitUntil) context.waitUntil(work);
+}
+
 async function catchUp() {
   const now = Date.now();
   const exportsDue = now - lastExports >= 1000;
@@ -248,7 +256,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
         console.error('database_unavailable', problem, (error as { code?: string }).code ?? '');
         reject(503, `database_${problem}`);
       });
-      if (serverless) await catchUp();
+      if (serverless) afterResponse(catchUp());
       const value = await api(req, res, path, correlation);
       if (!res.writableEnded) json(res, 200, value);
       return;
