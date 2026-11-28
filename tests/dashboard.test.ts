@@ -223,6 +223,32 @@ test('call center modules, roles and isolation', async () => {
   const renewalDetail = (await call(N + '/campaigns/' + renewal.slug, agent)).data;
   assert.equal(renewalDetail.canEdit, false);
   assert.ok(renewalDetail.contacts.every((item: { phone: string }) => /^•••-•••-\d{4}$/.test(item.phone)));
+  // Campaign setup: agents who work a campaign read its script and persona; only its manager or an admin changes it.
+  assert.equal(renewalDetail.setup.version, 1);
+  assert.equal(renewalDetail.setup.personaName, 'Ava');
+  assert.ok(renewalDetail.setup.companySizes.includes('51-200'));
+  const setupOf = (detail: { setup: Record<string, unknown> }) => { const { updatedBy: _b, updatedAt: _a, ...rest } = detail.setup; return rest; };
+  const renewalSetup = setupOf(renewalDetail);
+  assert.equal((await call(N + '/campaigns/' + renewal.id + '/setup', agent, 'PUT', renewalSetup)).status, 403);
+  assert.equal((await call(N + '/campaigns/' + renewal.id + '/setup', quality, 'PUT', renewalSetup)).status, 403);
+  assert.equal((await call(N + '/campaigns/' + renewal.id + '/setup', manager, 'PUT', renewalSetup)).status, 403, 'not their campaign');
+  const hotlineSetup = setupOf((await call(N + '/campaigns/' + hotlineRow.slug, manager)).data);
+  const setupPath = N + '/campaigns/' + hotlineRow.id + '/setup';
+  for (const bad of [{ personaTone: 'pushy' }, { script: 'x'.repeat(8001) }, { companySizes: ['2-3'] }, { industries: 'Retail' },
+    { objections: [{ objection: 'Too expensive', response: '' }] }, { questions: Array(13).fill('Why?') }, { version: '1' }]) {
+    assert.equal((await call(setupPath, manager, 'PUT', { ...hotlineSetup, ...bad })).status, 400, JSON.stringify(bad).slice(0, 80));
+  }
+  assert.equal((await call(setupPath, manager, 'PUT', { ...hotlineSetup, version: 0 })).status, 409, 'stale version is refused');
+  const savedSetup = (await call(setupPath, manager, 'PUT', { ...hotlineSetup, personaName: '  Billie ', industries: ['Retail', 'Retail', ' '],
+    companySizes: ['5000+', '1-10'], objections: [{ objection: 'Too expensive', response: 'Walk through the invoice line by line.' }] })).data;
+  assert.equal(savedSetup.version, 2);
+  const reread = (await call(N + '/campaigns/' + hotlineRow.slug, manager)).data.setup;
+  assert.equal(reread.personaName, 'Billie');
+  assert.deepEqual(reread.industries, ['Retail']);
+  assert.deepEqual(reread.companySizes, ['1-10', '5000+']);
+  assert.equal(reread.objections.length, 1);
+  assert.equal((await call(setupPath, manager, 'PUT', { ...hotlineSetup, version: 1 })).status, 409, 'someone else saved first');
+  assert.ok([403, 404].includes((await call(B + '/campaigns/' + hotlineRow.id + '/setup', jordan, 'PUT', { ...hotlineSetup, version: 2 })).status));
   assert.equal(renewal.agentMode, 'ai');
   assert.ok(renewal.contacts > renewal.pending && renewal.live >= 1);
   const tech = plan.queues.find((queue: { name: string }) => queue.name === 'Tech support line').id;
