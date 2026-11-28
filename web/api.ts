@@ -212,6 +212,7 @@ const messages: Record<string,string> = {
   assistant_rate_limited: 'That’s a lot of questions in a minute. Wait a moment and ask again.',
   assistant_busy: 'The assistant is busy right now. Try again in a moment.',
   assistant_failed: 'The assistant could not answer just now. Try again.',
+  chat_not_found: 'That chat is no longer saved. It may have been deleted.',
   invalid_messages: 'That message is too long. Shorten it or start a new chat.',
   invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.',
   secret_storage_unavailable: 'This server cannot store API keys yet. Set INTEGRATIONS_SECRET in its environment and redeploy.',
