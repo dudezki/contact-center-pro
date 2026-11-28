@@ -40,6 +40,24 @@ The Campaigns page (`campaigns` module, Enterprise v2, requires the Call dashboa
 | Inbound | Puts a published number on a queue. Callers dial in and wait in the queue; nothing is dialed out. Calls the queue receives while the campaign is running belong to it. | Queue that answers, the number callers dial, and who answers: AI agents, human agents, or both. |
 | Outbound | Dials the people on a CRM prospect list in bulk at a set pace. | Who dials (AI dialer, human agents, or humans first with AI overflow), the AI agent that dials, lines at once (1 to 20), and the prospect list. |
 
+Campaigns sit on their own in the sidebar, between CRM and Operations, because a campaign spans both. Each campaign opens its own page at `/workspaces/<workspace>/campaigns/<campaign>` with three views:
+
+- **Overview:** live calls and results, plus type, who dials or answers, queue, manager and staffing.
+- **Contacts:** the CRM people on an outbound campaign with their dialing status, attempts and lead status (numbers masked). The campaign manager can add more people from CRM contacts here, and the Contacts page has a bulk Add to campaign action.
+- **Team:** the campaign manager, the teams and the individual agents who work it. Teams can be created here.
+
+**Ownership and staffing:**
+
+| Who | Can do |
+| --- | --- |
+| Admins | Change any campaign and hand a campaign to another manager. |
+| Managers | Create campaigns, which they then manage. Change status, contacts and staffing only on campaigns they manage. |
+| Supervisors | See every campaign. |
+| Agents | See only the campaigns they work, directly or through a team, read-only. |
+| Quality analysts | No access. |
+
+Human calls for a campaign go only to its assigned agents and teams; with nobody assigned, any available agent can take them. AI agents are not affected. Teams, team members and campaign assignments are tenant-scoped under row-level security, and tenant-aware foreign keys reject cross-tenant references.
+
 When an outbound campaign is created it copies its prospect list, leaving out anyone marked do not call. Campaigns start as drafts. Status moves Draft → Running ⇄ Paused → Completed, and Completed is final. An outbound campaign needs contacts left to dial before it can run, and a queue can have only one running inbound campaign. Every create and status change is audited.
 
 With `DEMO_SIMULATION=1`, running outbound campaigns dial pending contacts up to their line limit. An AI dialer runs every line at once, and human agents dial only when they are Available. About a quarter of attempts go unanswered, and an unreached contact is tried once more before it is marked No answer. Answered calls create or advance a lead. A campaign completes itself when no contacts are left. Inbound calls to a queue with a running campaign are tagged with it and are answered only by the agent type the campaign allows.

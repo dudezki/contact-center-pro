@@ -4,6 +4,24 @@
 -- Answered outbound calls generate leads.
 BEGIN;
 
+-- Teams group agents so a campaign can be staffed by a whole team at once.
+CREATE TABLE dashboard.teams (
+    tenant_id uuid NOT NULL REFERENCES dashboard.tenants,
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    name text NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 60),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, id)
+);
+CREATE UNIQUE INDEX teams_name ON dashboard.teams (tenant_id, lower(name));
+CREATE TABLE dashboard.team_members (
+    tenant_id uuid NOT NULL,
+    team_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    PRIMARY KEY (tenant_id, team_id, user_id),
+    FOREIGN KEY (tenant_id, team_id) REFERENCES dashboard.teams,
+    FOREIGN KEY (tenant_id, user_id) REFERENCES dashboard.memberships
+);
+
 CREATE TABLE dashboard.campaigns (
     tenant_id uuid NOT NULL REFERENCES dashboard.tenants,
     id uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -19,10 +37,13 @@ CREATE TABLE dashboard.campaigns (
     prospect_list_id uuid,
     ai_agent_id uuid,
     pacing smallint CHECK (pacing BETWEEN 1 AND 20),
+    -- The manager accountable for the campaign. Managers change only the campaigns they manage.
+    manager_id uuid NOT NULL,
     created_by uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, id),
+    FOREIGN KEY (tenant_id, manager_id) REFERENCES dashboard.memberships,
     FOREIGN KEY (tenant_id, queue_id) REFERENCES dashboard.queues,
     FOREIGN KEY (tenant_id, ai_agent_id) REFERENCES dashboard.ai_agents,
     FOREIGN KEY (tenant_id, prospect_list_id) REFERENCES dashboard.prospect_lists,
@@ -34,6 +55,24 @@ CREATE TABLE dashboard.campaigns (
 -- A queue answers for one live inbound campaign at a time.
 CREATE UNIQUE INDEX campaigns_one_live_inbound ON dashboard.campaigns (tenant_id, queue_id)
     WHERE direction = 'inbound' AND status = 'active';
+
+-- Who works a campaign: individual agents and whole teams. With nobody assigned, any available agent may.
+CREATE TABLE dashboard.campaign_agents (
+    tenant_id uuid NOT NULL,
+    campaign_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    PRIMARY KEY (tenant_id, campaign_id, user_id),
+    FOREIGN KEY (tenant_id, campaign_id) REFERENCES dashboard.campaigns,
+    FOREIGN KEY (tenant_id, user_id) REFERENCES dashboard.memberships
+);
+CREATE TABLE dashboard.campaign_teams (
+    tenant_id uuid NOT NULL,
+    campaign_id uuid NOT NULL,
+    team_id uuid NOT NULL,
+    PRIMARY KEY (tenant_id, campaign_id, team_id),
+    FOREIGN KEY (tenant_id, campaign_id) REFERENCES dashboard.campaigns,
+    FOREIGN KEY (tenant_id, team_id) REFERENCES dashboard.teams
+);
 
 -- The people an outbound campaign dials, copied from its prospect list when it is created,
 -- leaving out anyone marked do not call.
@@ -82,6 +121,24 @@ ALTER TABLE dashboard.leads ENABLE ROW LEVEL SECURITY;
 CREATE POLICY lead_scope ON dashboard.leads TO dashboard_tenant
     USING (tenant_id = nullif(current_setting('dashboard.tenant_id', true), '')::uuid);
 GRANT SELECT, INSERT, UPDATE ON dashboard.leads TO dashboard_tenant;
+
+ALTER TABLE dashboard.teams ENABLE ROW LEVEL SECURITY;
+ALTER TABLE dashboard.team_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE dashboard.campaign_agents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE dashboard.campaign_teams ENABLE ROW LEVEL SECURITY;
+CREATE POLICY team_scope ON dashboard.teams TO dashboard_tenant
+    USING (tenant_id = nullif(current_setting('dashboard.tenant_id', true), '')::uuid);
+CREATE POLICY team_member_scope ON dashboard.team_members TO dashboard_tenant
+    USING (tenant_id = nullif(current_setting('dashboard.tenant_id', true), '')::uuid);
+CREATE POLICY campaign_agent_scope ON dashboard.campaign_agents TO dashboard_tenant
+    USING (tenant_id = nullif(current_setting('dashboard.tenant_id', true), '')::uuid);
+CREATE POLICY campaign_team_scope ON dashboard.campaign_teams TO dashboard_tenant
+    USING (tenant_id = nullif(current_setting('dashboard.tenant_id', true), '')::uuid);
+GRANT SELECT, INSERT ON dashboard.teams TO dashboard_tenant;
+GRANT SELECT, INSERT ON dashboard.team_members TO dashboard_tenant;
+-- Reassigning a campaign replaces its agent and team rows.
+GRANT SELECT, INSERT, DELETE ON dashboard.campaign_agents TO dashboard_tenant;
+GRANT SELECT, INSERT, DELETE ON dashboard.campaign_teams TO dashboard_tenant;
 
 ALTER TABLE dashboard.campaigns ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dashboard.campaign_contacts ENABLE ROW LEVEL SECURITY;

@@ -19,11 +19,19 @@ export type Reviewable = { id: string; subject: string; queue: string; channel: 
 export type Campaign = {
   id: string; name: string; direction: 'inbound' | 'outbound'; status: 'draft' | 'active' | 'paused' | 'completed';
   agentMode: 'ai' | 'human' | 'blended'; number: string | null; pacing: number | null; queueId: string; queue: string;
-  aiAgent: string | null; prospectList: string | null; createdBy: string; createdAt: string;
+  aiAgent: string | null; prospectList: string | null; createdBy: string; createdAt: string; manager: string; agents: number; teams: string[]; canEdit: boolean;
   contacts: number; pending: number; dialing: number; connected: number; noAnswer: number;
   calls: number; live: number; answered: number; abandoned: number; ai: number; avgWait: number | null; avgTalk: number | null;
 };
 export type CampaignBoard = { canManage: boolean; campaigns: Campaign[]; queues: { id: string; name: string }[]; aiAgents: { id: string; name: string; purpose: string }[]; prospectLists: { id: string; name: string; callable: number }[] };
+export type PersonRef = { id: string; name: string };
+export type CampaignContact = { id: string; personId: string; name: string; company: string | null; phone: string; status: string; attempts: number; updatedAt: string; leadStatus: LeadStatus | null };
+export type CampaignDetail = {
+  campaign: { id: string; name: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; agentMode: Campaign['agentMode']; number: string | null; pacing: number | null;
+    queue: string; aiAgent: string | null; prospectList: string | null; createdAt: string; manager: PersonRef; managerId: string };
+  canEdit: boolean; canChangeManager: boolean; agents: PersonRef[]; teams: string[]; contacts: CampaignContact[];
+  options: { managers: PersonRef[]; agents: PersonRef[]; teams: { id: string; name: string; members: string[] }[] };
+};
 export type Segment = 'consumer' | 'small_business' | 'enterprise';
 export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'converted' | 'lost';
 export type Person = {
@@ -83,6 +91,12 @@ const messages: Record<string,string> = {
   no_contacts: 'This campaign has no contacts left to dial.',
   queue_in_use: 'Another live inbound campaign already uses this queue. Pause it first.',
   campaign_not_found: 'That campaign no longer exists.',
+  not_campaign_manager: 'Only this campaign’s manager or an admin can change it.',
+  invalid_manager: 'Choose an active manager or admin.',
+  invalid_agents: 'Choose active agents from this workspace.',
+  invalid_teams: 'Choose teams from this workspace.',
+  inbound_has_no_contacts: 'Inbound campaigns receive calls, so they have no contact list.',
+  team_exists: 'A team with that name already exists.',
   invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.'
 };
 export class ApiError extends Error {

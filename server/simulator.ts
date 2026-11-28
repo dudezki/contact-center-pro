@@ -37,25 +37,30 @@ async function tick(db: Client, tenant: string) {
   const { rows: bots } = await db.query(`SELECT a.id FROM dashboard.ai_agents a WHERE a.tenant_id = $1 AND a.active
       AND NOT EXISTS (SELECT FROM dashboard.calls c WHERE c.tenant_id = a.tenant_id AND c.ai_agent_id = a.id AND c.status IN ${live})`, [tenant]);
   const free = { human: humans.map((row) => row.id as string), ai: bots.map((row) => row.id as string) };
-  const take = (allowed: readonly ('human' | 'ai')[] = ['human', 'ai']): { kind: 'human' | 'ai'; id: string } | undefined => {
-    const kinds = allowed.filter((kind) => free[kind].length);
+  // A campaign with assigned agents or teams routes human work only to them.
+  const take = (allowed: readonly ('human' | 'ai')[] = ['human', 'ai'], staff?: Set<string>): { kind: 'human' | 'ai'; id: string } | undefined => {
+    const pool = (kind: 'human' | 'ai') => kind === 'human' && staff ? free.human.filter((id) => staff.has(id)) : free[kind];
+    const kinds = allowed.filter((kind) => pool(kind).length);
     if (!kinds.length) return undefined;
     const kind = pick(kinds);
-    return { kind, id: free[kind].splice(Math.floor(Math.random() * free[kind].length), 1)[0] };
+    const id = pick(pool(kind));
+    free[kind].splice(free[kind].indexOf(id), 1);
+    return { kind, id };
   };
   const assign = (agent: { kind: 'human' | 'ai'; id: string }) => agent.kind === 'human' ? [agent.id, null] : [null, agent.id];
 
   const allowedFor = (mode: string | null) => mode === 'ai' ? ['ai'] as const : mode === 'human' ? ['human'] as const : undefined;
 
-  await campaignsTick(db, tenant, take);
+  const staffing = await staffOf(db, tenant);
+  await campaignsTick(db, tenant, take, staffing);
 
   // Route waiting calls, oldest first. An inbound campaign decides who may answer its calls.
-  const { rows: waiting } = await db.query(`SELECT c.id, k.agent_mode FROM dashboard.calls c
+  const { rows: waiting } = await db.query(`SELECT c.id, c.campaign_id, k.agent_mode FROM dashboard.calls c
     LEFT JOIN dashboard.campaigns k ON (k.tenant_id, k.id) = (c.tenant_id, c.campaign_id)
     WHERE c.tenant_id = $1 AND c.status = 'queued' ORDER BY c.created_at`, [tenant]);
   for (const call of waiting) {
     if (Math.random() < 0.35) continue;
-    const agent = take(allowedFor(call.agent_mode));
+    const agent = take(allowedFor(call.agent_mode), call.campaign_id ? staffing.get(call.campaign_id) : undefined);
     if (!agent && call.agent_mode) continue;
     if (!agent) break;
     await db.query(`UPDATE dashboard.calls SET status = 'ringing', agent_kind = $3, human_id = $4, ai_agent_id = $5
@@ -81,10 +86,20 @@ async function tick(db: Client, tenant: string) {
   }
 }
 
-type Take = (allowed?: readonly ('human' | 'ai')[]) => { kind: 'human' | 'ai'; id: string } | undefined;
+type Take = (allowed?: readonly ('human' | 'ai')[], staff?: Set<string>) => { kind: 'human' | 'ai'; id: string } | undefined;
+
+// The humans assigned to each campaign, directly or through a team. Campaigns with nobody assigned are left out.
+async function staffOf(db: Client, tenant: string) {
+  const { rows } = await db.query(`SELECT campaign_id, user_id FROM dashboard.campaign_agents WHERE tenant_id = $1
+    UNION SELECT t.campaign_id, tm.user_id FROM dashboard.campaign_teams t
+    JOIN dashboard.team_members tm ON (tm.tenant_id, tm.team_id) = (t.tenant_id, t.team_id) WHERE t.tenant_id = $1`, [tenant]);
+  const staff = new Map<string, Set<string>>();
+  for (const row of rows) staff.set(row.campaign_id, (staff.get(row.campaign_id) ?? new Set()).add(row.user_id));
+  return staff;
+}
 
 // Outbound campaigns: settle finished attempts, then dial pending contacts up to each campaign's pacing.
-async function campaignsTick(db: Client, tenant: string, take: Take) {
+async function campaignsTick(db: Client, tenant: string, take: Take, staffing: Map<string, Set<string>>) {
   // An answered campaign call makes the person a lead, or moves their new lead to contacted.
   await db.query(`INSERT INTO dashboard.leads (tenant_id, person_id, status, source, campaign_id)
     SELECT DISTINCT ON (k.person_id) k.tenant_id, k.person_id, 'contacted', 'outbound_campaign', k.campaign_id FROM dashboard.campaign_contacts k
@@ -108,7 +123,7 @@ async function campaignsTick(db: Client, tenant: string, take: Take) {
   for (const campaign of running) {
     for (let line = campaign.lines; line < campaign.pacing; line++) {
       // An AI dialer runs many lines at once; a human takes one call at a time.
-      const human = campaign.agent_mode !== 'ai' ? take(['human']) : undefined;
+      const human = campaign.agent_mode !== 'ai' ? take(['human'], staffing.get(campaign.id)) : undefined;
       if (!human && campaign.agent_mode === 'human') break;
       const agent = human ?? { kind: 'ai' as const, id: campaign.ai_agent_id as string };
       const { rows: [contact] } = await db.query(`SELECT k.id, ${maskSql('p.phone')} AS phone FROM dashboard.campaign_contacts k

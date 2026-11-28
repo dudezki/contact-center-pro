@@ -1,20 +1,50 @@
 // Calling campaigns. Inbound campaigns put a published number on a queue and only receive calls.
 // Outbound campaigns dial the people on a CRM prospect list in bulk through AI agents, human agents or both.
+// A campaign spans CRM and Operations: it has a manager, the agents and teams who work it, and the
+// CRM contacts it dials. Admins change any campaign; managers change only the ones they manage;
+// agents see only the campaigns they are assigned to, directly or through a team.
 // Authorization goes through policy.context; tenant rows are read under the tenant-scoped role.
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
+import { maskSql } from './crm.ts';
 import { context, uuid } from './policy.ts';
 
 const modes = ['ai', 'human', 'blended'] as const;
 const live = "('ringing', 'active', 'hold', 'wrap_up')";
 const text = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max + 1) : '';
+const maxBatch = 300;
+
+// Members with their role, read under the control role because user names live outside tenant scope.
+async function roster(db: Client, tenant: string) {
+  const { rows } = await db.query(`SELECT m.user_id AS id, u.subject, m.role, m.active FROM dashboard.memberships m
+    JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1 ORDER BY u.subject`, [tenant]);
+  return rows as { id: string; subject: string; role: string; active: boolean }[];
+}
+
+// Campaigns an agent works: assigned directly or through one of their teams.
+const assignedTo = (campaign: string, user: string) => `(EXISTS (SELECT FROM dashboard.campaign_agents x
+    WHERE (x.tenant_id, x.campaign_id) = (${campaign}.tenant_id, ${campaign}.id) AND x.user_id = ${user})
+  OR EXISTS (SELECT FROM dashboard.campaign_teams t JOIN dashboard.team_members tm ON (tm.tenant_id, tm.team_id) = (t.tenant_id, t.team_id)
+    WHERE (t.tenant_id, t.campaign_id) = (${campaign}.tenant_id, ${campaign}.id) AND tm.user_id = ${user}))`;
+
+// Locks a campaign for a change and checks the actor may change it.
+async function editable(db: Client, tenant: string, actor: Actor, role: string, id: string) {
+  const { rows: [campaign] } = await db.query(`SELECT direction, status, queue_id, manager_id FROM dashboard.campaigns
+    WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenant, id]);
+  if (!campaign) reject(404, 'campaign_not_found');
+  if (role !== 'admin' && campaign.manager_id !== actor.id) reject(403, 'not_campaign_manager');
+  return campaign as { direction: string; status: string; queue_id: string; manager_id: string };
+}
 export async function campaigns(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'campaigns');
-  const { rows: people } = await db.query(`SELECT m.user_id AS id, u.subject FROM dashboard.memberships m
-    JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1`, [tenant]);
-  const names = new Map(people.map((row) => [row.id as string, row.subject as string]));
+  const names = new Map((await roster(db, tenant)).map((row) => [row.id, row.subject]));
   await enterTenant(db, tenant);
+  const agentOnly = workspace.role === 'agent';
   const { rows } = await db.query(`SELECT c.id, c.name, c.direction, c.status, c.agent_mode AS "agentMode", c.number, c.pacing,
-      q.id AS "queueId", q.name AS queue, a.name AS "aiAgent", pl.name AS "prospectList", c.created_by AS "createdBy", c.created_at AS "createdAt",
+      q.id AS "queueId", q.name AS queue, a.name AS "aiAgent", pl.name AS "prospectList", c.created_by AS "createdBy", c.created_at AS "createdAt", c.manager_id AS "managerId",
+      (SELECT count(*)::int FROM dashboard.campaign_agents x WHERE (x.tenant_id, x.campaign_id) = (c.tenant_id, c.id)) AS agents,
+      (SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}') FROM dashboard.campaign_teams ct
+        JOIN dashboard.teams t ON (t.tenant_id, t.id) = (ct.tenant_id, ct.team_id)
+        WHERE (ct.tenant_id, ct.campaign_id) = (c.tenant_id, c.id)) AS teams,
       coalesce(k.total, 0) AS contacts, coalesce(k.pending, 0) AS pending, coalesce(k.connected, 0) AS connected,
       coalesce(k.no_answer, 0) AS "noAnswer", coalesce(k.dialing, 0) AS dialing,
       coalesce(s.calls, 0) AS calls, coalesce(s.live, 0) AS live, coalesce(s.answered, 0) AS answered,
@@ -34,8 +64,8 @@ export async function campaigns(db: Client, tenant: string, actor: Actor) {
         round(avg(extract(epoch FROM answered_at - created_at)) FILTER (WHERE answered_at IS NOT NULL))::int AS avg_wait,
         round(avg(extract(epoch FROM ended_at - answered_at)) FILTER (WHERE answered_at IS NOT NULL AND ended_at IS NOT NULL))::int AS avg_talk
       FROM dashboard.calls WHERE tenant_id = c.tenant_id AND campaign_id = c.id) s ON true
-    WHERE c.tenant_id = $1
-    ORDER BY c.status = 'completed', c.created_at DESC`, [tenant]);
+    WHERE c.tenant_id = $1 AND ($2::boolean IS FALSE OR ${assignedTo('c', '$3::uuid')})
+    ORDER BY c.status = 'completed', c.created_at DESC`, [tenant, agentOnly, actor.id]);
   const { rows: queues } = await db.query('SELECT id, name FROM dashboard.queues WHERE tenant_id = $1 ORDER BY name', [tenant]);
   const { rows: prospectLists } = await db.query(`SELECT l.id, l.name, count(p.id) FILTER (WHERE NOT p.do_not_call)::int AS callable
     FROM dashboard.prospect_lists l
@@ -46,13 +76,23 @@ export async function campaigns(db: Client, tenant: string, actor: Actor) {
     WHERE tenant_id = $1 AND active ORDER BY name`, [tenant]);
   return {
     canManage: workspace.permissions.includes('campaign_manage'),
-    campaigns: rows.map(({ createdBy, ...row }) => ({ ...row, createdBy: names.get(createdBy) ?? 'Former member' })),
-    queues, aiAgents, prospectLists
+    campaigns: rows.map(({ createdBy, managerId, ...row }) => ({
+      ...row, createdBy: names.get(createdBy) ?? 'Former member', manager: names.get(managerId) ?? 'Former member',
+      canEdit: workspace.permissions.includes('campaign_manage') && (workspace.role === 'admin' || managerId === actor.id)
+    })),
+    // Setup options are for people who create campaigns; prospect list names are CRM data.
+    ...(workspace.permissions.includes('campaign_manage') ? { queues, aiAgents, prospectLists } : { queues: [], aiAgents: [], prospectLists: [] })
   };
 }
 
 export async function createCampaign(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
-  await context(db, tenant, actor.id, 'campaign_manage');
+  const workspace = await context(db, tenant, actor.id, 'campaign_manage');
+  // Admins may name any manager; a manager always manages the campaigns they create.
+  const manager = workspace.role === 'admin' && body.managerId ? uuid(body.managerId) : actor.id;
+  if (manager !== actor.id) {
+    const person = (await roster(db, tenant)).find((row) => row.id === manager);
+    if (!person?.active || !['admin', 'manager'].includes(person.role)) reject(400, 'invalid_manager');
+  }
   const name = text(body.name, 80);
   if (!name || name.length > 80) reject(400, 'invalid_name');
   const direction = body.direction;
@@ -85,9 +125,9 @@ export async function createCampaign(db: Client, tenant: string, actor: Actor, b
     if (!rowCount) reject(400, 'invalid_prospect_list');
   }
   const { rows: [row] } = await db.query(`INSERT INTO dashboard.campaigns
-      (tenant_id, name, direction, queue_id, agent_mode, number, ai_agent_id, pacing, prospect_list_id, created_by)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, status`,
-    [tenant, name, direction, queue, mode, number, aiAgent, pacing, list, actor.id]);
+      (tenant_id, name, direction, queue_id, agent_mode, number, ai_agent_id, pacing, prospect_list_id, created_by, manager_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, status`,
+    [tenant, name, direction, queue, mode, number, aiAgent, pacing, list, actor.id, manager]);
   // Snapshot the list now, leaving out anyone marked do not call.
   const { rowCount: contacts } = list ? await db.query(`INSERT INTO dashboard.campaign_contacts (tenant_id, campaign_id, person_id)
     SELECT m.tenant_id, $2, m.person_id FROM dashboard.prospect_list_members m
@@ -103,13 +143,11 @@ const transitions: Record<string, string[]> = {
 };
 
 export async function updateCampaign(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
-  await context(db, tenant, actor.id, 'campaign_manage');
+  const workspace = await context(db, tenant, actor.id, 'campaign_manage');
   const status = body.status;
   if (typeof status !== 'string' || !Object.hasOwn(transitions, status)) reject(400, 'invalid_status');
   await enterTenant(db, tenant);
-  const { rows: [campaign] } = await db.query(`SELECT direction, status, queue_id FROM dashboard.campaigns
-    WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenant, id]);
-  if (!campaign) reject(404, 'campaign_not_found');
+  const campaign = await editable(db, tenant, actor, workspace.role, id);
   if (!transitions[status as string].includes(campaign.status)) reject(409, 'invalid_transition');
   if (status === 'active' && campaign.direction === 'outbound') {
     const { rowCount } = await db.query(`SELECT 1 FROM dashboard.campaign_contacts
@@ -125,4 +163,117 @@ export async function updateCampaign(db: Client, tenant: string, actor: Actor, i
   await enterControl(db);
   await audit(db, actor.id, tenant, 'campaign.' + status, correlation, id);
   return { id, status };
+}
+
+// One campaign with its staffing and contacts. Agents may open only campaigns they work.
+export async function campaignDetail(db: Client, tenant: string, actor: Actor, id: string) {
+  const workspace = await context(db, tenant, actor.id, 'campaigns');
+  const members = await roster(db, tenant);
+  const names = new Map(members.map((row) => [row.id, row.subject]));
+  await enterTenant(db, tenant);
+  const { rows: [campaign] } = await db.query(`SELECT c.id, c.name, c.direction, c.status, c.agent_mode AS "agentMode", c.number, c.pacing,
+      q.name AS queue, a.name AS "aiAgent", pl.name AS "prospectList", c.manager_id AS "managerId", c.created_at AS "createdAt"
+    FROM dashboard.campaigns c
+    JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
+    LEFT JOIN dashboard.ai_agents a ON (a.tenant_id, a.id) = (c.tenant_id, c.ai_agent_id)
+    LEFT JOIN dashboard.prospect_lists pl ON (pl.tenant_id, pl.id) = (c.tenant_id, c.prospect_list_id)
+    WHERE c.tenant_id = $1 AND c.id = $2 AND ($3::boolean IS FALSE OR ${assignedTo('c', '$4::uuid')})`,
+    [tenant, id, workspace.role === 'agent', actor.id]);
+  if (!campaign) reject(404, 'campaign_not_found');
+  const { rows: agents } = await db.query('SELECT user_id AS id FROM dashboard.campaign_agents WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
+  const { rows: assignedTeams } = await db.query('SELECT team_id AS id FROM dashboard.campaign_teams WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
+  const { rows: teams } = await db.query(`SELECT t.id, t.name, coalesce(array_agg(tm.user_id) FILTER (WHERE tm.user_id IS NOT NULL), '{}') AS members
+    FROM dashboard.teams t LEFT JOIN dashboard.team_members tm ON (tm.tenant_id, tm.team_id) = (t.tenant_id, t.id)
+    WHERE t.tenant_id = $1 GROUP BY t.tenant_id, t.id ORDER BY t.name`, [tenant]);
+  // Contacts show a masked number: the full phone stays on the CRM Contacts page.
+  const { rows: contacts } = await db.query(`SELECT k.id, p.id AS "personId", p.full_name AS name, p.company, ${maskSql('p.phone')} AS phone,
+      k.status, k.attempts, k.updated_at AS "updatedAt", l.status AS "leadStatus"
+    FROM dashboard.campaign_contacts k
+    JOIN dashboard.people p ON (p.tenant_id, p.id) = (k.tenant_id, k.person_id)
+    LEFT JOIN dashboard.leads l ON (l.tenant_id, l.person_id) = (p.tenant_id, p.id) AND l.status IN ('new', 'contacted', 'qualified')
+    WHERE k.tenant_id = $1 AND k.campaign_id = $2
+    ORDER BY k.status = 'pending', k.updated_at DESC, p.full_name LIMIT 1000`, [tenant, id]);
+  const { managerId, ...rest } = campaign;
+  const person = (userId: string) => ({ id: userId, name: names.get(userId) ?? 'Former member' });
+  return {
+    campaign: { ...rest, manager: person(managerId), managerId },
+    canEdit: workspace.permissions.includes('campaign_manage') && (workspace.role === 'admin' || managerId === actor.id),
+    canChangeManager: workspace.role === 'admin',
+    agents: agents.map((row) => person(row.id)),
+    teams: assignedTeams.map((row) => row.id as string),
+    contacts,
+    options: {
+      managers: members.filter((row) => row.active && ['admin', 'manager'].includes(row.role)).map((row) => person(row.id)),
+      agents: members.filter((row) => row.active && row.role === 'agent').map((row) => person(row.id)),
+      teams: teams.map((team) => ({ id: team.id, name: team.name, members: (team.members as string[]).map((member) => names.get(member) ?? 'Former member') }))
+    }
+  };
+}
+
+const ids = (value: unknown, code: string) => {
+  if (!Array.isArray(value) || value.length > maxBatch) return reject(400, code);
+  return [...new Set(value.map(uuid))];
+};
+
+// Replaces who manages and works a campaign.
+export async function assignCampaign(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+  const workspace = await context(db, tenant, actor.id, 'campaign_manage');
+  const agents = ids(body.agentIds, 'invalid_agents');
+  const teams = ids(body.teamIds, 'invalid_teams');
+  const members = await roster(db, tenant);
+  const active = (userId: string, roles: string[]) => members.some((row) => row.id === userId && row.active && roles.includes(row.role));
+  if (!agents.every((agent) => active(agent, ['agent']))) reject(400, 'invalid_agents');
+  await enterTenant(db, tenant);
+  const campaign = await editable(db, tenant, actor, workspace.role, id);
+  const manager = body.managerId ? uuid(body.managerId) : campaign.manager_id;
+  if (manager !== campaign.manager_id) {
+    if (workspace.role !== 'admin') reject(403, 'not_campaign_manager');
+    if (!active(manager, ['admin', 'manager'])) reject(400, 'invalid_manager');
+  }
+  const { rows: [{ found }] } = await db.query('SELECT count(*)::int AS found FROM dashboard.teams WHERE tenant_id = $1 AND id = ANY($2::uuid[])', [tenant, teams]);
+  if (found !== teams.length) reject(400, 'invalid_teams');
+  await db.query('UPDATE dashboard.campaigns SET manager_id = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2', [tenant, id, manager]);
+  await db.query('DELETE FROM dashboard.campaign_agents WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
+  await db.query('DELETE FROM dashboard.campaign_teams WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
+  await db.query('INSERT INTO dashboard.campaign_agents (tenant_id, campaign_id, user_id) SELECT $1, $2, unnest($3::uuid[])', [tenant, id, agents]);
+  await db.query('INSERT INTO dashboard.campaign_teams (tenant_id, campaign_id, team_id) SELECT $1, $2, unnest($3::uuid[])', [tenant, id, teams]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'campaign.assign', correlation, id);
+  return { id, managerId: manager, agents: agents.length, teams: teams.length };
+}
+
+// Adds CRM contacts to an outbound campaign, leaving out people marked do not call and people already on it.
+export async function addCampaignContacts(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+  const workspace = await context(db, tenant, actor.id, 'campaign_manage');
+  const people = ids(body.personIds, 'invalid_people');
+  if (!people.length) reject(400, 'invalid_people');
+  await enterTenant(db, tenant);
+  const campaign = await editable(db, tenant, actor, workspace.role, id);
+  if (campaign.direction !== 'outbound') reject(409, 'inbound_has_no_contacts');
+  if (campaign.status === 'completed') reject(409, 'invalid_transition');
+  const { rows: [{ found }] } = await db.query('SELECT count(*)::int AS found FROM dashboard.people WHERE tenant_id = $1 AND id = ANY($2::uuid[])', [tenant, people]);
+  if (found !== people.length) reject(400, 'invalid_people');
+  const { rowCount } = await db.query(`INSERT INTO dashboard.campaign_contacts (tenant_id, campaign_id, person_id)
+    SELECT p.tenant_id, $2, p.id FROM dashboard.people p WHERE p.tenant_id = $1 AND p.id = ANY($3::uuid[]) AND NOT p.do_not_call
+    ON CONFLICT (tenant_id, campaign_id, person_id) DO NOTHING`, [tenant, id, people]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'campaign.contacts.add', correlation, id);
+  return { added: rowCount ?? 0, skipped: people.length - (rowCount ?? 0) };
+}
+
+export async function createTeam(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+  await context(db, tenant, actor.id, 'campaign_manage');
+  const name = text(body.name, 60);
+  if (!name || name.length > 60) reject(400, 'invalid_name');
+  const members = ids(body.memberIds, 'invalid_agents');
+  const roster_ = await roster(db, tenant);
+  if (!members.every((member) => roster_.some((row) => row.id === member && row.active && row.role === 'agent'))) reject(400, 'invalid_agents');
+  await enterTenant(db, tenant);
+  const { rows: [existing] } = await db.query('SELECT 1 FROM dashboard.teams WHERE tenant_id = $1 AND lower(name) = lower($2)', [tenant, name]);
+  if (existing) reject(409, 'team_exists');
+  const { rows: [team] } = await db.query('INSERT INTO dashboard.teams (tenant_id, name) VALUES ($1, $2) RETURNING id', [tenant, name]);
+  await db.query('INSERT INTO dashboard.team_members (tenant_id, team_id, user_id) SELECT $1, $2, unnest($3::uuid[])', [tenant, team.id, members]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'team.create', correlation, team.id);
+  return { id: team.id as string, members: members.length };
 }

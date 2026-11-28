@@ -175,8 +175,8 @@ try {
 
     // Campaigns: an inbound hotline on the billing queue, an AI renewal drive that is dialing, and a human draft.
     const campaign = async (name: string, direction: string, status: string, queue: string, mode: string, number: string | null, bot: string | null, pacing: number | null, prospects: string | null, by: string) =>
-      (await db.query(`INSERT INTO dashboard.campaigns (tenant_id,name,direction,status,queue_id,agent_mode,number,ai_agent_id,pacing,prospect_list_id,created_by,created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()-interval '2 days') RETURNING id`, [ns,name,direction,status,queue,mode,number,bot,pacing,prospects,users[by]])).rows[0].id as string;
+      (await db.query(`INSERT INTO dashboard.campaigns (tenant_id,name,direction,status,queue_id,agent_mode,number,ai_agent_id,pacing,prospect_list_id,created_by,manager_id,created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,now()-interval '2 days') RETURNING id`, [ns,name,direction,status,queue,mode,number,bot,pacing,prospects,users[by]])).rows[0].id as string;
     const hotline = await campaign('Billing hotline','inbound','active',queueIds[0],'blended','+1 (555) 010-2400',null,null,null,'ns-manager');
     await campaign('After-hours tech line','inbound','paused',queueIds[2],'ai','+1 (555) 010-2477',null,null,null,'ns-manager');
     const renewals = await campaign('Plan renewal reminders','outbound','active',queueIds[1],'ai',null,bots[1],4,businessList,'ns-admin');
@@ -187,6 +187,16 @@ try {
         WHERE m.tenant_id=$1 AND m.list_id=$3 AND NOT p.do_not_call ORDER BY p.created_at`, [ns,id,prospects]);
     }
     await db.query(`UPDATE dashboard.calls SET campaign_id=$2 WHERE tenant_id=$1 AND queue_id=$3 AND direction='inbound'`, [ns,hotline,queueIds[0]]);
+    // Staffing: two teams, a team on each running campaign, and named agents on the draft.
+    const team = async (name: string, members: string[]) => {
+      const { rows: [created] } = await db.query('INSERT INTO dashboard.teams (tenant_id,name) VALUES ($1,$2) RETURNING id', [ns,name]);
+      await db.query('INSERT INTO dashboard.team_members (tenant_id,team_id,user_id) SELECT $1,$2,unnest($3::uuid[])', [ns,created.id,members.map((user) => users[user])]);
+      return created.id as string;
+    };
+    const renewalsTeam = await team('Renewals squad', ['ns-agent','maya.reyes']);
+    const billingTeam = await team('Billing desk', ['leo.tan','ana.cruz']);
+    await db.query('INSERT INTO dashboard.campaign_teams (tenant_id,campaign_id,team_id) VALUES ($1,$2,$3),($1,$4,$5)', [ns,hotline,billingTeam,renewals,renewalsTeam]);
+    await db.query('INSERT INTO dashboard.campaign_agents (tenant_id,campaign_id,user_id) VALUES ($1,$2,$3),($1,$2,$4)', [ns,winback,users['ns-agent'],users['maya.reyes']]);
     // The renewal drive has already dialed part of its list: link its calls to the first contacts.
     const { rows: renewalCalls } = await db.query(`SELECT id, status, answered_at IS NOT NULL AS answered FROM dashboard.calls
       WHERE tenant_id=$1 AND direction='outbound' AND ai_agent_id=$2 ORDER BY created_at`, [ns,bots[1]]);

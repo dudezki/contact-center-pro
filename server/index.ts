@@ -7,7 +7,7 @@ import { accept, cancelBootstrap, invite, membership, platformGrants, provision,
 import { audit, HttpError, pool, reject, transaction, verifyRuntime } from './db.ts';
 import { context, platform, uuid } from './policy.ts';
 import { barge, calls, evaluate, performance, quality, setState } from './callcenter.ts';
-import { campaigns, createCampaign, updateCampaign } from './campaigns.ts';
+import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, updateCampaign } from './campaigns.ts';
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
@@ -96,7 +96,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'DELETE' && action === 'bootstrap-invitations' && child) return cancelBootstrap(db, actor, uuid(id), uuid(child), correlation);
     }
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -135,7 +135,11 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'POST' && !child) return createLead(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateLead(db, tenant, actor, uuid(child), body, correlation);
       }
+      if (module === 'campaigns' && child && suffix === 'team' && method === 'PUT') return assignCampaign(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'campaigns' && child && suffix === 'contacts' && method === 'POST') return addCampaignContacts(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);
       if (module === 'campaigns' && !suffix) {
+        if (method === 'GET' && child) return campaignDetail(db, tenant, actor, uuid(child));
         if (method === 'GET' && !child) return campaigns(db, tenant, actor);
         if (method === 'POST' && !child) return createCampaign(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateCampaign(db, tenant, actor, uuid(child), body, correlation);

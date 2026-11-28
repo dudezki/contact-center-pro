@@ -156,7 +156,7 @@ test('call center modules, roles and isolation', async () => {
   assert.deepEqual((await call(N + '/context', manager)).data.modules,
     ['overview','conversations','analytics','exports','crm','calls','campaigns','quality','performance']);
   assert.deepEqual((await call(N + '/context', quality)).data.modules, ['overview','conversations','calls','quality']);
-  assert.deepEqual((await call(N + '/context', agent)).data.modules, ['overview','conversations','calls','quality']);
+  assert.deepEqual((await call(N + '/context', agent)).data.modules, ['overview','conversations','calls','campaigns','quality']);
   // Plans without the call center modules deny them even to a role that holds the permission.
   const atlas = (await call('/me/tenants', atlasOnly)).data.find((item: { displayName: string }) => item.displayName === 'Atlas Support');
   assert.ok(!(await call('/tenants/' + atlas.id + '/context', atlasOnly)).data.planModules.includes('calls'));
@@ -190,14 +190,24 @@ test('call center modules, roles and isolation', async () => {
   // Another tenant's call id never resolves, whatever the caller's role there.
   assert.ok([403, 404].includes((await call(B + '/calls/' + live('Aria').id + '/barge', jordan, 'POST')).status));
   assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', jordan, 'POST')).status, 404);
-  // Campaigns: managers create and run them, supervisors read them, agents and quality analysts have no access.
+  // Campaigns: admins change any campaign, managers the ones they manage, agents see only the ones they work.
   assert.equal((await call(N + '/campaigns', quality)).status, 403);
-  assert.equal((await call(N + '/campaigns', agent)).status, 403);
-  assert.ok(!(await call(N + '/context', agent)).data.modules.includes('campaigns'));
+  const mine2 = (await call(N + '/campaigns', agent)).data;
+  assert.equal(mine2.canManage, false);
+  assert.deepEqual(mine2.campaigns.map((item: { name: string }) => item.name).sort(), ['Plan renewal reminders', 'Win-back follow-ups']);
+  assert.equal(mine2.prospectLists.length, 0, 'agents get no CRM list names');
   const plan = (await call(N + '/campaigns', manager)).data;
   assert.equal(plan.canManage, true);
   assert.ok(plan.campaigns.some((item: { direction: string; status: string }) => item.direction === 'inbound' && item.status === 'active'));
   const renewal = plan.campaigns.find((item: { name: string }) => item.name === 'Plan renewal reminders');
+  const hotlineRow = plan.campaigns.find((item: { name: string }) => item.name === 'Billing hotline');
+  assert.equal(renewal.canEdit, false, 'ns-admin manages the renewal drive');
+  assert.equal(hotlineRow.canEdit, true);
+  assert.equal((await call(N + '/campaigns/' + renewal.id, manager, 'PATCH', { status: 'paused' })).status, 403);
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id, agent)).status, 404, 'agents cannot open campaigns they do not work');
+  const renewalDetail = (await call(N + '/campaigns/' + renewal.id, agent)).data;
+  assert.equal(renewalDetail.canEdit, false);
+  assert.ok(renewalDetail.contacts.every((item: { phone: string }) => /^•••-•••-\d{4}$/.test(item.phone)));
   assert.equal(renewal.agentMode, 'ai');
   assert.ok(renewal.contacts > renewal.pending && renewal.live >= 1);
   const tech = plan.queues.find((queue: { name: string }) => queue.name === 'Tech support line').id;
@@ -263,6 +273,32 @@ test('call center modules, roles and isolation', async () => {
   const empty = (await call(N + '/campaigns', manager, 'POST', { ...outbound, agentMode: 'human', prospectListId: dncOnly.id })).data;
   assert.equal(empty.contacts, 0);
   assert.equal((await call(N + '/campaigns/' + empty.id, manager, 'PATCH', { status: 'active' })).status, 409, 'no contacts to dial');
+  // Staffing: managers assign agents and teams to their own campaigns; only admins hand a campaign to another manager.
+  const staff = (await call(N + '/campaigns/' + hotlineRow.id, manager)).data;
+  const agentRef = staff.options.agents.find((item: { name: string }) => item.name === 'ns-agent');
+  const managerId = (await call('/me', manager)).data.id;
+  const adminId = (await call('/me', admin)).data.id;
+  const qualityRef = (await call('/me', quality)).data.id;
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id + '/team', manager, 'PUT', { agentIds: [qualityRef], teamIds: [] })).status, 400);
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id + '/team', manager, 'PUT', { managerId: adminId, agentIds: [], teamIds: [] })).status, 403);
+  assert.equal((await call(N + '/campaigns/' + renewal.id + '/team', manager, 'PUT', { agentIds: [], teamIds: [] })).status, 403);
+  const squad = (await call(N + '/teams', manager, 'POST', { name: 'Overflow crew', memberIds: [agentRef.id] })).data;
+  assert.equal((await call(N + '/teams', manager, 'POST', { name: 'overflow CREW', memberIds: [] })).status, 409);
+  assert.equal((await call(N + '/teams', agent, 'POST', { name: 'Agents only', memberIds: [] })).status, 403);
+  const assigned = (await call(N + '/campaigns/' + hotlineRow.id + '/team', manager, 'PUT', { agentIds: [agentRef.id, agentRef.id], teamIds: [squad.id] })).data;
+  assert.deepEqual([assigned.agents, assigned.teams, assigned.managerId], [1, 1, managerId]);
+  assert.ok((await call(N + '/campaigns', agent)).data.campaigns.some((item: { id: string }) => item.id === hotlineRow.id), 'assigned agents see the campaign');
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id + '/team', admin, 'PUT', { managerId: adminId, agentIds: [], teamIds: [] })).data.managerId, adminId);
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id, manager, 'PATCH', { status: 'paused' })).status, 403, 'no longer their campaign');
+  // Contacts join a campaign from the CRM; do-not-call people and people already on it are skipped.
+  const extra = (await call(N + '/contacts', manager, 'POST', { name: 'Ola Berg', phone: '+1 (303) 555-0180' })).data;
+  assert.deepEqual((await call(N + '/campaigns/' + created.id + '/contacts', manager, 'POST', { personIds: [extra.id] })).status, 409, 'completed campaigns take no contacts');
+  const addTo = (await call(N + '/campaigns', manager, 'POST', { ...outbound, name: 'Add-on drive' })).data;
+  const added = (await call(N + '/campaigns/' + addTo.id + '/contacts', manager, 'POST', { personIds: [extra.id, nia.id, sam.id] })).data;
+  assert.deepEqual(added, { added: 1, skipped: 2 });
+  assert.equal((await call(N + '/campaigns/' + addTo.id + '/contacts', manager, 'POST', { personIds: [outsider] })).status, 400);
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id + '/contacts', admin, 'POST', { personIds: [extra.id] })).status, 409, 'inbound has no list');
+  assert.equal((await call(N + '/campaigns/' + renewal.id + '/contacts', manager, 'POST', { personIds: [extra.id] })).status, 403);
   // One live inbound campaign per queue.
   const line = (await call(N + '/campaigns', manager, 'POST', { name: 'Second billing line', direction: 'inbound', queueId: billing, agentMode: 'human', number: '+1 (555) 010-2401' })).data;
   assert.equal((await call(N + '/campaigns/' + line.id, manager, 'PATCH', { status: 'active' })).status, 409);

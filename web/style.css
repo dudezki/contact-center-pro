@@ -543,3 +543,44 @@ span.status.lead-lost { background: var(--slate-soft); }
 .content > .list-builder { margin-inline: 0; }
 .list-builder > :not(.bleed) { margin-inline: var(--gutter); }
 .check-col input { padding: 0; margin: 0; vertical-align: middle; }
+
+/* Campaign page */
+nav a.nav-campaigns { margin-top: 2px; font-weight: 600; color: var(--ink); }
+.row-link { color: var(--ink); text-decoration: none; }
+.row-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+.back { margin: 0 0 6px; font-size: 13px; }
+.back a { color: var(--muted); text-decoration: none; }
+.back a:hover { color: var(--ink); }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0; margin: 0; border-top: 1px solid var(--line); }
+.facts > div { padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line); }
+.facts dt { font-size: 12px; color: var(--muted); }
+.facts dd { margin: 3px 0 0; font-weight: 600; }
+.staffing { display: grid; gap: 22px; max-width: 760px; }
+.staffing fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 10px; justify-items: start; }
+.staffing legend { margin-bottom: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.manager-pick { max-width: 320px; }
+.manager-pick select { min-height: 36px; border-radius: var(--radius); }
+.choice-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; width: 100%; }
+.choice-list.compact { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+.choice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; font-weight: 500; color: var(--ink); cursor: pointer; }
+.choice:has(input:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.choice:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.choice input { width: 16px; height: 16px; min-height: 0; margin: 1px 0 0; padding: 0; accent-color: var(--ink); }
+.choice > span { display: grid; gap: 2px; }
+.new-team { display: grid; gap: 10px; width: 100%; padding: 12px; border: 1px dashed var(--line-strong); border-radius: 8px; }
+.new-team label { max-width: 320px; }
+.bulk-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: var(--ink); color: #fff; }
+.bulk-bar select { min-height: 32px; border-radius: 6px; color: var(--ink); }
+.bulk-bar .ghost { color: #fff; border-color: rgba(255,255,255,.35); background: transparent; }
+.contact-pending { color: var(--muted); }
+.contact-dialing { color: var(--signal); }
+.contact-connected { color: var(--pine); }
+.contact-no_answer { color: var(--amber); }
+.contact-skipped { color: var(--muted); }
+span.status.contact-pending, span.status.contact-skipped { background: var(--slate-soft); }
+span.status.contact-dialing { background: #fbe9e4; }
+span.status.contact-connected { background: var(--pine-soft); }
+span.status.contact-no_answer { background: var(--amber-soft); }
+.content > .panel { margin-inline: 0; }
+.panel > :not(.bleed):not(.list-builder) { margin-inline: var(--gutter); }
+.panel > .list-builder { margin-inline: 0; }

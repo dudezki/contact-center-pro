@@ -33,7 +33,7 @@ Re-running the seed rotates demo passwords and ends those accounts’ sessions. 
 3. As `provisioner`, create a workspace, then create its bootstrap invitation for `invitee`. Sign in as `invitee` in another browser context and accept the token. As `subscription-admin`, assign an active plan to enable the workspace.
 4. Sign in as `atlas-agent` and open a previously copied Beacon link. The app denies the route while retaining access to Atlas.
 5. As `subscription-admin`, downgrade Beacon to Starter. The next protected request denies the old report and the dashboard removes that module on recheck. Restore Enterprise to continue the demo.
-6. Sign in as `ns-manager` to see the call center modules for Northstar Contact Solutions: the CRM (Contacts, Prospecting, Leads) and, under Operations, the Call dashboard (with Barge), Campaigns, Quality and Team performance. Sign in as `ns-quality` to score a closed call, and as `ns-agent` to set your status and see your own calls and scorecards. Set `DEMO_SIMULATION=1` to keep the calls moving and let outbound campaigns dial. See [call center modules](docs/08-call-center-modules.md).
+6. Sign in as `ns-manager` to see the call center modules for Northstar Contact Solutions: the CRM (Contacts, Prospecting, Leads), Campaigns (with a manager, staffing and CRM contacts), and under Operations the Call dashboard (with Barge), Quality and Team performance. Sign in as `ns-agent` to see only the campaigns that agent works. Sign in as `ns-quality` to score a closed call, and as `ns-agent` to set your status and see your own calls and scorecards. Set `DEMO_SIMULATION=1` to keep the calls moving and let outbound campaigns dial. See [call center modules](docs/08-call-center-modules.md).
 
 ## Checks and rollback
 

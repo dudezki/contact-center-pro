@@ -13,7 +13,7 @@ const roles = {
   manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance'],
   supervisor: ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality'],
   quality: ['overview', 'conversations', 'calls', 'quality', 'evaluate'],
-  agent: ['overview', 'conversations', 'update', 'calls', 'presence', 'quality'],
+  agent: ['overview', 'conversations', 'update', 'calls', 'presence', 'campaigns', 'quality'],
   viewer: ['overview', 'conversations', 'analytics']
 } as const;
 
