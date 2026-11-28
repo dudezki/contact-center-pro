@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { authenticate, hash, signIn } from './auth.ts';
 import { accept, cancelBootstrap, invite, membership, platformGrants, provision, subscribe, updateSettings, type Input } from './control.ts';
-import { audit, HttpError, reject, transaction, verifyRuntime } from './db.ts';
+import { audit, demoPassword, HttpError, reject, transaction, verifyRuntime } from './db.ts';
 import { context, platform, uuid } from './policy.ts';
 import { barge, calls, evaluate, performance, quality, setState } from './callcenter.ts';
 import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, updateCampaign } from './campaigns.ts';
@@ -243,6 +243,13 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   try {
     const path = new URL(req.url ?? '/', origin).pathname;
+    if (path === '/api/demo-password' && req.method === 'GET') {
+      // Public hosted demo only: lets the sign-in picker fill the shared synthetic password.
+      const password = demoPassword();
+      if (!password) reject(404, 'route_not_found');
+      json(res, 200, { password });
+      return;
+    }
     if (path === '/api/health' && req.method === 'GET') {
       // Unauthenticated deployment check: reports only whether the database is usable, never its details.
       const database = await (verified ??= verifyRuntime()).then(() => 'ok', (error) => { verified = undefined; return databaseProblem(error); });

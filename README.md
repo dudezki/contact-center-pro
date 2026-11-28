@@ -38,9 +38,11 @@ The repository builds into Vercel's Build Output API with `npm run build:vercel`
 
 - applies any new migrations with the owner login the integration provides,
 - creates or updates the restricted `dashboard_runtime` login, whose password is derived from the owner password (or `RUNTIME_PASSWORD` when set), and
-- seeds the demo once, on an empty database. **The demo passwords are printed only in that build's log** (Deployments → the build → Build Logs, after "seeding the demo").
+- seeds the demo once, on an empty database, and on a public demo sets every demo account to the shared password the picker fills in (see below).
 
-At runtime the function swaps the owner login in `DATABASE_URL` for `dashboard_runtime`, so requests never run as the owner and row-level security applies. The synthetic sign-in and the simulator are on by default for a Vercel deployment; set `DEMO_AUTH=0` or `DEMO_SIMULATION=0` in the project to turn them off. Anyone who has a seeded password can sign in, so share them only with the people who should see the demo.
+At runtime the function swaps the owner login in `DATABASE_URL` for `dashboard_runtime`, so requests never run as the owner and row-level security applies. The synthetic sign-in and the simulator are on by default for a Vercel deployment; set `DEMO_AUTH=0` or `DEMO_SIMULATION=0` in the project to turn them off.
+
+**Public demo sign-in.** With `DEMO_AUTH_PUBLIC=1` (the Vercel default), every demo account shares one password and the sign-in picker fills it in, so anyone who opens the URL can sign in as any demo account, including admins. That is the trade-off for a one-click demo: it is only acceptable because all data is synthetic and the database holds nothing else. The shared password is `DEMO_PASSWORD` when set, otherwise derived from the database owner password, and each build applies it to all demo accounts. To close the hosted demo, set `DEMO_AUTH=0`, which turns the synthetic sign-in off. Local runs on loopback never expose a password and keep the seeded per-account passwords.
 
 **Manual path.** To manage the database yourself, run `npm run db:migrate` and `npm run db:seed` from your machine with `DATABASE_ADMIN_URL` (with `sslmode=require`) and `RUNTIME_PASSWORD`, then set `DATABASE_URL` in Vercel to the `dashboard_runtime` connection string. The build then leaves the database alone.
 

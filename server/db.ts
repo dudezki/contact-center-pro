@@ -18,6 +18,19 @@ export function runtimePassword(ownerPassword: string) {
   return process.env.RUNTIME_PASSWORD || createHash('sha256').update(`dashboard_runtime:${ownerPassword}`).digest('base64url');
 }
 
+// Public hosted demo only (DEMO_AUTH=1 and DEMO_AUTH_PUBLIC=1): every synthetic account shares one password,
+// which the sign-in picker fills in. It is DEMO_PASSWORD when set, otherwise derived from the owner password in
+// DATABASE_URL so the build (scripts/vercel-db.ts) and the function agree without another secret.
+export function demoPassword(env: NodeJS.ProcessEnv = process.env) {
+  if (env.DEMO_AUTH !== '1' || env.DEMO_AUTH_PUBLIC !== '1') return undefined;
+  if (env.DEMO_PASSWORD) return env.DEMO_PASSWORD;
+  const url = env.DATABASE_URL ?? env.POSTGRES_URL;
+  if (!url) return undefined;
+  const parsed = new URL(url);
+  if (parsed.username === 'dashboard_runtime') return undefined;
+  return createHash('sha256').update(`demo:${decodeURIComponent(parsed.password)}`).digest('base64url').slice(0, 16);
+}
+
 // Serverless instances each hold their own pool, so keep it small there (PG_POOL_MAX overrides).
 export const pool = new pg.Pool({
   connectionString: runtimeUrl(),

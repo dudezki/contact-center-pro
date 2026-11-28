@@ -121,6 +121,30 @@ label { display: grid; gap: 5px; font-size: 12.5px; font-weight: 600; color: var
 .principles strong { color: #f4f2ee; font-weight: 600; }
 .principles span { font-size: 13px; color: #9a978f; line-height: 1.55; }
 
+/* Desktop: the sign-in page is exactly one screen tall. The promo sheds detail on shorter screens instead of
+   making the page scroll; the form column scrolls on its own only if the window is extremely short. */
+@media (min-width: 901px) {
+  .auth { height: 100dvh; min-height: 0; overflow: hidden; }
+  .promo { overflow: hidden; min-height: 0; }
+  .auth-panel { overflow-y: auto; min-height: 0; }
+}
+@media (min-width: 901px) and (max-height: 900px) {
+  .promo { gap: 28px; padding-block: 28px; }
+  .promo-body { gap: 16px; }
+  .promo-title { font-size: clamp(32px, 3.2vw, 48px); }
+  .floors { margin-top: 4px; }
+  .floors figcaption, .principles span { display: none; }
+  .principles { padding-top: 16px; }
+}
+@media (min-width: 901px) and (max-height: 740px) {
+  .floors { display: none; }
+}
+@media (min-width: 901px) and (max-height: 560px) {
+  .promo { gap: 18px; padding-block: 22px; }
+  .promo-lede { display: none; }
+  .promo-title { font-size: clamp(28px, 2.8vw, 40px); }
+  .auth-panel { padding-block: 22px 16px; }
+}
 .auth-panel { display: flex; flex-direction: column; padding: 36px 36px 28px; background: var(--surface); border-left: 1px solid var(--line); outline: none; }
 .auth-form-wrap { margin-block: auto; display: grid; gap: 6px; }
 .auth-form { display: grid; gap: 16px; margin-top: 22px; }

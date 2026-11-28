@@ -60,8 +60,16 @@ function hide(returnFocus = true) {
   if (returnFocus) trigger.value?.focus();
 }
 
+// On the public hosted demo the server shares the synthetic accounts' password; elsewhere this stays empty.
+const sharedPassword = ref('');
+onMounted(async () => {
+  const response = await fetch('/api/demo-password').catch(() => undefined);
+  if (response?.ok) sharedPassword.value = ((await response.json()) as { password?: string }).password ?? '';
+});
+
 async function choose(account: Account) {
   user.value = account.user;
+  if (sharedPassword.value) password.value = sharedPassword.value;
   open.value = false;
   await nextTick();
   passwordField.value?.focus();
@@ -100,7 +108,7 @@ const index = (account: Account) => accounts.indexOf(account);
     <section class="promo" aria-labelledby="promo-title">
       <div class="promo-top">
         <span class="wordmark light"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</span>
-        <span class="promo-tag">Local synthetic environment</span>
+        <span class="promo-tag">{{ sharedPassword ? 'Hosted synthetic demo' : 'Local synthetic environment' }}</span>
       </div>
 
       <div class="promo-body">
@@ -140,7 +148,7 @@ const index = (account: Account) => accounts.indexOf(account);
     <main id="main" tabindex="-1" class="auth-panel">
       <div class="auth-form-wrap">
         <h1>Sign in</h1>
-        <p class="subtitle">Use a local demo account. Nothing here touches real customers.</p>
+        <p class="subtitle">Use a demo account. Nothing here touches real customers.</p>
 
         <form class="auth-form" @submit.prevent="emit('submit')">
           <div ref="picker" class="picker">
@@ -174,7 +182,8 @@ const index = (account: Account) => accounts.indexOf(account);
           <button class="primary wide" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
         </form>
 
-        <p class="auth-hint">Passwords come from <code>scripts/seed.ts</code>. The seed prints them once and rotates them on every run.</p>
+        <p v-if="sharedPassword" class="auth-hint">Public demo: choose an account with the <b aria-hidden="true">•••</b> button and the password fills in.</p>
+        <p v-else class="auth-hint">Passwords come from <code>scripts/seed.ts</code>. The seed prints them once and rotates them on every run.</p>
       </div>
       <p class="auth-foot">Synthetic data only. Live voice is planned for Milestone 4.</p>
     </main>
