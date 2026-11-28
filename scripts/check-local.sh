@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+root="$(mktemp -d /tmp/contact-center-check.XXXXXX)"
+export PGHOST="$root" PGPORT=55473
+export CHECK_URL=http://127.0.0.1:4173
+app=''
+cleanup() {
+  if [[ -n "$app" ]]; then
+    kill "$app" 2>/dev/null || true
+    wait "$app" 2>/dev/null || true
+  fi
+  pg_ctl -D "$root/db" stop -m fast >/dev/null 2>&1 || true
+  if [[ "${CHECK_KEEP_LOGS:-}" == 1 ]]; then printf 'Check files: %s\n' "$root"; else rm -rf "$root"; fi
+}
+trap cleanup EXIT
+initdb -D "$root/db" -A trust > "$root/init.log"
+pg_ctl -D "$root/db" -l "$root/pg.log" -o "-h '' -p $PGPORT -k $root -c unix_socket_permissions=0700" start
+createdb contact_center
+for migration in db/migrations/*.sql; do psql -X -d contact_center -v ON_ERROR_STOP=1 -f "$migration"; done
+psql -X -d contact_center -f scripts/create-runtime.sql
+psql -X -d contact_center -f db/tests/tenant_isolation.sql
+PGDATABASE=contact_center node scripts/seed.ts > "$root/credentials.json"
+export TEST_CREDENTIALS="$root/credentials.json"
+PGUSER=dashboard_runtime PGDATABASE=contact_center DEMO_AUTH=1 node server/index.ts > "$root/app.log" 2>&1 &
+app=$!
+for (( attempt=0; attempt<70; attempt++ )); do
+  if curl -fsS "$CHECK_URL/" >/dev/null 2>&1; then break; fi
+  if ! kill -0 "$app" 2>/dev/null; then cat "$root/app.log"; exit 1; fi
+  sleep 0.1
+done
+if [[ "${CHECK_BROWSER:-}" == 1 ]]; then node scripts/browser-check.ts; fi
+npm test || { cat "$root/app.log"; exit 1; }

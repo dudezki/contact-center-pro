@@ -1,0 +1,50 @@
+# Contact Center Dashboard
+
+A local, synthetic contact-center demo with tenant-specific roles, plan entitlements, conversation workflows, analytics and CSV reports. Product requirements are in [the specification package](docs/README.md).
+
+## Run locally
+
+Requires Node.js 24+, npm and PostgreSQL 16+. Use a local demo database. The migration operator needs database ownership and permission to create roles. The web runtime uses a separate login without inherited dashboard privileges.
+
+```sh
+npm ci
+npm run build
+createdb contact_center
+for migration in db/migrations/*.sql; do psql -X -d contact_center -v ON_ERROR_STOP=1 -f "$migration"; done
+psql -X -d contact_center -f scripts/create-runtime.sql
+psql -X -d contact_center
+```
+
+In the last psql session, set the runtime password with `\password dashboard_runtime`, then exit with `\q`. Configure local PostgreSQL authentication for that role. Seed with the migration operator and keep the generated credentials private.
+
+```sh
+PGDATABASE=contact_center node scripts/seed.ts
+cp .env.example .env
+```
+
+Set `DATABASE_URL` in `.env` to the runtime connection string, including the locally configured password. Start with `npm start` and open [the local dashboard](http://127.0.0.1:4173). Synthetic sign-in requires the loopback host and matching origin. No external account is needed.
+
+Re-running the seed rotates demo passwords and ends those accounts’ sessions. It leaves existing workspace changes in place. For a clean reset, use a new disposable PostgreSQL cluster and reapply the migrations. The migration roles are cluster-scoped, so a second database in the same cluster may already have the roles.
+
+## Walkthrough
+
+1. Sign in as `jordan`. Atlas Support shows Agent, Starter and assigned conversations. Beacon CX shows Supervisor, Enterprise, Analytics and Exports.
+2. In Beacon, request a report. Refresh the export list and download the CSV when ready.
+3. As `provisioner`, create a workspace, then create its bootstrap invitation for `invitee`. Sign in as `invitee` in another browser context and accept the token. As `subscription-admin`, assign an active plan to enable the workspace.
+4. Sign in as `atlas-agent` and open a previously copied Beacon link. The app denies the route while retaining access to Atlas.
+5. As `subscription-admin`, downgrade Beacon to Starter. The next protected request denies the old report and the dashboard removes that module on recheck. Restore Enterprise to continue the demo.
+
+## Checks and rollback
+
+```sh
+npm run typecheck
+npm run build
+scripts/check-local.sh
+CHECK_BROWSER=1 scripts/check-local.sh
+```
+
+The check script creates an isolated temporary PostgreSQL cluster, applies migrations, tests row-level security and runs the API on loopback. It stops both processes afterward. Set `CHROME_PATH` for a custom Chrome installation. The browser run requires local Chrome and never downloads a browser.
+
+To roll back a local release, stop the app, restore the database backup taken before the migration, and run the matching earlier application build. Apply these migrations only once per disposable cluster. No reverse migrations are supplied.
+
+Live voice is deferred under Milestone 4. The dashboard has no LiveKit integration or connected media sessions. An external identity provider and public hosting are outside this local demo configuration.

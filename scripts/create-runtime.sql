@@ -1,0 +1,3 @@
+\set ON_ERROR_STOP on
+CREATE ROLE dashboard_runtime LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+GRANT dashboard_control, dashboard_tenant TO dashboard_runtime WITH INHERIT FALSE, SET TRUE;

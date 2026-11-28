@@ -1,0 +1,15 @@
+# Contact Center Demo Dashboard
+
+Specification package for a multi-tenant contact center demo. One identity can belong to several clients and use different roles and subscribed modules in each. Platform provisioning, tenant operations, subscription entitlements and tenant isolation are independent controls.
+
+| Document | Purpose |
+| --- | --- |
+| [Product scope](01-product-scope.md) | Personas, subscription behavior and demo walkthrough |
+| [Authorization and isolation](02-authorization-isolation.md) | Permissions, isolation boundaries and revocation |
+| [Data and API contracts](03-data-api.md) | Entities, constraints and interface behavior |
+| [Delivery and acceptance](04-delivery-acceptance.md) | Milestones, test matrix and handover |
+| [Codex kickoff prompt](05-codex-kickoff.md) | Paste-ready instructions for beginning implementation |
+
+Target directory observed during planning is `/Volumes/MACBAK/Projects/contact-center-pro`. It contained no project files. The separate CONNECT. project at `/Users/dudezkie/Projects/contact-center-demo` documents a Vue 3/Vite/Tailwind frontend, FastAPI token endpoint and LiveKit agent workers. Treat it as a reference and evaluate any reuse before copying. This package makes no changes to either project.
+
+Tenant means a client organization and is the isolation boundary. One client maps to one tenant for v1. Example roles, plan names, limits, and module assignments below are proposed demo defaults. Confirm them during kickoff.

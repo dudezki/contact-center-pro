@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium, type Page } from 'playwright-core';
+
+const origin = process.env.CHECK_URL ?? 'http://127.0.0.1:4173';
+const credentials = JSON.parse(await readFile(process.env.TEST_CREDENTIALS!, 'utf8')) as { user: string; password: string }[];
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  headless: true
+});
+
+async function login(page: Page, user: string, route = '/') {
+  const account = credentials.find((item) => item.user === user);
+  assert.ok(account);
+  await page.goto(origin + route);
+  await page.getByLabel('Username').fill(user);
+  await page.getByLabel('Password').fill(account.password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+}
+
+try {
+  const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const page = await desktop.newPage();
+  const failures: string[] = [];
+  page.on('pageerror', (error) => failures.push(error.message));
+  await login(page,'jordan');
+  await page.getByRole('heading', { name: 'Your workspaces' }).waitFor();
+  await page.getByRole('link', { name: 'Beacon CX' }).click();
+  await page.getByText('Supervisor · Enterprise').waitFor();
+  const beacon = new URL(page.url()).pathname;
+  await page.getByRole('link', { name: 'Analytics' }).waitFor();
+  const tab = await desktop.newPage();
+  await tab.goto(origin + beacon);
+  await tab.getByText('Supervisor · Enterprise').waitFor();
+  let releaseResponse!: () => void;
+  let startDelay!: () => void;
+  const delayStarted = new Promise<void>((resolve) => { startDelay = resolve; });
+  const responseDelay = new Promise<void>((resolve) => { releaseResponse = resolve; });
+  await page.route('**/api/tenants/' + beacon.split('/')[2] + '/conversations', async (route) => {
+    startDelay();
+    await responseDelay;
+    await route.fulfill({ json: [{ id: 'stale', status: 'open', queue: 'Old tenant response', subject: 'Old tenant response' }] }).catch(() => {});
+  });
+  await page.getByRole('link', { name: 'Conversations' }).click();
+  await delayStarted;
+  await page.getByLabel('Switch workspace').selectOption({ label: 'Atlas Support' });
+  await page.getByText('Agent · Starter').waitFor();
+  releaseResponse();
+  assert.equal(await page.getByText('Old tenant response').count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Analytics' }).count(), 0);
+  await tab.getByText('Supervisor · Enterprise').waitFor();
+  await page.getByRole('link', { name: 'Conversations' }).click();
+  await page.getByText('Account support').first().waitFor();
+  assert.equal(await page.getByText('Priority care').count(), 0);
+  assert.equal(await page.locator('main').evaluate((element) => document.activeElement === element), true);
+  await page.getByRole('link', { name: 'Overview' }).click();
+  await page.getByRole('heading', { name: 'Overview' }).waitFor();
+  await page.goBack();
+  await page.getByRole('heading', { name: 'Conversations' }).waitFor();
+
+  const mobile = await browser.newContext({
+    viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce'
+  });
+  const small = await mobile.newPage();
+  await login(small, 'atlas-agent', beacon);
+  await small.getByRole('heading', { name: 'Workspace unavailable' }).waitFor();
+  await small.getByRole('link', { name: 'Atlas Support' }).click();
+  await small.getByRole('heading', { name: 'Overview' }).waitFor();
+  assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await small.getByRole('link', { name: 'Conversations' }).click();
+  await small.getByText('Account support').first().waitFor();
+  assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  const adminContext = await browser.newContext();
+  const admin = await adminContext.newPage();
+  await login(admin, 'atlas-admin');
+  await admin.getByRole('link', { name: 'Members' }).click();
+  const memberRow = admin.getByRole('listitem').filter({ hasText: 'atlas-agent' });
+  await memberRow.getByRole('checkbox', { name: 'Active' }).uncheck();
+  const revokedAt = Date.now();
+  await memberRow.getByRole('button', { name: 'Save access' }).click();
+  await small.getByRole('heading', { name: 'Workspace unavailable' }).waitFor({ timeout: 25_000 });
+  assert.ok(Date.now() - revokedAt < 25_000);
+  assert.equal(await small.getByText('Account support').count(), 0);
+  // Restore the account before the API suite using the same invitation flow available in the app.
+  await admin.getByLabel('Demo username').fill('atlas-agent');
+  await admin.getByRole('button', { name: 'Create invitation' }).click();
+  const token = await admin.getByLabel('Invitation token').inputValue();
+  await small.getByLabel('Invitation token').fill(token);
+  await small.getByRole('button', { name: 'Accept invitation' }).click();
+  await small.getByRole('heading', { name: 'Overview' }).waitFor();
+  await small.getByRole('button', { name: 'Sign out' }).click();
+  await small.getByRole('heading', { name: 'Sign in' }).waitFor();
+  assert.deepEqual(failures, []);
+  if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
+  console.log('Chrome passed desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access and sign-out.');
+} finally {
+  await browser.close();
+}

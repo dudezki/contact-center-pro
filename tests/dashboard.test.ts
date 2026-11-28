@@ -1,0 +1,141 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+
+const origin = process.env.CHECK_URL ?? 'http://127.0.0.1:4173';
+if (!process.env.TEST_CREDENTIALS) throw new Error('Use scripts/check-local.sh to create disposable demo credentials');
+const credentials = JSON.parse(await readFile(process.env.TEST_CREDENTIALS, 'utf8')) as { user: string; password: string }[];
+
+async function call(path: string, cookie = '', method = 'GET', body = {}, csrf = true) {
+  const res = await fetch(origin + '/api' + path, {
+    method,
+    headers: { cookie, ...(method === 'GET' ? {} : {
+      'content-type': 'application/json', origin, ...(csrf ? {'x-dashboard-action': '1'} : {})
+    }) },
+    ...(method === 'GET' ? {} : { body: JSON.stringify(body) })
+  });
+  const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
+  return { status: res.status, data, cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' };
+}
+
+async function signIn(user: string) {
+  const account = credentials.find((item) => item.user === user);
+  assert.ok(account);
+  const result = await call('/sign-in', '', 'POST', account);
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.match(result.cookie, /^cc_session=/);
+  return result.cookie;
+}
+
+test('workspace permissions, isolation, provisioning, and export revocation', async () => {
+  assert.equal((await call('/me')).status, 401);
+  const jordan = await signIn('jordan');
+  const atlasOnly = await signIn('atlas-agent');
+  const atlasAdmin = await signIn('atlas-admin');
+  const provisioner = await signIn('provisioner');
+  const subscriber = await signIn('subscription-admin');
+  const platformAdmin = await signIn('platform-admin');
+  const invitee = await signIn('invitee');
+  const memberships = await call('/me/tenants', jordan);
+  assert.equal(memberships.status, 200, JSON.stringify(memberships.data));
+  const [atlas, beacon] = memberships.data;
+  assert.deepEqual([atlas.displayName, beacon.displayName], ['Atlas Support','Beacon CX']);
+  const A = '/tenants/' + atlas.id;
+  const B = '/tenants/' + beacon.id;
+  assert.equal((await call(A + '/context', jordan)).data.role, 'agent');
+  assert.equal((await call(B + '/context', jordan)).data.role, 'supervisor');
+  assert.deepEqual((await call(A + '/context', jordan)).data.modules, ['overview','conversations']);
+  assert.deepEqual((await call(B + '/context', jordan)).data.modules, ['overview','conversations','analytics','exports']);
+  for (const cookie of [atlasOnly, provisioner, platformAdmin, subscriber]) {
+    assert.equal((await call(B + '/overview', cookie)).status, 404);
+  }
+  assert.equal((await call(A + '/analytics', jordan)).status, 403);
+  assert.equal((await call('/platform/grants', platformAdmin)).status, 200);
+  assert.equal((await call('/platform/grants', provisioner)).status, 403);
+  const mine = await call(A + '/conversations', jordan);
+  const theirs = await call(A + '/conversations', atlasOnly);
+  assert.equal(mine.data.length, 4);
+  assert.equal(theirs.data.length, 4);
+  assert.equal((await call(A + '/conversations/' + theirs.data[0].id, jordan)).status, 404);
+  assert.equal((await call(A + '/conversations/' + theirs.data[0].id, jordan,'PATCH',{ status: 'closed' })).status, 404);
+  assert.equal((await call(A + '/conversations/' + mine.data[0].id, jordan,'PATCH',{ status: 'closed' },false)).status, 403);
+  assert.equal((await call(A + '/conversations/' + mine.data[0].id, jordan,'PATCH',{ status: 'closed' })).data.status, 'closed');
+
+  const admin = (await call('/me',atlasAdmin)).data;
+  assert.equal((await call(A + '/conversations/' + mine.data[0].id,jordan,'PATCH',{ assignedUserId: admin.id })).status,403);
+  const foreignMember = (await call('/me',await signIn('beacon-admin'))).data.id;
+  assert.equal((await call(A + '/conversations/' + mine.data[0].id,atlasAdmin,'PATCH',{ assignedUserId: foreignMember })).status,404);
+  assert.equal((await call(A + '/conversations/' + mine.data[0].id,atlasAdmin,'PATCH',{ assignedUserId: admin.id })).data.assignedUserId,admin.id);
+  assert.equal((await call(A + '/conversations/' + mine.data[0].id,jordan)).status,404);
+  assert.equal((await call(A + '/members/' + admin.id, atlasAdmin,'PATCH',{ role: 'viewer',active: true })).status, 409);
+  const jordanId = (await call('/me',jordan)).data.id;
+  assert.equal((await call(A + '/members/' + jordanId, atlasAdmin,'PATCH',{ role: 'agent',active: false })).status, 200);
+  assert.equal((await call(A + '/overview',jordan)).status, 404);
+  assert.equal((await call(B + '/overview',jordan)).status, 200);
+  assert.equal((await call(A + '/invitations',atlasAdmin,'POST',{ invitee:'jordan',role:'agent' })).status, 200);
+
+  const request = { name: 'Cedar Desk', slug: 'cedar-desk', requestKey: randomUUID() };
+  const [first, retry] = await Promise.all([
+    call('/platform/tenants', provisioner,'POST',request), call('/platform/tenants', provisioner,'POST',request)
+  ]);
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.deepEqual(first.data, retry.data);
+  const id = first.data.id;
+  const P = '/platform/tenants/' + id;
+  assert.equal((await call('/platform/tenants',provisioner,'POST',{ ...request, name: 'Other' })).status, 409);
+  assert.equal((await call(P + '/bootstrap-invitations',provisioner,'POST',{ invitee:'provisioner' })).status, 400);
+  const canceled = await call(P + '/bootstrap-invitations',provisioner,'POST',{ invitee:'invitee' });
+  assert.equal(canceled.status, 200);
+  assert.equal((await call(P + '/bootstrap-invitations/' + canceled.data.id,provisioner,'DELETE')).status, 200);
+  assert.equal((await call('/invitations/accept',invitee,'POST',{ token: canceled.data.token })).status, 404);
+  const invitation = await call(P + '/bootstrap-invitations',provisioner,'POST',{ invitee:'invitee' });
+  assert.equal(invitation.status, 200);
+  assert.equal((await call('/invitations/accept',jordan,'POST',{ token: invitation.data.token })).status, 404);
+  assert.equal((await call('/invitations/accept',invitee,'POST',{ token: invitation.data.token })).status, 200);
+  assert.equal((await call('/invitations/accept',invitee,'POST',{ token: invitation.data.token })).status, 404);
+  assert.equal((await call('/tenants/' + id + '/overview',invitee)).status, 403);
+  assert.equal((await call(P + '/subscription',subscriber,'PUT',{ plan:'starter',status:'active',revision:0 })).status, 200);
+  assert.equal((await call('/tenants/' + id + '/overview',invitee)).status, 200);
+  assert.equal((await call('/tenants/' + id + '/overview',provisioner)).status, 404);
+  assert.equal((await call(P + '/subscription',subscriber,'PUT',{ plan:'starter',status:'suspended',revision:0 })).status, 409);
+  const T = '/tenants/' + id;
+  for (const [user,cookie] of [['atlas-agent',atlasOnly],['atlas-admin',atlasAdmin],['provisioner',provisioner]]) {
+    const offered = await call(T + '/invitations',invitee,'POST',{ invitee:user,role:'agent' });
+    assert.equal(offered.status,200);
+    assert.equal((await call('/invitations/accept',cookie,'POST',{ token:offered.data.token })).status,200);
+  }
+  const contenders = await Promise.all([['jordan',jordan],['platform-admin',platformAdmin]].map(async ([user,cookie]) => {
+    const offered = await call(T + '/invitations',invitee,'POST',{ invitee:user,role:'viewer' });
+    assert.equal(offered.status,200);
+    return call('/invitations/accept',cookie,'POST',{ token:offered.data.token });
+  }));
+  assert.deepEqual(contenders.map((result) => result.status).sort(),[200,409]);
+  assert.equal(contenders.find((result) => result.status === 409)?.data.code,'seat_limit');
+  assert.equal((await call(T + '/members',invitee)).data.length,5);
+
+  const key = randomUUID();
+  const queued = await call(B + '/exports',jordan,'POST',{ requestKey:key });
+  assert.equal(queued.status, 200, JSON.stringify(queued.data));
+  assert.equal((await call(B + '/exports',jordan,'POST',{ requestKey:key })).data.id, queued.data.id);
+  const artifact = B + '/exports/' + queued.data.id + '/download';
+  let ready;
+  for (let i = 0; i < 25; i++) {
+    ready = await call(artifact,jordan);
+    if (ready.status === 200) break;
+    await new Promise((resolve) => setTimeout(resolve,100));
+  }
+  assert.equal(ready?.status, 200, JSON.stringify(ready?.data));
+  assert.match(ready?.data, /^status,count\n/);
+  assert.equal((await call(A + '/exports/' + queued.data.id + '/download',atlasOnly)).status, 403);
+  const waiting = await call(B + '/exports',jordan,'POST',{ requestKey:randomUUID() });
+  assert.equal(waiting.status, 200);
+  const beaconSubscription = '/platform/tenants/' + beacon.id + '/subscription';
+  assert.equal((await call(beaconSubscription,subscriber,'PUT',{ plan:'starter',status:'active',revision:1 })).status, 200);
+  assert.equal((await call(artifact,jordan)).status, 403);
+  assert.equal((await call(beaconSubscription,subscriber,'PUT',{ plan:'enterprise',status:'active',revision:2 })).status, 200);
+  assert.equal((await call(artifact,jordan)).status, 404);
+  assert.equal((await call(B + '/exports',jordan)).data.find((job: { id:string }) => job.id === waiting.data.id).status,'canceled');
+  assert.equal((await call('/sign-out',jordan,'POST')).status, 200);
+  assert.equal((await call('/me',jordan)).status, 401);
+});
