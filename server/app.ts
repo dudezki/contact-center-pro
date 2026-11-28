@@ -296,7 +296,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
     }
     if (req.method !== 'GET') reject(404, 'route_not_found');
     const asset = /^\/assets\/[\w.-]+\.(css|js)$/.exec(path);
-    const route = path === '/' || path === '/platform' || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
+    const route = path === '/' || /^\/platform(?:\/(?:workspaces|subscriptions|grants))?$/.test(path) || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
     if (!asset && !route) reject(404, 'route_not_found');
     const data = await readFile(resolve('dist', asset ? path.slice(1) : 'index.html')).catch(() => reject(404, 'page_not_found'));
     res.writeHead(200, { 'Content-Type': `${staticTypes[asset?.[1] ?? 'html']}; charset=utf-8` });

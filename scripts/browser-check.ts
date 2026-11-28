@@ -31,7 +31,10 @@ try {
   await page.keyboard.press('Enter');
   assert.equal(await page.getByLabel('Username').inputValue(), 'atlas-agent');
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('autocomplete')), 'current-password');
+  // Sign-in lands on a Command Center even for people in several workspaces; ?choose=1 still lists them.
   await login(page,'jordan');
+  await page.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await page.goto(origin + '/?choose=1');
   await page.getByRole('heading', { name: 'Your workspaces' }).waitFor();
   await page.getByRole('link', { name: 'Beacon CX' }).click();
   await page.getByText('Supervisor · Enterprise').waitFor();
@@ -172,9 +175,26 @@ try {
   await editDrawer.waitFor({ state: 'hidden' });
   await manager.locator('.record-props').getByText('Quick edit check').waitFor();
   await managerContext.close();
+
+  // Platform staff land on the platform Command Center, and the sidebar lists only the pages their grant opens.
+  const staffContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const staff = await staffContext.newPage();
+  staff.on('pageerror', (error) => failures.push(error.message));
+  await login(staff, 'subscription-admin');
+  await staff.getByRole('heading', { name: 'Command Center' }).waitFor();
+  assert.equal(new URL(staff.url()).pathname, '/platform');
+  const platformNav = staff.getByRole('navigation', { name: 'Platform' });
+  await platformNav.getByRole('link', { name: 'Subscriptions' }).waitFor();
+  assert.equal(await platformNav.getByRole('link', { name: 'Platform grants' }).count(), 0);
+  assert.equal(await platformNav.getByRole('link', { name: 'Workspaces' }).count(), 0);
+  await platformNav.getByRole('link', { name: 'Subscriptions' }).click();
+  await staff.getByRole('heading', { name: 'Subscriptions', level: 1 }).waitFor();
+  await staff.goto(origin + '/platform/grants');
+  await staff.getByText('Your platform role does not allow this page.').waitFor();
+  await staffContext.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, and sign-out.');
 } finally {
   await browser.close();
 }

@@ -30,6 +30,40 @@ const reports = ref<Report[]>([]);
 const members = ref<Member[]>([]);
 const catalog = ref<Catalog[]>([]);
 const grants = ref<Grant[]>([]);
+// Platform staff get their own pages under /platform, each shown only to the grant that uses it. The server
+// still checks every grant on every request; hiding a link is only a convenience.
+type PlatformPage = 'command' | 'workspaces' | 'subscriptions' | 'grants';
+const platformPage = ref<PlatformPage>('command');
+const platformGrantFor: Record<Exclude<PlatformPage, 'command'>, string> = { workspaces: 'provisioner', subscriptions: 'subscription_admin', grants: 'platform_admin' };
+const platformPages = computed<PlatformPage[]>(() => person.value?.platform.length
+  ? ['command', ...(['workspaces', 'subscriptions', 'grants'] as const).filter((page) => person.value!.platform.includes(platformGrantFor[page]))] : []);
+const platformPageLabels: Record<PlatformPage, string> = { command: 'Command Center', workspaces: 'Workspaces', subscriptions: 'Subscriptions', grants: 'Platform grants' };
+const platformIcons: Record<PlatformPage, string> = { command: 'command', workspaces: 'tenants', subscriptions: 'plan', grants: 'members' };
+const platformUrl = (page: PlatformPage) => page === 'command' ? '/platform' : '/platform/' + page;
+// Sign-in lands on the Command Center of the workspace this person used last on this browser, otherwise their
+// first available workspace. Only the opaque workspace id is stored, keyed by the account.
+const platformPageNotes: Record<PlatformPage, string> = {
+  command: 'Platform figures for your grants. Platform actions never grant access to a workspace\'s data.',
+  workspaces: 'Create a workspace and invite its first administrator.',
+  subscriptions: 'Assign plans and suspend or restore workspaces.',
+  grants: 'Grant and revoke platform roles.'
+};
+const subscriptionKpis = computed(() => [
+  { label: 'Workspaces', value: catalog.value.length, note: 'on the platform' },
+  { label: 'Active', value: catalog.value.filter((item) => item.status === 'active').length, note: 'subscriptions' },
+  { label: 'Suspended', value: catalog.value.filter((item) => item.status === 'suspended').length, note: 'no workspace access' },
+  { label: 'Enterprise', value: catalog.value.filter((item) => item.plan === 'enterprise').length, note: 'on the top plan' }
+]);
+const grantKpis = computed(() => [
+  { label: 'Active grants', value: grants.value.filter((item) => item.active).length, note: 'in effect' },
+  { label: 'Inactive', value: grants.value.filter((item) => !item.active).length, note: 'revoked grants' },
+  { label: 'Staff', value: new Set(grants.value.filter((item) => item.active).map((item) => item.subject)).size, note: 'people with a grant' },
+  { label: 'Admins', value: grants.value.filter((item) => item.active && item.role === 'platform_admin').length, note: 'platform administrators' }
+]);
+const needsAttention = computed(() => catalog.value.filter((item) => item.status !== 'active'));
+const lastWorkspaceKey = (id: string) => 'cc:last-workspace:' + id;
+function readLastWorkspace(id: string) { try { return localStorage.getItem(lastWorkspaceKey(id)) ?? ''; } catch { return ''; } }
+function rememberWorkspace(id: string, tenant: string) { try { localStorage.setItem(lastWorkspaceKey(id), tenant); } catch { /* storage unavailable */ } }
 const floor = ref<CallFloor>();
 const evaluations = ref<Evaluation[]>([]);
 const reviewables = ref<Reviewable[]>([]);
@@ -210,7 +244,9 @@ async function route(moveFocus = false) {
   if (!soft) current.value = undefined;
   loadingSection.value = false;
   error.value = ''; notice.value = ''; resetContent();
-  if (!soft) view.value = 'loading';
+  // Platform pages keep their shell too, so only the content changes between them.
+  const platformSoft = previous === 'platform' && /^\/platform(?:\/[a-z]+)?$/.test(routePath);
+  if (!soft && !platformSoft) view.value = 'loading';
   dirty.value = false;
   lastRoute = location.pathname + location.search;
   catalog.value = []; grants.value = [];
@@ -237,7 +273,28 @@ async function route(moveFocus = false) {
     ]);
     if (signal.aborted) return;
     person.value = identity; workspaces.value = memberships;
-    if (routePath === '/platform' && identity.platform.length) {
+    const platformMatch = /^\/platform(?:\/([a-z]+))?$/.exec(routePath);
+    // Sign-in and the bare address open a Command Center: the remembered or first available workspace's,
+    // or the platform's for staff who belong to no workspace. ?choose=1 still shows the workspace list.
+    let landing: Workspace | undefined;
+    if (routePath === '/' && !location.search) {
+      const available = memberships.filter((item) => item.available);
+      const remembered = readLastWorkspace(identity.id);
+      landing = available.find((item) => item.id === remembered) ?? available[0];
+      if (!landing && identity.platform.length) {
+        lastRoute = '/platform';
+        history.replaceState(null,'',lastRoute);
+      }
+    }
+    const platformRoute = !!identity.platform.length && (!!platformMatch || (routePath === '/' && !location.search && !landing));
+    if (platformRoute) {
+      const page = (platformMatch?.[1] ?? 'command') as PlatformPage;
+      if (!platformPages.value.includes(page)) {
+        view.value = 'error';
+        error.value = 'Your platform role does not allow this page.';
+        return;
+      }
+      platformPage.value = page;
       if (identity.platform.includes('subscription_admin')) {
         const items = await api<Catalog[]>('/api/platform/tenants','GET',{},signal);
         if (signal.aborted) return;
@@ -250,7 +307,7 @@ async function route(moveFocus = false) {
       }
       view.value = 'platform';
     } else {
-      const direct = routePath === '/' && !location.search && memberships.length === 1 ? memberships[0] : undefined;
+      const direct = landing;
       if (direct) {
         lastRoute = `/workspaces/${direct.id}/command`;
         history.replaceState(null,'',lastRoute);
@@ -271,6 +328,7 @@ async function route(moveFocus = false) {
           return;
         }
         view.value = 'workspace';
+        rememberWorkspace(identity.id, data.id);
         loadingSection.value = true;
         await loadSection(controller);
       }
@@ -842,16 +900,22 @@ const drawer = ref<HTMLElement>();
 const menuButton = ref<HTMLButtonElement>();
 const narrowQuery = window.matchMedia('(max-width: 900px)');
 const syncNarrow = () => { narrow.value = narrowQuery.matches; if (!narrow.value) closeDrawer(false); };
-// CRM and contact center operations pages sit under their own sidebar groups.
+// CRM and contact center operations pages sit under their own sidebar groups. The sidebar lists only the
+// pages in `sections`, which come from the server's role and plan check, so each level sees its own menu:
+// agents their work, managers the floor and campaigns, tenant admins everything plus Members and Settings.
+// Settings is the tenant admin's group; its pages join `items` once they exist, and it stays hidden until then.
 const navGroups = [
   { key: 'crm', label: 'CRM', icon: 'crm', items: ['contacts', 'prospecting', 'leads'] },
-  { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'quality', 'performance'] }
+  { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'quality', 'performance'] },
+  { key: 'settings', label: 'Settings', icon: 'settings', items: [] as string[] }
 ];
 // Campaigns sit on their own between CRM and Operations, because a campaign spans both.
 const grouped = [...navGroups.flatMap((group) => group.items), 'campaigns'];
 const visibleGroups = computed(() => navGroups.map((group) => ({ ...group, items: group.items.filter((item) => sections.value.includes(item)) }))
   .filter((group) => group.items.length));
-const groupsOpen = ref<Record<string, boolean>>({ crm: true, operations: true });
+const groupsOpen = ref<Record<string, boolean>>({ crm: true, operations: true, settings: true });
+// The plan card is for the people who manage the workspace; other roles cannot change the plan.
+const showPlan = computed(() => !!current.value?.permissions.includes('members'));
 async function openDrawer() {
   drawerOpen.value = true;
   document.documentElement.classList.add('drawer-lock');
@@ -905,8 +969,8 @@ onBeforeUnmount(() => {
 
   <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
 
-  <div v-else-if="view === 'workspace' && current" class="shell" :inert="!!bargeOpen || !!quick || !!edit">
-    <Teleport to="body">
+  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :inert="!!bargeOpen || !!quick || !!edit">
+    <Teleport v-if="current" to="body">
       <Transition name="slide">
         <div v-if="bargeOpen && section === 'calls'" class="panel-layer">
           <BargePanel :tenant="current.id" :call-id="bargeOpen" :busy="busy" @close="closeBarge"
@@ -930,11 +994,20 @@ onBeforeUnmount(() => {
       :role="narrow ? 'dialog' : undefined" :aria-modal="narrow && drawerOpen ? 'true' : undefined" :aria-label="narrow ? 'Menu' : undefined">
       <button v-if="narrow" type="button" class="ghost icon-button drawer-close" aria-label="Close menu" @click="closeDrawer()"><Icon name="close" /></button>
       <a class="wordmark rail-brand" href="/?choose=1" @click.prevent="navigate('/?choose=1')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
-      <div class="switcher">
+      <div v-if="current" class="switcher">
         <UiSelect variant="switcher" label="Switch workspace" :model-value="current.id" :options="workspaceOptions"
           @change="(id) => navigate('/workspaces/' + id + '/command')" />
       </div>
-      <nav aria-label="Workspace">
+      <div v-else-if="workspaces.length" class="switcher">
+        <UiSelect variant="switcher" label="Open a workspace" model-value="" placeholder="Platform console" :options="workspaceOptions"
+          @change="(id) => navigate('/workspaces/' + id + '/command')" />
+      </div>
+      <p v-else class="rail-scope"><Icon name="platform" />Platform console</p>
+      <nav v-if="!current" aria-label="Platform">
+        <a v-for="page in platformPages" :key="page" :href="platformUrl(page)" :aria-current="view === 'platform' && platformPage === page ? 'page' : undefined"
+          @click.prevent="navigate(platformUrl(page))"><Icon :name="platformIcons[page]" />{{ platformPageLabels[page] }}</a>
+      </nav>
+      <nav v-else aria-label="Workspace">
         <a v-for="item in sections.filter((entry) => !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
           @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
         <template v-for="group in visibleGroups" :key="group.key">
@@ -952,7 +1025,7 @@ onBeforeUnmount(() => {
         </template>
         <a v-if="person?.platform.length" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
       </nav>
-      <div class="plan-card">
+      <div v-if="current && showPlan" class="plan-card">
         <p class="plan-name">{{ title(current.plan) }} plan</p>
         <p class="plan-meta">Up to {{ current.seats }} active members</p>
         <ul v-if="lockedModules.length" class="plan-locked" aria-label="Not included in this plan">
@@ -970,11 +1043,17 @@ onBeforeUnmount(() => {
       <header class="stage-head">
         <button v-if="narrow" ref="menuButton" type="button" class="ghost icon-button menu-button" aria-label="Open menu" aria-controls="workspace-menu"
           :aria-expanded="drawerOpen" @click="openDrawer"><Icon name="menu" /></button>
+        <template v-if="!current">
+          <p class="crumbs"><span>Platform</span><span aria-hidden="true">/</span><span>{{ platformPageLabels[platformPage] }}</span></p>
+          <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ person?.platform.map((item) => platformLabels[item] ?? item).join(' · ') }}</p>
+        </template>
+        <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
         <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p>
+        </template>
       </header>
 
-      <main id="main" ref="main" tabindex="-1" class="content">
+      <main v-if="current" id="main" ref="main" tabindex="-1" class="content">
         <Transition name="page" mode="out-in">
         <div :key="section + '/' + itemId" class="page">
         <div v-if="!profile" class="page-head">
@@ -1603,6 +1682,108 @@ onBeforeUnmount(() => {
         </div>
         </Transition>
       </main>
+      <main v-else id="main" ref="main" tabindex="-1" class="content">
+        <Transition name="page" mode="out-in">
+        <div :key="'platform/' + platformPage" class="page">
+        <div class="page-head">
+          <div><h1>{{ platformPageLabels[platformPage] }}</h1><p class="subtitle">{{ platformPageNotes[platformPage] }}</p></div>
+        </div>
+        <p v-if="error" class="alert" role="alert">{{ error }} <button class="ghost small" @click="route()">Retry</button></p>
+        <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+
+        <template v-if="platformPage === 'command'">
+          <template v-if="person?.platform.includes('subscription_admin')">
+            <div class="block-head"><h2>Subscriptions</h2><span>{{ catalog.length }} workspaces</span></div>
+            <dl class="kpis">
+              <div v-for="item in subscriptionKpis" :key="item.label" class="kpi" :class="{ 'kpi-open': item.label === 'Suspended' && item.value }"><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd><span class="kpi-note">{{ item.note }}</span></div>
+            </dl>
+          </template>
+          <template v-if="person?.platform.includes('platform_admin')">
+            <div class="block-head section-gap"><h2>Platform access</h2><span>{{ grants.length }} grants</span></div>
+            <dl class="kpis">
+              <div v-for="item in grantKpis" :key="item.label" class="kpi"><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd><span class="kpi-note">{{ item.note }}</span></div>
+            </dl>
+          </template>
+          <section v-if="person?.platform.includes('subscription_admin') && needsAttention.length" class="block" aria-labelledby="attention">
+            <div class="block-head"><h2 id="attention">Needs attention</h2><span>{{ needsAttention.length }} without an active subscription</span></div>
+            <ul class="rows">
+              <li v-for="item in needsAttention" :key="item.id">
+                <span class="row-main"><span class="chip-mono" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span><strong>{{ item.displayName }}</strong></span>
+                <span class="muted">{{ item.plan ? title(item.plan) : 'No plan' }}</span>
+                <span class="status is-canceled">{{ item.status ? title(item.status) : 'No subscription' }}</span>
+              </li>
+            </ul>
+          </section>
+          <div class="block-head section-gap"><h2>Your tools</h2><span>{{ platformPages.length - 1 }} available</span></div>
+          <ul class="tiles">
+            <li v-for="page in platformPages.filter((item) => item !== 'command')" :key="page">
+              <a class="tile" :href="platformUrl(page)" @click.prevent="navigate(platformUrl(page))">
+                <span class="chip-mono large tool-icon" aria-hidden="true"><Icon :name="platformIcons[page]" /></span>
+                <span class="tile-name">{{ platformPageLabels[page] }}</span>
+                <span class="tile-meta">{{ platformPageNotes[page] }}</span>
+              </a>
+            </li>
+          </ul>
+        </template>
+
+        <template v-else-if="platformPage === 'workspaces'">
+          <div class="cards first">
+            <form class="card" @input="dirty = true" @submit.prevent="createTenant">
+              <h2>Create workspace</h2>
+              <label>Name<input v-model="provisionForm.name" required maxlength="100"></label>
+              <label>Slug<input v-model="provisionForm.slug" class="mono" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" spellcheck="false"></label>
+              <button class="primary" :disabled="busy">Create workspace</button>
+            </form>
+            <form class="card" @input="dirty = true" @submit.prevent="issueInvite(true)">
+              <h2>Invite first administrator</h2>
+              <label>Workspace ID<input v-model="bootstrapForm.tenant" class="mono" required spellcheck="false"></label>
+              <label>Demo username<input v-model="bootstrapForm.invitee" required spellcheck="false"></label>
+              <button class="primary" :disabled="busy">Create invitation</button>
+              <label v-if="invitationToken">Invitation token<input class="mono" readonly :value="invitationToken" @focus="($event.target as HTMLInputElement).select()"></label>
+              <button v-if="bootstrapId" class="ghost" :disabled="busy" type="button" @click="cancelInvitation">Cancel invitation</button>
+            </form>
+          </div>
+        </template>
+
+        <template v-else-if="platformPage === 'subscriptions'">
+          <section class="block" aria-labelledby="subscriptions">
+            <div class="block-head"><h2 id="subscriptions">All workspaces</h2><span>{{ catalog.length }} workspaces</span></div>
+            <div class="table-wrap"><table v-cards class="inbox">
+              <thead><tr><th scope="col">Workspace</th><th scope="col">Plan</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+              <tbody><tr v-for="item in catalog" :key="item.id">
+                <td>
+                  <form :id="'subscription-' + item.id" @input="dirty = true" @submit.prevent="changeSubscription(item,$event)"></form>
+                  <span class="row-main"><span class="chip-mono" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span><strong>{{ item.displayName }}</strong></span>
+                </td>
+                <td class="cell-select"><UiSelect variant="cell" name="plan" :form="'subscription-' + item.id" :label="'Plan for ' + item.displayName" :default-value="item.plan ?? 'starter'" :options="planOptions" @change="dirty = true" /></td>
+                <td class="cell-select"><UiSelect variant="cell" name="status" :form="'subscription-' + item.id" :label="'Status for ' + item.displayName" :default-value="item.status ?? 'active'" :options="subscriptionStatusOptions" @change="dirty = true" /></td>
+                <td class="numeric"><button class="ghost small" :form="'subscription-' + item.id" :disabled="busy">Save subscription</button></td>
+              </tr></tbody>
+            </table></div>
+          </section>
+        </template>
+
+        <template v-else-if="platformPage === 'grants'">
+          <section class="block" aria-labelledby="grants">
+            <div class="block-head"><h2 id="grants">Current grants</h2><span>{{ grants.length }} grants</span></div>
+            <form class="card inline" @input="dirty = true" @submit.prevent="changeGrant">
+              <label>Demo username<input v-model="grantForm.user" required spellcheck="false"></label>
+              <label>Grant<UiSelect v-model="grantForm.role" label="Grant" :options="grantOptions" /></label>
+              <label class="check"><input v-model="grantForm.active" type="checkbox"> Active</label>
+              <button class="primary" :disabled="busy">Save grant</button>
+            </form>
+            <ul class="rows">
+              <li v-for="grant in grants" :key="grant.subject + grant.role">
+                <span class="row-main"><span class="avatar" aria-hidden="true">{{ grant.subject.slice(0,1).toUpperCase() }}</span><strong>{{ grant.subject }}</strong></span>
+                <span class="muted">{{ platformLabels[grant.role] ?? grant.role }}</span>
+                <span class="status" :class="grant.active ? 'is-ready' : 'is-canceled'">{{ grant.active ? 'Active' : 'Inactive' }}</span>
+              </li>
+            </ul>
+          </section>
+        </template>
+        </div>
+        </Transition>
+      </main>
     </div>
   </div>
 
@@ -1653,59 +1834,6 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <template v-if="view === 'platform'">
-        <div class="page-head">
-          <div><h1>Platform console</h1><p class="subtitle">Platform actions never grant access to a workspace's data.</p></div>
-          <a class="text-action" href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a>
-        </div>
-        <div v-if="person?.platform.includes('provisioner')" class="cards">
-          <form class="card" @input="dirty = true" @submit.prevent="createTenant">
-            <h2>Create workspace</h2>
-            <label>Name<input v-model="provisionForm.name" required maxlength="100"></label>
-            <label>Slug<input v-model="provisionForm.slug" class="mono" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" spellcheck="false"></label>
-            <button class="primary" :disabled="busy">Create workspace</button>
-          </form>
-          <form class="card" @input="dirty = true" @submit.prevent="issueInvite(true)">
-            <h2>Invite first administrator</h2>
-            <label>Workspace ID<input v-model="bootstrapForm.tenant" class="mono" required spellcheck="false"></label>
-            <label>Demo username<input v-model="bootstrapForm.invitee" required spellcheck="false"></label>
-            <button class="primary" :disabled="busy">Create invitation</button>
-            <label v-if="invitationToken">Invitation token<input class="mono" readonly :value="invitationToken" @focus="($event.target as HTMLInputElement).select()"></label>
-            <button v-if="bootstrapId" class="ghost" :disabled="busy" type="button" @click="cancelInvitation">Cancel invitation</button>
-          </form>
-        </div>
-        <section v-if="person?.platform.includes('subscription_admin')" class="block" aria-labelledby="subscriptions">
-          <div class="block-head"><h2 id="subscriptions">Subscriptions</h2><span>{{ catalog.length }} workspaces</span></div>
-          <div class="table-wrap"><table v-cards class="inbox">
-            <thead><tr><th scope="col">Workspace</th><th scope="col">Plan</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
-            <tbody><tr v-for="item in catalog" :key="item.id">
-              <td>
-                <form :id="'subscription-' + item.id" @input="dirty = true" @submit.prevent="changeSubscription(item,$event)"></form>
-                <span class="row-main"><span class="chip-mono" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span><strong>{{ item.displayName }}</strong></span>
-              </td>
-              <td class="cell-select"><UiSelect variant="cell" name="plan" :form="'subscription-' + item.id" :label="'Plan for ' + item.displayName" :default-value="item.plan ?? 'starter'" :options="planOptions" @change="dirty = true" /></td>
-              <td class="cell-select"><UiSelect variant="cell" name="status" :form="'subscription-' + item.id" :label="'Status for ' + item.displayName" :default-value="item.status ?? 'active'" :options="subscriptionStatusOptions" @change="dirty = true" /></td>
-              <td class="numeric"><button class="ghost small" :form="'subscription-' + item.id" :disabled="busy">Save subscription</button></td>
-            </tr></tbody>
-          </table></div>
-        </section>
-        <section v-if="person?.platform.includes('platform_admin')" class="block" aria-labelledby="grants">
-          <div class="block-head"><h2 id="grants">Platform grants</h2><span>{{ grants.length }} grants</span></div>
-          <form class="card inline" @input="dirty = true" @submit.prevent="changeGrant">
-            <label>Demo username<input v-model="grantForm.user" required spellcheck="false"></label>
-            <label>Grant<UiSelect v-model="grantForm.role" label="Grant" :options="grantOptions" /></label>
-            <label class="check"><input v-model="grantForm.active" type="checkbox"> Active</label>
-            <button class="primary" :disabled="busy">Save grant</button>
-          </form>
-          <ul class="rows">
-            <li v-for="grant in grants" :key="grant.subject + grant.role">
-              <span class="row-main"><span class="avatar" aria-hidden="true">{{ grant.subject.slice(0,1).toUpperCase() }}</span><strong>{{ grant.subject }}</strong></span>
-              <span class="muted">{{ platformLabels[grant.role] ?? grant.role }}</span>
-              <span class="status" :class="grant.active ? 'is-ready' : 'is-canceled'">{{ grant.active ? 'Active' : 'Inactive' }}</span>
-            </li>
-          </ul>
-        </section>
-      </template>
 
       <p v-if="error && view !== 'loading'" class="alert" role="alert">{{ error }}</p>
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
