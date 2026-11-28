@@ -14,6 +14,7 @@ import { simulateCalls } from './simulator.ts';
 import { ask, assistantStatus } from './assistant.ts';
 import { chooseAssistant, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { probe, ProviderError } from './llm.ts';
+import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
@@ -55,8 +56,10 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   const write = method !== 'GET';
   if (write && (!origins.has(req.headers.origin ?? '') || req.headers['x-dashboard-action'] !== '1')) reject(403, 'invalid_origin');
   const assistantPath = /^\/api\/tenants\/([^/]+)\/assistant$/.exec(path);
-  // A chat carries its history and a campaign setup carries a full call script, so both may be larger than other requests.
-  const large = assistantPath || /^\/api\/tenants\/[^/]+\/campaigns\/[^/]+\/setup$/.test(path);
+  // A chat carries its history, a campaign setup a full call script, and an enrichment apply its field choices,
+  // so they may be larger than other requests.
+  const large = assistantPath || /^\/api\/tenants\/[^/]+\/campaigns\/[^/]+\/setup$/.test(path)
+    || /^\/api\/tenants\/[^/]+\/enrichment\/runs\/[^/]+\/apply$/.test(path);
   const body = write ? await input(req, large ? 98_304 : 16_384) : {};
   if (method === 'POST' && path === '/api/sign-in') {
     const now = Date.now();
@@ -75,6 +78,19 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     // The assistant holds no transaction while Claude works: each tool call opens its own, as the caller.
     const actor = await transaction((db) => authenticate(db, session));
     return ask(uuid(assistantPath[1]), actor, body, correlation).catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
+  }
+
+  // Enrichment previews may call an external provider, so they run outside the request transaction too.
+  const previewPath = /^\/api\/tenants\/([^/]+)\/enrichment\/runs$/.exec(path);
+  if (previewPath && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    return previewEnrichment(uuid(previewPath[1]), actor, body, correlation).catch(async (error) => {
       if (error instanceof HttpError && [403, 404].includes(error.status)) {
         await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
           .catch(() => console.error('audit_failed', correlation));
@@ -141,6 +157,15 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'PUT' && action === 'subscription' && !child) return subscribe(db, actor, uuid(id), body, correlation);
       if (method === 'POST' && action === 'bootstrap-invitations' && !child) return invite(db, actor, uuid(id), body, true, correlation);
       if (method === 'DELETE' && action === 'bootstrap-invitations' && child) return cancelBootstrap(db, actor, uuid(id), uuid(child), correlation);
+    }
+
+    const enrichment = /^\/api\/tenants\/([^/]+)\/enrichment\/(sources|runs)(?:\/([^/]+))?(?:\/(apply))?$/.exec(path);
+    if (enrichment) {
+      const [, id, kind, child, suffix] = enrichment;
+      const tenant = uuid(id);
+      if (kind === 'sources' && method === 'GET' && !child && !suffix) return enrichmentSources(db, tenant, actor);
+      if (kind === 'sources' && method === 'PUT' && child && !suffix) return configureSource(db, tenant, actor, child, body, correlation);
+      if (kind === 'runs' && method === 'POST' && child && suffix) return applyEnrichment(db, tenant, actor, uuid(child), body, correlation);
     }
 
     const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup))?$/.exec(path);

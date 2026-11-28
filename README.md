@@ -60,6 +60,8 @@ To turn it on for every workspace, set `ANTHROPIC_API_KEY` in the server environ
 
 Workspace keys are encrypted with AES-256-GCM using `INTEGRATIONS_SECRET` (any long random string). On Vercel, when it is unset, a key derived from the database owner password is used. Changing either makes saved keys unreadable, and admins enter them again.
 
+Contact enrichment ([docs/10-enrichment.md](docs/10-enrichment.md)) stores third-party API keys encrypted. Set `INTEGRATIONS_SECRET` (a long random string) in the server environment before saving a key; on Vercel it falls back to a value derived from the database owner password.
+
 Guardrails are enforced in `server/assistant.ts`, not by the prompt:
 
 - The caller must be an active member of the workspace with the `overview` permission, and is offered only the tools their role and plan allow.

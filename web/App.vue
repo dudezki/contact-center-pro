@@ -8,6 +8,7 @@ import BargePanel from './BargePanel.vue';
 import QuickDetails, { type QuickTarget } from './QuickDetails.vue';
 import QuickEdit, { type EditTarget } from './QuickEdit.vue';
 import ContactPage from './ContactPage.vue';
+import EnrichPanel from './EnrichPanel.vue';
 import LeadPage from './LeadPage.vue';
 import MemberPage from './MemberPage.vue';
 import CampaignSetup from './CampaignSetup.vue';
@@ -141,7 +142,7 @@ const path = (part: string) => `/api/tenants/${workspaceId.value}/${part}`;
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 
 function resetContent() {
-  bargeOpen.value = ''; quick.value = undefined; edit.value = undefined; crumb.value = '';
+  bargeOpen.value = ''; quick.value = undefined; edit.value = undefined; enriching.value = undefined; crumb.value = '';
   counts.value = []; queues.value = []; records.value = []; reports.value = []; members.value = [];
   floor.value = undefined; board.value = undefined; creating.value = false; detail.value = undefined; campaignTab.value = 'overview';
   newTeam.value = { open: false, name: '', memberIds: [] }; contactPick.value = []; addTarget.value = '';
@@ -553,6 +554,22 @@ function quickNavigate(url: string) { closeQuick(); navigate(url); }
 const edit = ref<EditTarget>();
 const profileRevision = ref(0);
 function openEdit(target: EditTarget) { bargeOpen.value = ''; quick.value = undefined; edit.value = target; }
+// Enrichment: the Enrich action above the contacts table (and on a contact's page) opens the drawer for the
+// chosen contacts. Only CRM managers see it; the server checks again.
+const enriching = ref<{ id: string; name: string }[]>();
+function openEnrich(people: { id: string; name: string }[]) { bargeOpen.value = ''; quick.value = undefined; edit.value = undefined; enriching.value = people; }
+async function enrichApplied(message: string) {
+  enriching.value = undefined;
+  contactPick.value = [];
+  await editSaved(message);
+}
+function enrichNavigate(url: string) { enriching.value = undefined; navigate(url); }
+const allContactsPicked = computed(() => shownPeople.value.length > 0 && shownPeople.value.every((item) => contactPick.value.includes(item.id)));
+function togglePickContacts() {
+  const ids = shownPeople.value.map((item) => item.id);
+  contactPick.value = allContactsPicked.value ? contactPick.value.filter((id) => !ids.includes(id)) : [...new Set([...contactPick.value, ...ids])].slice(0, 100);
+}
+const pickedPeople = computed(() => people.value.filter((item) => contactPick.value.includes(item.id)).map(({ id, name }) => ({ id, name })));
 async function editSaved(message: string) {
   edit.value = undefined;
   const controller = pending.value;
@@ -974,7 +991,7 @@ onBeforeUnmount(() => {
 
   <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
 
-  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :inert="!!bargeOpen || !!quick || !!edit || settingsDrawer">
+  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :inert="!!bargeOpen || !!quick || !!edit || settingsDrawer || !!enriching">
     <Teleport v-if="current" to="body">
       <Transition name="slide">
         <div v-if="bargeOpen && section === 'calls'" class="panel-layer">
@@ -991,6 +1008,11 @@ onBeforeUnmount(() => {
       <Transition name="slide">
         <div v-if="edit" class="panel-layer">
           <QuickEdit :tenant="current.id" :target="edit" :permissions="current.permissions" @close="edit = undefined" @saved="editSaved" />
+        </div>
+      </Transition>
+      <Transition name="slide">
+        <div v-if="enriching" class="panel-layer">
+          <EnrichPanel :tenant="current.id" :people="enriching" @close="enriching = undefined" @applied="enrichApplied" @navigate="enrichNavigate" />
         </div>
       </Transition>
     </Teleport>
@@ -1105,7 +1127,7 @@ onBeforeUnmount(() => {
 
         <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :subject="person?.subject ?? ''" :sections="sections" @navigate="navigate" />
 
-        <ContactPage v-else-if="profile && section === 'contacts'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @quick="openQuick" @edit="openEdit" @title="(name) => crumb = name" />
+        <ContactPage v-else-if="profile && section === 'contacts'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @quick="openQuick" @edit="openEdit" @enrich="openEnrich" @title="(name) => crumb = name" />
         <LeadPage v-else-if="profile && section === 'leads'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
         <MemberPage v-else-if="profile && section === 'members'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
 
@@ -1345,17 +1367,21 @@ onBeforeUnmount(() => {
             <div class="filters" role="group" aria-label="Segment">
               <button v-for="key in (['all', 'consumer', 'small_business', 'enterprise'] as const)" :key="key" type="button" class="filter" :aria-pressed="segmentFilter === key" @click="segmentFilter = key">{{ key === 'all' ? 'All' : segmentLabels[key] }}</button>
             </div>
+            <div v-if="crmCanManage" class="enrich-toolbar">
+              <span v-if="!contactPick.length" class="hint hide-sm">Select contacts to enrich</span>
+              <button class="ghost" type="button" :disabled="!contactPick.length" :aria-label="contactPick.length ? `Enrich ${contactPick.length} selected ${contactPick.length === 1 ? 'contact' : 'contacts'}` : 'Enrich: select contacts first'" @click="openEnrich(pickedPeople)"><Icon name="enrich" />{{ contactPick.length ? `Enrich ${contactPick.length}` : 'Enrich' }}</button>
+            </div>
           </div>
-          <div v-if="contactPick.length" class="bulk-bar" role="region" aria-label="Selected contacts">
+          <div v-if="contactPick.length && addableCampaigns.length" class="bulk-bar" role="region" aria-label="Selected contacts">
             <span><strong>{{ contactPick.length }}</strong> selected</span>
             <UiSelect v-model="addTarget" label="Campaign" placeholder="Choose an outbound campaign" :options="addableCampaigns.map((item) => ({ value: item.id, label: item.name, detail: campaignStatus[item.status], icon: 'outbound' }))" />
             <button class="primary small" type="button" :disabled="busy || !addTarget" @click="addContactsTo(addTarget, contactPick, addableCampaigns.find((item) => item.id === addTarget)?.name ?? 'the campaign')">Add to campaign</button>
             <button class="ghost small" type="button" @click="contactPick = []">Clear</button>
           </div>
           <div v-if="shownPeople.length" class="table-wrap bleed"><table v-cards class="inbox">
-            <thead><tr><th v-if="addableCampaigns.length" scope="col" class="check-col"><span class="sr-only">Select</span></th><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm hide-md">Segment</th><th scope="col" class="hide-sm hide-md">Owner</th><th scope="col">Lead</th><th scope="col" class="status-col">Calling</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
+            <thead><tr><th v-if="addableCampaigns.length || crmCanManage" scope="col" class="check-col"><input type="checkbox" :checked="allContactsPicked" :aria-label="allContactsPicked ? 'Clear selection' : 'Select every contact shown'" @change="togglePickContacts"></th><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm hide-md">Segment</th><th scope="col" class="hide-sm hide-md">Owner</th><th scope="col">Lead</th><th scope="col" class="status-col">Calling</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in shownPeople" :key="item.id" :class="{ inactive: item.doNotCall }">
-              <td v-if="addableCampaigns.length" class="check-col"><input v-model="contactPick" type="checkbox" :value="item.id" :disabled="item.doNotCall" :aria-label="'Select ' + item.name"></td>
+              <td v-if="addableCampaigns.length || crmCanManage" class="check-col"><input v-model="contactPick" type="checkbox" :value="item.id" :disabled="!crmCanManage && item.doNotCall" :aria-label="'Select ' + item.name"></td>
               <td><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span><span v-if="item.title" class="hide-sm">{{ item.title }}</span><span v-if="item.email" class="hide-sm">{{ item.email }}</span></span></td>
               <td class="mono hide-sm nowrap">{{ item.phone }}</td>
               <td class="hide-sm hide-md"><span class="queue-tag">{{ segmentLabels[item.segment] }}</span></td>

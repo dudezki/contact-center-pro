@@ -605,3 +605,108 @@ test('tenant admins choose the assistant provider, and keys stay encrypted and w
   assert.equal((await call(N + '/integrations/openai', admin, 'DELETE', {})).status, 404);
   assert.equal((await call(N + '/assistant', agent)).data.provider.source, 'platform');
 });
+
+test('contact enrichment: providers, field review, integrity and isolation', async () => {
+  const manager = await signIn('ns-manager');
+  const admin = await signIn('ns-admin');
+  const quality = await signIn('ns-quality');
+  const jordan = await signIn('jordan');
+  const atlasAdmin = await signIn('atlas-admin');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  const N = '/tenants/' + northstar.id;
+  type Field = { field: string; current: string | null; proposed: string; confidence: number };
+  type Run = { id: string; mode: string; people: number; matched: number; label: string; contacts: { id: string; name: string; fields: Field[] }[] };
+
+  // Sources: CRM managers pick; only admins configure; no key ever comes back.
+  const listed = await call(N + '/enrichment/sources', manager);
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.canEnrich, true);
+  assert.equal(listed.data.canConfigure, false);
+  assert.deepEqual(listed.data.sources.map((item: { provider: string; mode: string; enabled: boolean }) => [item.provider, item.mode, item.enabled]),
+    [['data_hub', 'native', true], ['apollo', 'sandbox', true]]);
+  assert.equal((await call(N + '/enrichment/sources', quality)).status, 403);
+  assert.equal((await call(N + '/enrichment/sources', jordan)).status, 404);
+  assert.equal((await call(N + '/enrichment/sources', atlasAdmin)).status, 404);
+
+  const book = (await call(N + '/contacts', manager)).data.people as { id: string; slug: string; name: string; company: string | null; title: string | null; email: string | null }[];
+  const picked = book.filter((item) => item.company).slice(0, 12);
+  const ids = picked.map((item) => item.id);
+  assert.equal((await call(N + '/enrichment/runs', quality, 'POST', { provider: 'data_hub', personIds: ids })).status, 403);
+  assert.equal((await call(N + '/enrichment/runs', jordan, 'POST', { provider: 'data_hub', personIds: ids })).status, 404);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'data_hub', personIds: ids }, false)).status, 403);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'clearbit', personIds: ids })).status, 400);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'data_hub', personIds: [] })).status, 400);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'data_hub', personIds: [randomUUID()] })).status, 400);
+
+  // Data Hub preview: only values that differ, with what the contact has now.
+  const preview = await call(N + '/enrichment/runs', manager, 'POST', { provider: 'data_hub', personIds: ids });
+  assert.equal(preview.status, 200, JSON.stringify(preview.data));
+  const run = preview.data as Run;
+  assert.equal(run.mode, 'native');
+  assert.equal(run.people, ids.length);
+  assert.ok(run.matched > 0 && run.matched < ids.length, `matched ${run.matched}`);
+  const proposals = run.contacts.flatMap((contact) => contact.fields.map((field) => ({ person: contact.id, ...field })));
+  assert.ok(proposals.every((item) => item.proposed !== item.current));
+  assert.ok(proposals.some((item) => item.current === null), 'some fields fill empty values');
+  const replace = proposals.find((item) => item.current !== null && ['title', 'email', 'company'].includes(item.field));
+  assert.ok(replace, 'some fields would replace existing values');
+  // Someone edits a contact after the preview: that field is skipped, never overwritten.
+  const editKey = replace.field === 'title' ? 'title' : replace.field;
+  const edited = replace.field === 'email' ? 'edited.after.preview@example.com' : 'Edited after preview';
+  assert.equal((await call(N + '/contacts/' + replace.person, manager, 'PATCH', { [editKey]: edited })).status, 200);
+  const fills = proposals.filter((item) => item.current === null);
+  const accept = [...fills, replace].map((item) => ({ personId: item.person, field: item.field }));
+  assert.equal((await call(N + '/enrichment/runs/' + run.id + '/apply', manager, 'POST', { accept: [{ personId: ids[0], field: 'phone' }] })).status, 400);
+  assert.equal((await call(N + '/enrichment/runs/' + run.id + '/apply', manager, 'POST', { accept: [{ personId: randomUUID(), field: 'title' }] })).status, 400);
+  assert.equal((await call(N + '/enrichment/runs/' + run.id + '/apply', admin, 'POST', { accept })).status, 404, 'only the requester applies a preview');
+  assert.equal((await call(N + '/enrichment/runs/' + run.id + '/apply', quality, 'POST', { accept })).status, 403);
+  const applied = await call(N + '/enrichment/runs/' + run.id + '/apply', manager, 'POST', { accept });
+  assert.equal(applied.status, 200, JSON.stringify(applied.data));
+  assert.equal(applied.data.applied, fills.length);
+  assert.equal(applied.data.stale, 1);
+  assert.equal(applied.data.kept, proposals.length - fills.length - 1);
+  assert.equal((await call(N + '/enrichment/runs/' + run.id + '/apply', manager, 'POST', { accept })).status, 409);
+  const changed = book.find((item) => item.id === replace.person)!;
+  const profile = (await call(N + '/contacts/' + changed.slug, manager)).data;
+  assert.equal(profile.person[editKey], edited, 'the later edit stands');
+  const filled = fills.find((item) => item.person === fills[0].person)!;
+  const filledProfile = (await call(N + '/contacts/' + book.find((item) => item.id === filled.person)!.slug, manager)).data;
+  assert.ok(filledProfile.person.enrichedAt);
+  assert.ok(filledProfile.enrichment.some((item: { field: string; to: string; source: string; by: string; from: string | null }) =>
+    item.field === filled.field && item.to === filled.proposed && item.source === 'Data Hub' && item.by === 'ns-manager' && item.from === null));
+
+  // Apollo sandbox: sample data, no request leaves the platform.
+  const sandbox = (await call(N + '/enrichment/runs', manager, 'POST', { provider: 'apollo', personIds: ids })).data as Run;
+  assert.equal(sandbox.mode, 'sandbox');
+  assert.equal((await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/apollo-log')).json()).length, 0);
+
+  // Configuration: admins only; live mode needs a key; the key is write-only.
+  assert.equal((await call(N + '/enrichment/sources/apollo', manager, 'PUT', { mode: 'live' })).status, 403);
+  assert.equal((await call(N + '/enrichment/sources/data_hub', admin, 'PUT', { enabled: false })).status, 400);
+  assert.equal((await call(N + '/enrichment/sources/clearbit', admin, 'PUT', { enabled: true })).status, 404);
+  assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { mode: 'live' })).status, 409);
+  assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { apiKey: 'short' })).status, 400);
+  const live = await call(N + '/enrichment/sources/apollo', admin, 'PUT', { apiKey: 'apollo-test-key', mode: 'live' });
+  assert.equal(live.status, 200, JSON.stringify(live.data));
+  assert.deepEqual([live.data.mode, live.data.hasKey, live.data.keyHint], ['live', true, '-key']);
+  const configured = await call(N + '/enrichment/sources', admin);
+  assert.equal(configured.data.canConfigure, true);
+  assert.ok(!JSON.stringify(configured.data).includes('apollo-test-key'));
+  const liveRun = await call(N + '/enrichment/runs', manager, 'POST', { provider: 'apollo', personIds: ids });
+  assert.equal(liveRun.status, 200, JSON.stringify(liveRun.data));
+  assert.equal(liveRun.data.mode, 'live');
+  const sent = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/apollo-log')).json();
+  assert.equal(sent.length, 2, 'twelve people go in two batches of up to ten');
+  assert.ok(!/phone|555/.test(JSON.stringify(sent)), 'phone numbers are never sent');
+  const liveFields = (liveRun.data as Run).contacts.flatMap((contact) => contact.fields);
+  assert.ok(liveFields.some((item) => item.field === 'linkedin_url' && item.proposed.startsWith('https://')));
+  assert.ok(liveFields.some((item) => item.field === 'company_size' && item.proposed === '201-1000'));
+  assert.ok(!liveFields.some((item) => item.field === 'email'), 'locked provider emails are dropped');
+  assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { apiKey: 'wrong-key-123' })).status, 200);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'apollo', personIds: ids })).status, 409);
+  const cleared = (await call(N + '/enrichment/sources/apollo', admin, 'PUT', { apiKey: '' })).data;
+  assert.deepEqual([cleared.mode, cleared.hasKey, cleared.keyHint], ['sandbox', false, null]);
+  assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { enabled: false })).data.enabled, false);
+  assert.equal((await call(N + '/enrichment/runs', manager, 'POST', { provider: 'apollo', personIds: ids })).status, 409);
+  assert.equal((await call(N + '/enrichment/sources/apollo', admin, 'PUT', { enabled: true })).status, 200);
+});

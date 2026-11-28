@@ -85,10 +85,24 @@ export type DataSource = {
 export type DataSourcesView = { canConfigure: boolean; secretStorage: boolean; sources: DataSource[] };
 
 // Quick view: profile pages opened by slug, and drawers for summarized rows opened by id.
+export type EnrichmentField = 'email' | 'company' | 'title' | 'location' | 'industry' | 'company_size' | 'linkedin_url' | 'website';
+export type EnrichmentSources = {
+  canEnrich: boolean; canConfigure: boolean; secretStorage: boolean;
+  sources: { provider: string; label: string; kind: 'native' | 'external'; description: string; enabled: boolean;
+    mode: 'native' | 'sandbox' | 'live'; hasKey: boolean; keyHint: string | null; updatedAt: string | null }[];
+};
+export type EnrichmentRun = {
+  id: string; provider: string; label: string; mode: 'native' | 'sandbox' | 'live'; status: 'previewed' | 'applied';
+  people: number; matched: number; applied: number | null; createdAt: string; expiresAt: string; appliedAt: string | null;
+  contacts: { id: string; slug: string; name: string;
+    fields: { field: EnrichmentField; current: string | null; proposed: string; confidence: number; decision: string }[] }[];
+};
 export type ContactProfile = {
   canManage: boolean;
   person: { id: string; slug: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
-    doNotCall: boolean; source: string; owner: string | null; createdAt: string; updatedAt: string };
+    doNotCall: boolean; source: string; owner: string | null; createdAt: string; updatedAt: string;
+    location: string | null; industry: string | null; companySize: string | null; linkedinUrl: string | null; website: string | null; enrichedAt: string | null };
+  enrichment: { field: EnrichmentField; from: string | null; to: string; source: string; mode: 'native' | 'sandbox' | 'live'; by: string | null; at: string }[];
   leads: { id: string; slug: string; status: LeadStatus; source: string; campaign: string | null; owner: string | null; createdAt: string; updatedAt: string }[];
   campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; campaignStatus: Campaign['status']; status: string; attempts: number; updatedAt: string }[];
   lists: { id: string; name: string }[];
@@ -212,7 +226,21 @@ const messages: Record<string,string> = {
   integration_not_configured: 'Set up this provider before using it for the assistant.',
   integration_key_unreadable: 'The saved key can no longer be read on this server. Enter it again.',
   assistant_key_unreadable: 'The assistant’s saved API key can no longer be read. An administrator needs to enter it again.',
-  invalid_provider: 'Choose a provider.'
+  invalid_provider: 'Choose a provider.',
+  invalid_source: 'Choose a data provider.',
+  invalid_enrichment_people: 'Choose between 1 and 100 contacts to enrich.',
+  source_disabled: 'That data provider is turned off for this workspace.',
+  source_not_found: 'That data provider is not available.',
+  source_not_configurable: 'Data Hub is built in and needs no setup.',
+  source_key_required: 'Add the provider’s API key before switching to live mode.',
+  source_key_rejected: 'The provider rejected this workspace’s API key. An admin needs to update it in Settings.',
+  source_key_unreadable: 'The stored API key can no longer be read. An admin needs to enter it again in Settings.',
+  source_rate_limited: 'The provider is limiting requests right now. Try again in a minute.',
+  source_unavailable: 'The provider did not respond. Try again shortly, or use Data Hub.',
+  invalid_selection: 'Choose fields from this preview.',
+  run_not_found: 'That preview is no longer available. Look the contacts up again.',
+  run_applied: 'These results were already applied.',
+  preview_expired: 'This preview is more than 30 minutes old. Look the contacts up again.'
 };
 export class ApiError extends Error {
   constructor(status: number, code: string) {

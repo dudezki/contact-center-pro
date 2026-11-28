@@ -5,6 +5,7 @@
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { crmRoles, maskSql } from './crm.ts';
 import { context } from './policy.ts';
+import { history as enrichmentHistory } from './enrichment.ts';
 
 const openLead = "('new', 'contacted', 'qualified')";
 const scoreSql = '(e.greeting + e.accuracy + e.compliance + e.empathy + e.resolution) * 4';
@@ -25,7 +26,8 @@ export async function contactProfile(db: Client, tenant: string, actor: Actor, s
   const members = await roster(db, tenant);
   await enterTenant(db, tenant);
   const { rows: [person] } = await db.query(`SELECT id, slug, full_name AS name, phone, email, company, title, segment,
-      do_not_call AS "doNotCall", source, owner_id AS "ownerId", created_at AS "createdAt", updated_at AS "updatedAt"
+      do_not_call AS "doNotCall", source, owner_id AS "ownerId", created_at AS "createdAt", updated_at AS "updatedAt",
+      location, industry, company_size AS "companySize", linkedin_url AS "linkedinUrl", website, enriched_at AS "enrichedAt"
     FROM dashboard.people WHERE tenant_id = $1 AND slug = $2`, [tenant, slug]);
   if (!person) reject(404, 'person_not_found');
   const { rows: leads } = await db.query(`SELECT l.id, l.slug, l.status, l.source, c.name AS campaign, l.owner_id AS "ownerId",
@@ -40,12 +42,14 @@ export async function contactProfile(db: Client, tenant: string, actor: Actor, s
   const { rows: lists } = await db.query(`SELECT l.id, l.name FROM dashboard.prospect_list_members m
     JOIN dashboard.prospect_lists l ON (l.tenant_id, l.id) = (m.tenant_id, m.list_id)
     WHERE m.tenant_id = $1 AND m.person_id = $2 ORDER BY l.created_at DESC`, [tenant, person.id]);
+  const enrichment = await enrichmentHistory(db, tenant, person.id);
   const { ownerId, ...rest } = person;
   const can = (permission: string) => workspace.permissions.includes(permission as never);
   return {
     canManage: can('crm_manage'),
     canNote: true,
     person: { ...rest, owner: nameOf(members, ownerId) },
+    enrichment: enrichment.map(({ byId, ...row }) => ({ ...row, by: nameOf(members, byId) })),
     leads: leads.map(({ ownerId: owner, ...row }) => ({ ...row, owner: nameOf(members, owner) })),
     campaigns: can('campaigns') ? campaigns : [],
     lists,

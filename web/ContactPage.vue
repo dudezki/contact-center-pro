@@ -8,10 +8,10 @@ import UiSelect, { type SelectOption } from './UiSelect.vue';
 import ProfileState from './ProfileState.vue';
 import type { QuickTarget } from './QuickDetails.vue';
 import { api, ApiError, type ContactActivity, type ContactProfile } from './api';
-import { ago, campaignLabels, leadLabels, leadSources, segmentLabels, stamp } from './labels';
+import { ago, campaignLabels, enrichmentLabels, leadLabels, leadSources, segmentLabels, stamp } from './labels';
 
 const props = defineProps<{ tenant: string; slug: string }>();
-const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; edit: [target: { kind: 'contact'; slug: string }]; title: [name: string] }>();
+const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; edit: [target: { kind: 'contact'; slug: string }]; enrich: [people: { id: string; name: string }[]]; title: [name: string] }>();
 
 const data = ref<ContactProfile>();
 const problem = ref('');
@@ -132,6 +132,7 @@ onBeforeUnmount(() => controller.abort());
     </div>
     <div v-if="data" class="actions">
       <button v-if="data.canManage" class="ghost" type="button" @click="emit('edit', { kind: 'contact', slug: data.person.slug })"><Icon name="edit" />Edit</button>
+      <button v-if="data.canManage" class="ghost" type="button" @click="emit('enrich', [{ id: data.person.id, name: data.person.name }])"><Icon name="enrich" />Enrich</button>
       <button v-if="data.canManage && !data.person.doNotCall && !data.leads.some((lead) => openLead(lead.status))" class="ghost" type="button" :disabled="busy" @click="makeLead">Make lead</button>
       <span v-if="data.canManage" class="head-select with-dot" :class="data.person.doNotCall ? 'ink-open' : 'ink-closed'">
         <UiSelect :model-value="data.person.doNotCall ? 'dnc' : 'ok'" :options="callableOptions" :disabled="busy" label="Calling preference" @change="setCallable" /></span>
@@ -156,7 +157,22 @@ onBeforeUnmount(() => controller.abort());
         <div><dt>Source</dt><dd>{{ sourceLabels[data.person.source] ?? data.person.source }}</dd></div>
         <div><dt>Last contact</dt><dd>{{ lastTouch ? ago(lastTouch.at) : 'Never' }}</dd></div>
         <div><dt>Created</dt><dd>{{ stamp(data.person.createdAt) }}</dd></div>
+        <div v-if="data.person.location"><dt>Location</dt><dd>{{ data.person.location }}</dd></div>
+        <div v-if="data.person.industry"><dt>Industry</dt><dd>{{ data.person.industry }}</dd></div>
+        <div v-if="data.person.companySize"><dt>Company size</dt><dd>{{ data.person.companySize }} employees</dd></div>
+        <div v-if="data.person.website"><dt>Website</dt><dd class="history-change"><a :href="data.person.website" target="_blank" rel="noopener noreferrer">{{ data.person.website.replace(/^https?:\/\//, '') }}</a></dd></div>
+        <div v-if="data.person.linkedinUrl"><dt>LinkedIn</dt><dd class="history-change"><a :href="data.person.linkedinUrl" target="_blank" rel="noopener noreferrer">{{ data.person.linkedinUrl.replace(/^https:\/\/(www\.)?linkedin\.com/, '') }}</a></dd></div>
       </dl>
+      <template v-if="data.enrichment.length">
+        <div class="record-label-row section-gap"><h2 class="record-label">Enrichment history</h2><span>{{ data.person.enrichedAt ? ago(data.person.enrichedAt) : '' }}</span></div>
+        <ul class="related-list enrichment-history">
+          <li v-for="(item, index) in data.enrichment" :key="index">
+            <div><strong>{{ enrichmentLabels[item.field] }}</strong>
+              <span class="history-change"><span v-if="item.from" class="muted">{{ item.from }} → </span>{{ item.to }}</span>
+              <span class="meta"><span>{{ item.source }}</span><span v-if="item.mode === 'sandbox'">Sample data</span><span>{{ item.by ?? '–' }}</span><span>{{ stamp(item.at) }}</span></span></div>
+          </li>
+        </ul>
+      </template>
     </section>
 
     <section class="record-feed" aria-labelledby="record-activity">
