@@ -244,8 +244,9 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
     if (path.startsWith('/api/')) {
       await (verified ??= verifyRuntime()).catch((error) => {
         verified = undefined;
-        console.error('database_unavailable', databaseProblem(error));
-        reject(503, 'service_unavailable');
+        const problem = databaseProblem(error);
+        console.error('database_unavailable', problem, (error as { code?: string }).code ?? '');
+        reject(503, `database_${problem}`);
       });
       if (serverless) await catchUp();
       const value = await api(req, res, path, correlation);

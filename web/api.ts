@@ -96,7 +96,12 @@ const messages: Record<string,string> = {
   invalid_agents: 'Choose active agents from this workspace.',
   invalid_teams: 'Choose teams from this workspace.',
   inbound_has_no_contacts: 'Inbound campaigns receive calls, so they have no contact list.',
-  service_unavailable: 'The dashboard cannot reach its database right now. Check the deployment\'s database settings, then retry.',
+  database_not_configured: 'This deployment has no database yet. Add a Postgres database to the project and redeploy.',
+  database_unreachable: 'The dashboard cannot reach its database. Check the database host, then retry.',
+  database_login_failed: 'The database rejected the dashboard login. Redeploy so the build can update it.',
+  database_database_not_found: 'The configured database does not exist.',
+  database_not_migrated_or_not_runtime_login: 'The database has not been set up yet. Redeploy so the build can apply the migrations.',
+  database_unavailable: 'The dashboard cannot use its database right now. Retry in a moment.',
   team_exists: 'A team with that name already exists.',
   invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.'
 };

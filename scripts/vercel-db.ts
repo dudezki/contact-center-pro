@@ -15,6 +15,8 @@ if (new URL(admin).username === 'dashboard_runtime') {
   console.log('vercel-db: DATABASE_URL is the runtime login, so migrations are left to npm run db:migrate.');
   process.exit(0);
 }
+const source = ['DATABASE_ADMIN_URL', 'DATABASE_URL_UNPOOLED', 'POSTGRES_URL_NON_POOLING', 'DATABASE_URL', 'POSTGRES_URL'].find((name) => process.env[name]);
+console.log(`vercel-db: setting up the database from ${source} on ${new URL(admin).hostname}`);
 process.env.DATABASE_ADMIN_URL = admin;
 process.env.RUNTIME_PASSWORD = runtimePassword(decodeURIComponent(new URL(app).password));
 await import('./migrate.ts');
@@ -29,3 +31,4 @@ if (users === 0) {
 } else {
   console.log('vercel-db: demo data already present, not re-seeding.');
 }
+console.log('vercel-db: database ready');
