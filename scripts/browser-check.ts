@@ -80,8 +80,19 @@ try {
   await small.getByText('From Overview, Conversations').waitFor();
   assert.equal(await small.getByLabel('Ask the assistant').evaluate((element) => document.activeElement === element), true);
   assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  await small.getByRole('button', { name: 'More' }).click();
+  // On phones the sidebar is a drawer: closed it is out of the tab order, open it keeps focus and Escape closes it.
+  assert.equal(await small.getByRole('link', { name: 'Conversations' }).count(), 0);
+  await small.getByRole('button', { name: 'Open menu' }).click();
+  const drawer = small.getByRole('dialog', { name: 'Menu' });
+  await drawer.getByRole('link', { name: 'Command Center' }).waitFor();
+  assert.equal(await drawer.evaluate((element) => element.contains(document.activeElement)), true);
+  await small.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'hidden' });
+  assert.equal(await small.getByRole('button', { name: 'Open menu' }).evaluate((element) => document.activeElement === element), true);
+  await small.getByRole('button', { name: 'Open menu' }).click();
   await small.getByRole('link', { name: 'Conversations' }).click();
+  await small.getByRole('heading', { name: 'Conversations' }).waitFor();
+  assert.equal(await small.getByRole('dialog', { name: 'Menu' }).count(), 0);
   await small.getByText('Account support').first().waitFor();
   assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   const adminContext = await browser.newContext();
@@ -102,6 +113,7 @@ try {
   await small.getByLabel('Invitation token').fill(token);
   await small.getByRole('button', { name: 'Accept invitation' }).click();
   await small.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await small.getByRole('button', { name: 'Open menu' }).click();
   await small.getByRole('button', { name: 'Sign out' }).click();
   await small.getByRole('heading', { name: 'Sign in' }).waitFor();
   assert.deepEqual(failures, []);

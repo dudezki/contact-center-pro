@@ -276,7 +276,7 @@ function canLeave() {
 }
 
 function navigate(destination: string) {
-  moreOpen.value = false;
+  closeDrawer(false);
   if (!canLeave()) return;
   history.pushState(null,'',destination);
   void route(true);
@@ -760,19 +760,14 @@ const platformLabels: Record<string, string> = {
   provisioner: 'Tenant Provisioner', subscription_admin: 'Subscription Administrator', platform_admin: 'Platform Administrator'
 };
 
-// Mobile tab row: keep two tabs inline (always including the current one) and move the rest into a "More" menu.
+// On phones the sidebar becomes a drawer opened from the top bar. While it is open the page behind it is inert,
+// so keyboard focus stays in the drawer; it closes on navigation, Escape, a tap outside it, or widening the window.
 const narrow = ref(false);
-const moreOpen = ref(false);
-const moreMenu = ref<HTMLElement>();
-const moreButton = ref<HTMLButtonElement>();
+const drawerOpen = ref(false);
+const drawer = ref<HTMLElement>();
+const menuButton = ref<HTMLButtonElement>();
 const narrowQuery = window.matchMedia('(max-width: 900px)');
-const syncNarrow = () => { narrow.value = narrowQuery.matches; if (!narrow.value) moreOpen.value = false; };
-const inlineSections = computed(() => {
-  if (!narrow.value) return sections.value;
-  const shown = sections.value.slice(0, 2);
-  if (sections.value.includes(section.value) && !shown.includes(section.value)) shown[shown.length - 1] = section.value;
-  return shown;
-});
+const syncNarrow = () => { narrow.value = narrowQuery.matches; if (!narrow.value) closeDrawer(false); };
 // CRM and contact center operations pages sit under their own sidebar groups.
 const navGroups = [
   { key: 'crm', label: 'CRM', icon: 'crm', items: ['contacts', 'prospecting', 'leads'] },
@@ -780,28 +775,22 @@ const navGroups = [
 ];
 // Campaigns sit on their own between CRM and Operations, because a campaign spans both.
 const grouped = [...navGroups.flatMap((group) => group.items), 'campaigns'];
-const groupOf = (item: string) => item === 'campaigns' ? { key: 'campaigns', label: 'Campaigns' } : navGroups.find((group) => group.items.includes(item));
 const visibleGroups = computed(() => navGroups.map((group) => ({ ...group, items: group.items.filter((item) => sections.value.includes(item)) }))
   .filter((group) => group.items.length));
 const groupsOpen = ref<Record<string, boolean>>({ crm: true, operations: true });
-const overflowSections = computed(() => sections.value.filter((item) => !inlineSections.value.includes(item)));
-const hasOverflow = computed(() => narrow.value && (overflowSections.value.length > 0 || !!person.value?.platform.length));
-async function toggleMore() {
-  moreOpen.value = !moreOpen.value;
-  if (moreOpen.value) { await nextTick(); moreMenu.value?.querySelector('a')?.focus(); }
+async function openDrawer() {
+  drawerOpen.value = true;
+  document.documentElement.classList.add('drawer-lock');
+  await nextTick();
+  (drawer.value?.querySelector<HTMLElement>('nav a[aria-current]') ?? drawer.value?.querySelector<HTMLElement>('a, button'))?.focus();
 }
-function moreKeydown(event: KeyboardEvent) {
-  const links = [...(moreMenu.value?.querySelectorAll('a') ?? [])];
-  const index = links.indexOf(document.activeElement as HTMLAnchorElement);
-  if (event.key === 'Escape') { moreOpen.value = false; moreButton.value?.focus(); }
-  else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    event.preventDefault();
-    links[(index + (event.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length]?.focus();
-  }
+function closeDrawer(returnFocus = true) {
+  if (!drawerOpen.value) return;
+  drawerOpen.value = false;
+  document.documentElement.classList.remove('drawer-lock');
+  if (returnFocus) void nextTick(() => menuButton.value?.focus());
 }
-const closeMore = (event: PointerEvent) => {
-  if (moreOpen.value && !moreMenu.value?.parentElement?.contains(event.target as Node)) moreOpen.value = false;
-};
+const drawerKeydown = (event: KeyboardEvent) => { if (event.key === 'Escape' && drawerOpen.value) { event.preventDefault(); closeDrawer(); } };
 
 const historyChanged = () => {
   if (canLeave()) void route(true);
@@ -819,7 +808,7 @@ onMounted(() => {
   callTimer = window.setInterval(refreshCalls, 5000);
   clockTimer = window.setInterval(() => { if (section.value === 'calls') now.value = Date.now(); }, 1000);
   narrowQuery.addEventListener('change', syncNarrow);
-  document.addEventListener('pointerdown', closeMore);
+  document.addEventListener('keydown', drawerKeydown);
   void route();
 });
 onBeforeUnmount(() => {
@@ -831,7 +820,8 @@ onBeforeUnmount(() => {
   narrowQuery.removeEventListener('change', syncNarrow);
   window.clearInterval(callTimer);
   window.clearInterval(clockTimer);
-  document.removeEventListener('pointerdown', closeMore);
+  document.removeEventListener('keydown', drawerKeydown);
+  document.documentElement.classList.remove('drawer-lock');
 });
 </script>
 
@@ -842,16 +832,19 @@ onBeforeUnmount(() => {
   <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
 
   <div v-else-if="view === 'workspace' && current" class="shell">
-    <aside class="rail">
+    <div v-if="narrow && drawerOpen" class="drawer-backdrop" aria-hidden="true" @click="closeDrawer()"></div>
+    <aside id="workspace-menu" ref="drawer" class="rail" :class="{ open: drawerOpen }" :inert="narrow && !drawerOpen"
+      :role="narrow ? 'dialog' : undefined" :aria-modal="narrow && drawerOpen ? 'true' : undefined" :aria-label="narrow ? 'Menu' : undefined">
+      <button v-if="narrow" type="button" class="ghost icon-button drawer-close" aria-label="Close menu" @click="closeDrawer()"><Icon name="close" /></button>
       <a class="wordmark rail-brand" href="/?choose=1" @click.prevent="navigate('/?choose=1')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
       <div class="switcher">
         <UiSelect variant="switcher" label="Switch workspace" :model-value="current.id" :options="workspaceOptions"
           @change="(id) => navigate('/workspaces/' + id + '/command')" />
       </div>
       <nav aria-label="Workspace">
-        <a v-for="item in inlineSections.filter((entry) => narrow || !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
+        <a v-for="item in sections.filter((entry) => !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
           @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
-        <template v-for="group in narrow ? [] : visibleGroups" :key="group.key">
+        <template v-for="group in visibleGroups" :key="group.key">
         <a v-if="group.key === 'operations' && sections.includes('campaigns')" class="nav-campaigns" :href="'/workspaces/' + current.id + '/campaigns'" :aria-current="section === 'campaigns' ? 'page' : undefined"
           @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')"><Icon name="campaigns" />Campaigns</a>
         <div class="nav-group">
@@ -864,19 +857,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         </template>
-        <a v-if="person?.platform.length && !narrow" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
-        <div v-if="hasOverflow" class="more">
-          <button ref="moreButton" type="button" class="more-button" aria-haspopup="true" :aria-expanded="moreOpen" aria-controls="more-menu" @click="toggleMore">
-            More<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
-          </button>
-          <div v-if="moreOpen" id="more-menu" ref="moreMenu" class="more-menu" @keydown="moreKeydown">
-            <template v-for="(item, index) in overflowSections" :key="item">
-              <p v-if="groupOf(item) && groupOf(item) !== groupOf(overflowSections[index - 1] ?? '')" class="more-group" aria-hidden="true">{{ groupOf(item)!.label }}</p>
-              <a :href="'/workspaces/' + current.id + '/' + item" @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
-            </template>
-            <a v-if="person?.platform.length" href="/platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
-          </div>
-        </div>
+        <a v-if="person?.platform.length" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
       </nav>
       <div class="plan-card">
         <p class="plan-name">{{ title(current.plan) }} plan</p>
@@ -892,8 +873,10 @@ onBeforeUnmount(() => {
       </div>
     </aside>
 
-    <div class="stage">
+    <div class="stage" :inert="narrow && drawerOpen">
       <header class="stage-head">
+        <button v-if="narrow" ref="menuButton" type="button" class="ghost icon-button menu-button" aria-label="Open menu" aria-controls="workspace-menu"
+          :aria-expanded="drawerOpen" @click="openDrawer"><Icon name="menu" /></button>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span></p>
         <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p>
       </header>

@@ -23,6 +23,8 @@ const paths: Record<string, string> = {
   outbound: 'M7 17 17 7m0 0h-7m7 0v7',
   ai: 'M7 8h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM12 4v4M9.5 13h.01M14.5 13h.01',
   human: 'M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM5 20a7 7 0 0 1 14 0',
+  menu: 'M4 7h16M4 12h16M4 17h16',
+  close: 'M6 6l12 12M18 6 6 18',
   out: 'M14 5h5v14h-5M10 8l-4 4 4 4M6 12h9'
 };
 </script>

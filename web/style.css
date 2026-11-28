@@ -459,25 +459,22 @@ table td.cell-select::after { content: ""; position: absolute; right: 13px; top:
   .floor-switch svg { transform: rotate(90deg); width: 24px; }
 
   .shell { display: block; }
-  .rail { position: static; height: auto; display: grid; grid-template-columns: minmax(0,1fr) auto; grid-template-areas: "brand user" "switch switch" "nav nav"; gap: 10px; padding: 10px var(--gutter) 0; border-bottom: 1px solid var(--line); overflow: visible; }
-  .rail-brand { grid-area: brand; padding: 0; }
-  .rail-user { grid-area: user; padding: 0; border: 0; }
-  .switcher { grid-area: switch; }
-  nav { grid-area: nav; }
+  /* The sidebar is an off-canvas drawer, opened from the menu button in the top bar. */
+  .rail { position: fixed; inset: 0 auto 0 0; z-index: 40; width: min(300px, 86vw); height: 100dvh; padding: 14px 14px max(14px, env(safe-area-inset-bottom));
+    background: var(--paper); border-right: 1px solid var(--line); box-shadow: 0 0 0 rgba(22,24,27,0); overflow: hidden;
+    transform: translateX(-100%); visibility: hidden; transition: transform .22s cubic-bezier(.2,.8,.2,1), visibility 0s linear .22s, box-shadow .22s; }
+  .rail.open { transform: none; visibility: visible; box-shadow: 0 20px 60px rgba(22,24,27,.22); transition: transform .22s cubic-bezier(.2,.8,.2,1), visibility 0s, box-shadow .22s; }
+  .rail > nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; align-content: start; margin-inline: -6px; padding: 2px 6px; }
+  .rail > .plan-card { margin-top: 0; }
+  .rail-brand { padding-right: 44px; }
+  .drawer-close { position: absolute; top: 12px; right: 12px; }
+  .drawer-backdrop { position: fixed; inset: 0; z-index: 30; background: rgba(22,24,27,.32); animation: drawer-fade .2s ease-out; }
+  @keyframes drawer-fade { from { opacity: 0; } }
+  :root.drawer-lock, :root.drawer-lock body { overflow: hidden; }
+  .menu-button { flex: none; margin-left: -6px; }
+  .stage-head { position: sticky; top: 0; z-index: 5; background: var(--surface); justify-content: flex-start; }
+  .stage-head .crumbs { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .crumbs span:not(:last-child) { display: none; }
-  .rail-user .avatar, .rail-name { display: none; }
-  nav { display: flex; gap: 2px; align-items: stretch; }
-  .more { position: relative; margin-left: auto; display: flex; }
-  .more-button { gap: 4px; padding: 8px 4px 10px 10px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ink-2); font-weight: 500; }
-  .more-button[aria-expanded="true"] { color: var(--ink); }
-  .more-button .caret { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; }
-  .more-menu { position: absolute; z-index: 10; top: calc(100% + 4px); right: 0; min-width: 200px; display: grid; padding: 6px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 14px 36px rgba(22,24,27,.16); }
-  nav .more-menu a { border: 0; border-radius: 5px; padding: 8px 10px; }
-  nav .more-menu a:hover, nav .more-menu a:focus-visible { background: #f2efe9; }
-  nav a { flex: none; padding: 8px 10px 10px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; }
-  nav a[aria-current] { background: transparent; box-shadow: none; border-bottom-color: var(--signal); }
-  .nav-platform { margin-top: 0; }
-  .plan-card { display: none; }
   .stage { border-left: 0; }
   .stage-head { min-height: 46px; }
   .content { padding-top: 20px; }
@@ -699,7 +696,7 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .cc-dots i:nth-child(2) { animation-delay: .15s; }
 .cc-dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes cc-pulse { 0%, 80%, 100% { opacity: .35; transform: none; } 40% { opacity: 1; transform: translateY(-2px); } }
-@media (prefers-reduced-motion: reduce) { .cc-dots i { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .cc-dots i, .drawer-backdrop { animation: none; } .rail, .rail.open { transition: none; } }
 .cc-compose { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: flex-end; margin-top: 14px; padding: 10px 0 4px; background: var(--surface); }
 .cc-compose textarea { flex: 1; min-height: 42px; max-height: 180px; field-sizing: content; resize: none; padding: 10px 12px; font: inherit; color: inherit;
   border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
