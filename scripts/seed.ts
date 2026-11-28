@@ -199,6 +199,34 @@ try {
     const billingTeam = await team('Billing desk', ['leo.tan','ana.cruz']);
     await db.query('INSERT INTO dashboard.campaign_teams (tenant_id,campaign_id,team_id) VALUES ($1,$2,$3),($1,$4,$5)', [ns,hotline,billingTeam,renewals,renewalsTeam]);
     await db.query('INSERT INTO dashboard.campaign_agents (tenant_id,campaign_id,user_id) VALUES ($1,$2,$3),($1,$2,$4)', [ns,winback,users['ns-agent'],users['maya.reyes']]);
+    // Setup: the renewal drive has a full script, AI persona and ICP; the hotline has a script for its agents.
+    await db.query(`INSERT INTO dashboard.campaign_setups (tenant_id,campaign_id,objective,opening,script,questions,objections,closing,disclosure,
+        persona_name,persona_tone,persona_language,persona_instructions,guardrails,handoff,industries,company_sizes,regions,job_titles,
+        pain_points,value_proposition,disqualifiers,updated_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,'consultative','English',$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+      [ns,renewals,'Renew business plans due in the next 60 days and book a review call for accounts with open issues.',
+        'Hi, this is Ava calling from Northstar about your support plan. Do you have two minutes?',
+        'Confirm you are speaking with the account owner, or ask who handles renewals.\n\nExplain that the plan renews soon and ask how support has been this year.\n\nIf they are happy, confirm the renewal and the billing contact. If not, offer a review call with their account manager.\n\nSummarize the next step and thank them.',
+        ['Are you the person who handles your support plan?','How many people on your team contact support each month?','Is anything about the current plan not working for you?'],
+        JSON.stringify([{ objection: 'We are thinking of switching providers.', response: 'Ask what prompted it, then offer a review call before the plan lapses so nothing is lost.' },
+          { objection: 'Send me an email instead.', response: 'Agree, confirm the address, and ask for a good time to follow up by phone.' }]),
+        'Book the review call in the account manager calendar, or confirm the renewal and the billing email.',
+        'This call may be recorded for quality and training.',
+        'Ava',
+        'You are Ava, a renewals specialist at Northstar. Be brief and respectful of the caller time. Know the plan tiers and renewal dates on the account. Keep to the script steps in order.',
+        'Never quote discounts that are not in the script. Never ask for card numbers or passwords. Do not argue with a caller who declines.',
+        'The caller asks for a person, wants to cancel, mentions a complaint or legal matter, or sounds upset.',
+        ['Healthcare','Professional services','Retail'],['11-50','51-200','201-1000'],['North America'],['Operations manager','Office manager','IT lead'],
+        'Missed renewals that interrupt support, unclear plan usage, slow answers during busy periods.',
+        'Keep priority support without a gap, with a usage review to right-size the plan.',
+        'Accounts already in a cancellation request; fewer than 5 seats.',users['ns-admin']]);
+    await db.query(`INSERT INTO dashboard.campaign_setups (tenant_id,campaign_id,objective,opening,script,questions,closing,disclosure,updated_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [ns,hotline,'Resolve billing questions on the first call.','Thanks for calling Northstar billing, this is {agent}. Can I have the account email?',
+        'Verify the account with the email and the last four digits of the invoice number.\n\nListen to the question in full before answering.\n\nFor refunds over $200, open a ticket for the billing lead.',
+        ['What invoice or charge is this about?','Has anything changed on the account recently?'],
+        'Confirm the fix, give the ticket number if one was opened, and ask if anything else is needed.',
+        'This call may be recorded for quality and training.',users['ns-manager']]);
     // The renewal drive has already dialed part of its list: link its calls to the first contacts.
     const { rows: renewalCalls } = await db.query(`SELECT id, status, answered_at IS NOT NULL AS answered FROM dashboard.calls
       WHERE tenant_id=$1 AND direction='outbound' AND ai_agent_id=$2 ORDER BY created_at`, [ns,bots[1]]);

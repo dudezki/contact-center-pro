@@ -8,7 +8,7 @@ import { audit, demoPassword, HttpError, reject, transaction, verifyRuntime } fr
 import { context, platform, slug, uuid } from './policy.ts';
 import { agentDetail, callDetail, contactProfile, conversationDetail, leadProfile, listDetail, memberProfile } from './details.ts';
 import { barge, bargeView, calls, evaluate, performance, quality, setState } from './callcenter.ts';
-import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, updateCampaign } from './campaigns.ts';
+import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, saveCampaignSetup, updateCampaign } from './campaigns.ts';
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
 import { ask, assistantStatus } from './assistant.ts';
@@ -53,8 +53,9 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   const write = method !== 'GET';
   if (write && (!origins.has(req.headers.origin ?? '') || req.headers['x-dashboard-action'] !== '1')) reject(403, 'invalid_origin');
   const assistantPath = /^\/api\/tenants\/([^/]+)\/assistant$/.exec(path);
-  // A chat carries its history, so it may be larger than other requests.
-  const body = write ? await input(req, assistantPath ? 98_304 : 16_384) : {};
+  // A chat carries its history and a campaign setup carries a full call script, so both may be larger than other requests.
+  const large = assistantPath || /^\/api\/tenants\/[^/]+\/campaigns\/[^/]+\/setup$/.test(path);
+  const body = write ? await input(req, large ? 98_304 : 16_384) : {};
   if (method === 'POST' && path === '/api/sign-in') {
     const now = Date.now();
     for (const [key, value] of sessions) if (value.expires <= now) sessions.delete(key);
@@ -120,7 +121,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'DELETE' && action === 'bootstrap-invitations' && child) return cancelBootstrap(db, actor, uuid(id), uuid(child), correlation);
     }
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|setup))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -166,6 +167,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'PATCH' && child) return updateLead(db, tenant, actor, uuid(child), body, correlation);
       }
       if (module === 'campaigns' && child && suffix === 'team' && method === 'PUT') return assignCampaign(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'campaigns' && child && suffix === 'setup' && method === 'PUT') return saveCampaignSetup(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'contacts' && method === 'POST') return addCampaignContacts(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);
       if (module === 'campaigns' && !suffix) {

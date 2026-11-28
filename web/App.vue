@@ -10,6 +10,7 @@ import QuickEdit, { type EditTarget } from './QuickEdit.vue';
 import ContactPage from './ContactPage.vue';
 import LeadPage from './LeadPage.vue';
 import MemberPage from './MemberPage.vue';
+import CampaignSetup from './CampaignSetup.vue';
 import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
@@ -87,7 +88,7 @@ const detailSections = ['campaigns', 'contacts', 'leads', 'members'];
 const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members'].includes(section.value));
 const crumb = ref('');
 const detail = ref<CampaignDetail>();
-const campaignTab = ref<'overview' | 'contacts' | 'team'>('overview');
+const campaignTab = ref<'overview' | 'setup' | 'contacts' | 'team'>('overview');
 const teamForm = ref({ managerId: '', agentIds: [] as string[], teamIds: [] as string[] });
 const newTeam = ref({ open: false, name: '', memberIds: [] as string[] });
 const contactPick = ref<string[]>([]);
@@ -607,6 +608,19 @@ const saveTeam = () => crmAction(async () => {
   await api(path('campaigns/' + id + '/team'), 'PUT', teamForm.value);
   dirty.value = false;
   return 'Campaign staffing saved.';
+});
+// Switching tabs drops an unsaved setup or staffing form, so ask first.
+function openCampaignTab(tab: typeof campaignTab.value) {
+  if (tab === campaignTab.value || !canLeave()) return;
+  dirty.value = false;
+  if (detail.value) teamForm.value = { managerId: detail.value.campaign.managerId, agentIds: detail.value.agents.map((agent) => agent.id), teamIds: [...detail.value.teams] };
+  campaignTab.value = tab;
+}
+const saveSetup = (body: Record<string, unknown>) => crmAction(async () => {
+  const id = detail.value!.campaign.id;
+  await api(path('campaigns/' + id + '/setup'), 'PUT', { ...body, version: detail.value!.setup.version });
+  dirty.value = false;
+  return 'Campaign setup saved. Agents on this campaign see it on the Setup tab.';
 });
 const createTeamAction = () => crmAction(async () => {
   const form = newTeam.value;
@@ -1341,8 +1355,8 @@ onBeforeUnmount(() => {
 
         <template v-else-if="section === 'campaigns' && board && detail">
           <div class="filters" role="group" aria-label="Campaign view">
-            <button v-for="tab in (['overview', 'contacts', 'team'] as const)" :key="tab" type="button" class="filter" :aria-pressed="campaignTab === tab" @click="campaignTab = tab">
-              {{ tab === 'overview' ? 'Overview' : tab === 'contacts' ? (detail.campaign.direction === 'outbound' ? `Contacts · ${detail.contacts.length}` : 'Contacts') : 'Team' }}</button>
+            <button v-for="tab in (['overview', 'setup', 'contacts', 'team'] as const)" :key="tab" type="button" class="filter" :aria-pressed="campaignTab === tab" @click="openCampaignTab(tab)">
+              {{ tab === 'overview' ? 'Overview' : tab === 'setup' ? 'Setup' : tab === 'contacts' ? (detail.campaign.direction === 'outbound' ? `Contacts · ${detail.contacts.length}` : 'Contacts') : 'Team' }}</button>
           </div>
 
           <section class="panel" v-if="campaignTab === 'overview'">
@@ -1369,6 +1383,11 @@ onBeforeUnmount(() => {
               <div><dt>Manager</dt><dd>{{ detail.campaign.manager.name }}</dd></div>
               <div><dt>Staffed by</dt><dd>{{ [...detail.options.teams.filter((team) => detail!.teams.includes(team.id)).map((team) => team.name), ...detail.agents.map((agent) => agent.name)].join(', ') || 'Any available agent' }}</dd></div>
             </dl>
+          </section>
+
+          <section class="panel" v-else-if="campaignTab === 'setup'">
+            <CampaignSetup :setup="detail.setup" :can-edit="detail.canEdit" :agent-mode="detail.campaign.agentMode" :ai-agent="detail.campaign.aiAgent"
+              :direction="detail.campaign.direction" :busy="busy" @dirty="(value) => dirty = value" @save="saveSetup" />
           </section>
 
           <section class="panel" v-else-if="campaignTab === 'contacts'">

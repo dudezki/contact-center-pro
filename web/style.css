@@ -835,3 +835,54 @@ span.status.contact-no_answer { background: var(--amber-soft); }
   .table-wrap:not(.bleed) > table.cards tr { padding-inline: 0; }
   .table-wrap:not(.bleed) > table.cards td.view-col { right: 0; }
 }
+
+/* Campaign setup */
+.setup { display: grid; gap: 28px; max-width: 980px; }
+.setup-block { display: grid; gap: 14px; min-width: 0; }
+.setup-block h3 { margin: 4px 0 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.setup fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 8px; justify-items: start; min-width: 0; }
+.setup legend { margin-bottom: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.setup textarea { font: inherit; font-weight: 400; color: var(--ink); padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); resize: vertical; min-width: 0; }
+.setup textarea:hover { border-color: #b2aba0; }
+.setup textarea:focus-visible { outline-offset: 0; border-color: var(--focus); }
+.setup textarea.tall { min-height: 140px; }
+.setup-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.setup-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.setup-rows { display: grid; gap: 6px; width: 100%; margin: 0; padding-left: 22px; }
+.setup-rows li { padding-left: 4px; font-size: 12.5px; color: var(--muted); }
+.setup-rows li > * { vertical-align: middle; }
+.setup-rows input { width: calc(100% - 92px); margin-right: 8px; }
+.objection { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 10px; align-items: end; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunk); }
+.warn { color: var(--signal); }
+.size-pick { margin: 0; flex-wrap: wrap; }
+.setup-actions { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 0; border-top: 1px solid var(--line); background: var(--surface); }
+.tag-input { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 36px; padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); cursor: text; font-weight: 400; }
+.tag-input:hover { border-color: #b2aba0; }
+.tag-input:focus-within { border-color: var(--focus); }
+.tag-input.off { opacity: .6; }
+.tag-chips { display: contents; list-style: none; }
+.tag-chips li { display: inline-flex; align-items: center; gap: 2px; padding: 1px 2px 1px 8px; border-radius: 4px; background: var(--slate-soft); font-size: 12.5px; color: var(--ink); }
+.tag-remove { display: inline-grid; place-items: center; width: 20px; height: 20px; min-height: 0; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--muted); }
+.tag-remove:hover { background: var(--line); color: var(--ink); }
+.tag-remove .icon { width: 12px; height: 12px; }
+.tag-input input { flex: 1; min-width: 110px; min-height: 26px; padding: 2px 4px; border: 0; background: transparent; }
+.tag-input input:focus-visible { outline: none; }
+.facts .wide { grid-column: 1 / -1; }
+.facts .queue-tag { margin: 0 4px 4px 0; font-weight: 500; }
+.facts dd.pre { white-space: pre-line; font-weight: 500; }
+.facts dd.said, .script-read p { font-family: var(--serif); font-weight: 400; font-size: 15px; line-height: 1.55; }
+.script-read { display: grid; gap: 10px; padding: 14px 16px; border-left: 3px solid var(--ink); background: var(--sunk); border-radius: 0 8px 8px 0; }
+.script-read p { margin: 0; white-space: pre-line; }
+.read-list { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.objections-read { display: grid; gap: 8px; margin: 0; }
+.objections-read > div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.objections-read dt { font-weight: 600; }
+.objections-read dd { margin: 4px 0 0; color: var(--ink-2); }
+@media (max-width: 900px) {
+  .setup-pair, .setup-trio, .objection { grid-template-columns: 1fr; }
+  .objection > button { justify-self: start; }
+}
+.setup input { font-weight: 400; color: var(--ink); }
+.setup .facts { border-top: 0; }
+.setup-rows, .read-list { list-style: decimal; }
+@media (max-width: 640px) { .setup .block-head { flex-direction: column; align-items: flex-start; gap: 2px; } }

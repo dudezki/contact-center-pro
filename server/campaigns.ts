@@ -194,6 +194,7 @@ export async function campaignDetail(db: Client, tenant: string, actor: Actor, s
     LEFT JOIN dashboard.leads l ON (l.tenant_id, l.person_id) = (p.tenant_id, p.id) AND l.status IN ('new', 'contacted', 'qualified')
     WHERE k.tenant_id = $1 AND k.campaign_id = $2
     ORDER BY k.status = 'pending', k.updated_at DESC, p.full_name LIMIT 1000`, [tenant, id]);
+  const setup = await readSetup(db, tenant, id, names);
   const { managerId, ...rest } = campaign;
   const person = (userId: string) => ({ id: userId, name: names.get(userId) ?? 'Former member' });
   return {
@@ -203,6 +204,7 @@ export async function campaignDetail(db: Client, tenant: string, actor: Actor, s
     agents: agents.map((row) => person(row.id)),
     teams: assignedTeams.map((row) => row.id as string),
     contacts,
+    setup,
     options: {
       managers: members.filter((row) => row.active && ['admin', 'manager'].includes(row.role)).map((row) => person(row.id)),
       agents: members.filter((row) => row.active && row.role === 'agent').map((row) => person(row.id)),
@@ -277,4 +279,111 @@ export async function createTeam(db: Client, tenant: string, actor: Actor, body:
   await enterControl(db);
   await audit(db, actor.id, tenant, 'team.create', correlation, team.id);
   return { id: team.id as string, members: members.length };
+}
+
+// Campaign setup: the script agents follow, the AI persona and the campaign's ideal customer profile.
+// Everyone who can open the campaign reads it; its manager and admins change it.
+export const tones = ['professional', 'friendly', 'consultative', 'direct', 'empathetic'] as const;
+export const companySizes = ['1-10', '11-50', '51-200', '201-1000', '1001-5000', '5000+'] as const;
+const setupLimits = {
+  objective: 500, opening: 1000, script: 8000, closing: 1000, disclosure: 1000, personaName: 60, personaLanguage: 40,
+  personaInstructions: 4000, guardrails: 2000, handoff: 1000, painPoints: 2000, valueProposition: 2000, disqualifiers: 1000
+} as const;
+const setupLists = { questions: [12, 200], industries: [20, 60], regions: [20, 60], jobTitles: [20, 60] } as const;
+type Objection = { objection: string; response: string };
+export type CampaignSetup = { -readonly [K in keyof typeof setupLimits]: string } & { -readonly [K in keyof typeof setupLists]: string[] } & {
+  objections: Objection[]; personaTone: typeof tones[number]; companySizes: string[];
+  version: number; updatedBy: string | null; updatedAt: string | null;
+};
+
+const blankSetup = (): CampaignSetup => ({
+  objective: '', opening: '', script: '', questions: [], objections: [], closing: '', disclosure: '',
+  personaName: '', personaTone: 'professional', personaLanguage: 'English', personaInstructions: '', guardrails: '', handoff: '',
+  industries: [], companySizes: [], regions: [], jobTitles: [], painPoints: '', valueProposition: '', disqualifiers: '',
+  version: 0, updatedBy: null, updatedAt: null
+});
+
+const setupColumns = `objective, opening, script, questions, objections, closing, disclosure,
+  persona_name AS "personaName", persona_tone AS "personaTone", persona_language AS "personaLanguage",
+  persona_instructions AS "personaInstructions", guardrails, handoff, industries, company_sizes AS "companySizes",
+  regions, job_titles AS "jobTitles", pain_points AS "painPoints", value_proposition AS "valueProposition",
+  disqualifiers, version, updated_by AS "updatedBy", updated_at AS "updatedAt"`;
+
+// Reads under the tenant role; the caller has already been authorized for the campaign.
+export async function readSetup(db: Client, tenant: string, campaign: string, names: Map<string, string>): Promise<CampaignSetup> {
+  const { rows: [row] } = await db.query(`SELECT ${setupColumns} FROM dashboard.campaign_setups WHERE tenant_id = $1 AND campaign_id = $2`, [tenant, campaign]);
+  if (!row) return blankSetup();
+  return { ...row, updatedBy: names.get(row.updatedBy) ?? 'Former member' };
+}
+
+// Validates the whole setup document. Text is trimmed; anything too long is refused rather than cut.
+function parseSetup(body: Record<string, unknown>) {
+  const out = blankSetup() as Omit<CampaignSetup, 'version' | 'updatedBy' | 'updatedAt'> & Partial<CampaignSetup>;
+  const field = (value: unknown, max: number, code: string) => {
+    if (value === undefined || value === null) return '';
+    if (typeof value !== 'string') return reject(400, code);
+    const trimmed = value.trim();
+    if (trimmed.length > max) reject(400, code);
+    return trimmed;
+  };
+  for (const [key, max] of Object.entries(setupLimits) as [keyof typeof setupLimits, number][]) {
+    out[key] = field(body[key], max, 'invalid_' + key.replace(/[A-Z]/g, (c) => '_' + c.toLowerCase()));
+  }
+  out.personaLanguage ||= 'English';
+  for (const [key, [maxItems, max]] of Object.entries(setupLists) as [keyof typeof setupLists, readonly [number, number]][]) {
+    const code = 'invalid_' + key.replace(/[A-Z]/g, (c) => '_' + c.toLowerCase());
+    const value = body[key] ?? [];
+    if (!Array.isArray(value) || value.length > maxItems) reject(400, code);
+    const items = [...new Set((value as unknown[]).map((item) => field(item, max, code)).filter(Boolean))];
+    if (items.length > maxItems) reject(400, code);
+    out[key] = items;
+  }
+  const tone = body.personaTone ?? 'professional';
+  if (typeof tone !== 'string' || !(tones as readonly string[]).includes(tone)) reject(400, 'invalid_persona_tone');
+  out.personaTone = tone as CampaignSetup['personaTone'];
+  const sizes = body.companySizes ?? [];
+  if (!Array.isArray(sizes) || !sizes.every((size) => (companySizes as readonly unknown[]).includes(size))) reject(400, 'invalid_company_sizes');
+  out.companySizes = companySizes.filter((size) => (sizes as unknown[]).includes(size));
+  const objections = body.objections ?? [];
+  if (!Array.isArray(objections) || objections.length > 12) reject(400, 'invalid_objections');
+  out.objections = (objections as unknown[]).map((item) => {
+    if (!item || typeof item !== 'object') return reject(400, 'invalid_objections');
+    const pair = item as Record<string, unknown>;
+    return { objection: field(pair.objection, 300, 'invalid_objections'), response: field(pair.response, 1000, 'invalid_objections') };
+  }).filter((pair) => pair.objection || pair.response);
+  if (out.objections.some((pair) => !pair.objection || !pair.response)) reject(400, 'invalid_objections');
+  return out;
+}
+
+// Replaces a campaign's setup. The caller sends the version they edited; a newer saved version means someone
+// else changed it meanwhile, and the save is refused so their work is not overwritten.
+export async function saveCampaignSetup(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+  const workspace = await context(db, tenant, actor.id, 'campaign_manage');
+  const expected = body.version;
+  if (!Number.isInteger(expected) || (expected as number) < 0) reject(400, 'invalid_version');
+  const setup = parseSetup(body);
+  await enterTenant(db, tenant);
+  await editable(db, tenant, actor, workspace.role, id);
+  const { rows: [current] } = await db.query('SELECT version FROM dashboard.campaign_setups WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
+  if ((current?.version ?? 0) !== expected) reject(409, 'setup_changed');
+  const values = [tenant, id, setup.objective, setup.opening, setup.script, setup.questions, JSON.stringify(setup.objections),
+    setup.closing, setup.disclosure, setup.personaName, setup.personaTone, setup.personaLanguage, setup.personaInstructions,
+    setup.guardrails, setup.handoff, setup.industries, setup.companySizes, setup.regions, setup.jobTitles, setup.painPoints,
+    setup.valueProposition, setup.disqualifiers, actor.id];
+  const { rows: [saved] } = await db.query(`INSERT INTO dashboard.campaign_setups (tenant_id, campaign_id, objective, opening, script,
+      questions, objections, closing, disclosure, persona_name, persona_tone, persona_language, persona_instructions, guardrails,
+      handoff, industries, company_sizes, regions, job_titles, pain_points, value_proposition, disqualifiers, updated_by)
+    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+    ON CONFLICT (tenant_id, campaign_id) DO UPDATE SET objective = EXCLUDED.objective, opening = EXCLUDED.opening,
+      script = EXCLUDED.script, questions = EXCLUDED.questions, objections = EXCLUDED.objections, closing = EXCLUDED.closing,
+      disclosure = EXCLUDED.disclosure, persona_name = EXCLUDED.persona_name, persona_tone = EXCLUDED.persona_tone,
+      persona_language = EXCLUDED.persona_language, persona_instructions = EXCLUDED.persona_instructions,
+      guardrails = EXCLUDED.guardrails, handoff = EXCLUDED.handoff, industries = EXCLUDED.industries,
+      company_sizes = EXCLUDED.company_sizes, regions = EXCLUDED.regions, job_titles = EXCLUDED.job_titles,
+      pain_points = EXCLUDED.pain_points, value_proposition = EXCLUDED.value_proposition, disqualifiers = EXCLUDED.disqualifiers,
+      version = dashboard.campaign_setups.version + 1, updated_by = EXCLUDED.updated_by, updated_at = now()
+    RETURNING version, updated_at AS "updatedAt"`, values);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'campaign.setup', correlation, id);
+  return { id, version: saved.version as number, updatedAt: saved.updatedAt as string };
 }

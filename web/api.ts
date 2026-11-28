@@ -35,8 +35,18 @@ export type CampaignContact = { id: string; personId: string; personSlug: string
 export type CampaignDetail = {
   campaign: { id: string; slug: string; name: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; agentMode: Campaign['agentMode']; number: string | null; pacing: number | null;
     queue: string; aiAgent: string | null; prospectList: string | null; createdAt: string; manager: PersonRef; managerId: string };
-  canEdit: boolean; canChangeManager: boolean; agents: PersonRef[]; teams: string[]; contacts: CampaignContact[];
+  canEdit: boolean; canChangeManager: boolean; agents: PersonRef[]; teams: string[]; contacts: CampaignContact[]; setup: CampaignSetup;
   options: { managers: PersonRef[]; agents: PersonRef[]; teams: { id: string; name: string; members: string[] }[] };
+};
+// How a campaign is worked: the agent script, the AI persona and the ideal customer profile. Version 0 means never saved.
+export type CampaignSetup = {
+  objective: string; opening: string; script: string; questions: string[]; objections: { objection: string; response: string }[];
+  closing: string; disclosure: string;
+  personaName: string; personaTone: 'professional' | 'friendly' | 'consultative' | 'direct' | 'empathetic'; personaLanguage: string;
+  personaInstructions: string; guardrails: string; handoff: string;
+  industries: string[]; companySizes: string[]; regions: string[]; jobTitles: string[];
+  painPoints: string; valueProposition: string; disqualifiers: string;
+  version: number; updatedBy: string | null; updatedAt: string | null;
 };
 export type Segment = 'consumer' | 'small_business' | 'enterprise';
 export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'converted' | 'lost';
@@ -152,6 +162,9 @@ const messages: Record<string,string> = {
   database_database_not_found: 'The configured database does not exist.',
   database_not_migrated_or_not_runtime_login: 'The database has not been set up yet. Redeploy so the build can apply the migrations.',
   database_unavailable: 'The dashboard cannot use its database right now. Retry in a moment.',
+  setup_changed: 'Someone saved this campaign’s setup after you opened it. Copy your changes, reload the page and apply them again.',
+  invalid_objections: 'Each objection needs what the caller says and the answer, up to 12.',
+  invalid_script: 'The call script can be up to 8,000 characters.',
   team_exists: 'A team with that name already exists.',
   assistant_unavailable: 'The assistant is not set up on this deployment yet.',
   assistant_misconfigured: 'The assistant’s API key was rejected. An administrator needs to check it.',
