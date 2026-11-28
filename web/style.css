@@ -35,6 +35,13 @@
 body { margin: 0; background: var(--paper); }
 a { color: inherit; text-underline-offset: .2em; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* Thin, theme-matched scrollbars for every scrolling area. */
+* { scrollbar-width: thin; scrollbar-color: #d3ccc1 transparent; }
+*:hover { scrollbar-color: #b9b2a7 transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: #d3ccc1; border: 3px solid transparent; border-radius: 99px; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: #b9b2a7; }
 h1, h2, p, figure, dl, dd, ol, ul { margin: 0; }
 ul, ol { padding: 0; list-style: none; }
 h1 { font-size: 24px; line-height: 1.2; letter-spacing: -.02em; font-weight: 650; }
@@ -215,7 +222,10 @@ nav a[aria-current] .icon { color: var(--signal); }
 .stage { min-width: 0; background: var(--surface); border-left: 1px solid var(--line); }
 @media (min-width: 901px) {
   .shell { height: 100dvh; overflow: hidden; }
-  .rail { position: static; height: 100dvh; }
+  /* Brand and workspace switcher stay at the top, plan card and user menu at the bottom; only the links scroll. */
+  .rail { position: static; height: 100dvh; overflow: hidden; }
+  .rail > nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; align-content: start; margin-inline: -6px; padding: 2px 6px; }
+  .rail > .plan-card { margin-top: 0; }
   .stage { height: 100dvh; overflow-y: auto; }
   .stage-head { position: sticky; top: 0; z-index: 5; background: var(--surface); }
 }
