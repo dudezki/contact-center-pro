@@ -1,0 +1,288 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { authenticate, hash, signIn } from './auth.ts';
+import { accept, cancelBootstrap, invite, membership, platformGrants, provision, subscribe, updateSettings, type Input } from './control.ts';
+import { audit, demoPassword, HttpError, reject, transaction, verifyRuntime } from './db.ts';
+import { context, platform, uuid } from './policy.ts';
+import { barge, calls, evaluate, performance, quality, setState } from './callcenter.ts';
+import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, updateCampaign } from './campaigns.ts';
+import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
+import { simulateCalls } from './simulator.ts';
+import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
+
+// Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
+const serverless = Boolean(process.env.VERCEL);
+export const port = Number(process.env.PORT ?? 4173);
+export const host = process.env.HOST ?? '127.0.0.1';
+const vercelOrigins = ['VERCEL_PROJECT_PRODUCTION_URL', 'VERCEL_BRANCH_URL', 'VERCEL_URL']
+  .map((name) => process.env[name]).filter(Boolean).map((domain) => `https://${domain}`);
+export const origin = process.env.APP_ORIGIN ?? vercelOrigins[0] ?? `http://${host}:${port}`;
+// Writes must come from the app's own origin. On Vercel this includes the deployment's preview URLs.
+const origins = new Set([origin, ...(serverless ? vercelOrigins : [])]);
+const secure = origin.startsWith('https://');
+const loopback = !serverless && host === '127.0.0.1' && origin === `http://${host}:${port}`;
+if (process.env.DEMO_AUTH === '1' && !loopback && process.env.DEMO_AUTH_PUBLIC !== '1') {
+  throw new Error('Synthetic sign-in requires loopback binding and origin, or DEMO_AUTH_PUBLIC=1 for a hosted demo');
+}
+const sessions = new Map<string, { count: number; expires: number }>();
+const cookieAttributes = `Path=/; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`;
+
+async function input(req: IncomingMessage): Promise<Input> {
+  if (req.headers['content-type']?.split(';')[0] !== 'application/json') return reject(415, 'json_required');
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > 16_384) { req.resume(); return reject(413, 'request_too_large'); }
+    chunks.push(chunk);
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    if (body && typeof body === 'object' && !Array.isArray(body)) return body;
+  } catch { /* Return the same response for malformed JSON. */ }
+  return reject(400, 'invalid_json');
+}
+
+async function api(req: IncomingMessage, res: ServerResponse, path: string, correlation: string) {
+  const method = req.method;
+  const session = /(?:^|;\s*)cc_session=([\w-]{43})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
+  const write = method !== 'GET';
+  if (write && (!origins.has(req.headers.origin ?? '') || req.headers['x-dashboard-action'] !== '1')) reject(403, 'invalid_origin');
+  const body = write ? await input(req) : {};
+  if (method === 'POST' && path === '/api/sign-in') {
+    const now = Date.now();
+    for (const [key, value] of sessions) if (value.expires <= now) sessions.delete(key);
+    const forwarded = serverless ? req.headers['x-real-ip'] : undefined;
+    const ip = (typeof forwarded === 'string' ? forwarded : req.socket.remoteAddress) ?? 'local';
+    const attempt = sessions.get(ip) ?? { count: 0, expires: now + 60_000 };
+    if (++attempt.count > 20) reject(429, 'too_many_attempts');
+    sessions.set(ip, attempt);
+    const value = await transaction((db) => signIn(db, body.user, body.password));
+    res.setHeader('Set-Cookie', `cc_session=${value}; ${cookieAttributes}; Max-Age=28800`);
+    return { signedIn: true };
+  }
+
+  let actorId: string | undefined;
+  const result = await transaction(async (db) => {
+    const actor = await authenticate(db, session);
+    actorId = actor.id;
+    if (method === 'POST' && path === '/api/sign-out') {
+      await db.query('DELETE FROM dashboard.sessions WHERE token_hash=$1', [hash(session)]);
+      return { signedOut: true };
+    }
+    if (method === 'GET' && path === '/api/me') {
+      const grants = await db.query('SELECT role FROM dashboard.platform_grants WHERE user_id=$1 AND active', [actor.id]);
+      return { ...actor, platform: grants.rows.map(({ role }) => role as string) };
+    }
+    if (method === 'GET' && path === '/api/me/tenants') {
+      const { rows } = await db.query(`SELECT t.id,t.display_name AS "displayName",m.role,
+        coalesce(t.status='operational' AND s.status='active',false) AS available
+        FROM dashboard.memberships m JOIN dashboard.tenants t ON t.id=m.tenant_id
+        LEFT JOIN dashboard.subscriptions s ON s.tenant_id=t.id
+        WHERE m.user_id=$1 AND m.active ORDER BY t.display_name`, [actor.id]);
+      return rows;
+    }
+    if (path === '/api/platform/grants' && (method === 'GET' || method === 'PUT')) {
+      return platformGrants(db, actor, method === 'GET' ? null : body, correlation);
+    }
+    if (method === 'POST' && path === '/api/platform/tenants') return provision(db, actor, body, correlation);
+    if (method === 'GET' && path === '/api/platform/tenants') {
+      await platform(db, actor.id, 'subscription_admin');
+      return (await db.query(`SELECT t.id,t.display_name AS "displayName",s.plan_key AS plan,s.status,
+        coalesce(s.revision,0) AS revision FROM dashboard.tenants t
+        LEFT JOIN dashboard.subscriptions s ON s.tenant_id=t.id ORDER BY t.display_name`)).rows;
+    }
+    if (method === 'POST' && path === '/api/invitations/accept') return accept(db, actor, body, correlation);
+
+    const platformPath = /^\/api\/platform\/tenants\/([^/]+)\/(subscription|bootstrap-invitations)(?:\/([^/]+))?$/.exec(path);
+    if (platformPath) {
+      const [, id, action, child] = platformPath;
+      if (method === 'PUT' && action === 'subscription' && !child) return subscribe(db, actor, uuid(id), body, correlation);
+      if (method === 'POST' && action === 'bootstrap-invitations' && !child) return invite(db, actor, uuid(id), body, true, correlation);
+      if (method === 'DELETE' && action === 'bootstrap-invitations' && child) return cancelBootstrap(db, actor, uuid(id), uuid(child), correlation);
+    }
+
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts))?$/.exec(path);
+    if (workspace) {
+      const [, id, module, child, suffix] = workspace;
+      const tenant = uuid(id);
+      if (method === 'GET' && module === 'context' && !child) return context(db, tenant, actor.id);
+      if (method === 'GET' && !child && (module === 'overview' || module === 'analytics')) {
+        return overview(db, tenant, actor, module === 'analytics');
+      }
+      if (module === 'conversations' && !suffix) {
+        if (method === 'GET') return conversations(db, tenant, actor, child ? uuid(child) : undefined);
+        if (method === 'PATCH' && child) return updateConversation(db, tenant, actor, uuid(child), body, correlation);
+      }
+      if (module === 'exports') {
+        if (method === 'GET' && !child) return exportsFor(db, tenant, actor);
+        if (method === 'POST' && !child) return queueExport(db, tenant, actor, body.requestKey, correlation);
+        if (method === 'GET' && child && suffix === 'download') return download(db, tenant, actor, uuid(child), correlation);
+      }
+      if (module === 'calls' && child && suffix === 'barge' && (method === 'POST' || method === 'DELETE')) {
+        return barge(db, tenant, actor, uuid(child), method === 'POST', correlation);
+      }
+      if (module === 'calls' && !suffix) {
+        if (method === 'GET' && !child) return calls(db, tenant, actor);
+        if (method === 'PUT' && child === 'state') return setState(db, tenant, actor, body, correlation);
+      }
+      if (module === 'contacts' && !suffix) {
+        if (method === 'GET' && !child) return contacts(db, tenant, actor);
+        if (method === 'POST' && !child) return createContact(db, tenant, actor, body, correlation);
+        if (method === 'PATCH' && child) return updateContact(db, tenant, actor, uuid(child), body, correlation);
+      }
+      if (module === 'prospecting') {
+        if (method === 'GET' && !child && !suffix) return prospecting(db, tenant, actor);
+        if (method === 'POST' && !child && !suffix) return createList(db, tenant, actor, body, correlation);
+        if (method === 'POST' && child && suffix === 'leads') return generateLeads(db, tenant, actor, uuid(child), correlation);
+      }
+      if (module === 'leads' && !suffix) {
+        if (method === 'GET' && !child) return leads(db, tenant, actor);
+        if (method === 'POST' && !child) return createLead(db, tenant, actor, body, correlation);
+        if (method === 'PATCH' && child) return updateLead(db, tenant, actor, uuid(child), body, correlation);
+      }
+      if (module === 'campaigns' && child && suffix === 'team' && method === 'PUT') return assignCampaign(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'campaigns' && child && suffix === 'contacts' && method === 'POST') return addCampaignContacts(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);
+      if (module === 'campaigns' && !suffix) {
+        if (method === 'GET' && child) return campaignDetail(db, tenant, actor, uuid(child));
+        if (method === 'GET' && !child) return campaigns(db, tenant, actor);
+        if (method === 'POST' && !child) return createCampaign(db, tenant, actor, body, correlation);
+        if (method === 'PATCH' && child) return updateCampaign(db, tenant, actor, uuid(child), body, correlation);
+      }
+      if (module === 'quality' && !child) {
+        if (method === 'GET') return quality(db, tenant, actor);
+        if (method === 'POST') return evaluate(db, tenant, actor, body, correlation);
+      }
+      if (module === 'performance' && method === 'GET' && !child) return performance(db, tenant, actor);
+      if (module === 'settings' && method === 'PATCH' && !child) return updateSettings(db, actor, tenant, body, correlation);
+      if (module === 'members' && !suffix) {
+        if (method === 'GET' && !child) {
+          // Admins manage the roster; managers read it to assign conversations.
+          const workspace = await context(db, tenant, actor.id);
+          if (!workspace.permissions.includes('members') && !workspace.permissions.includes('assign')) reject(403, 'forbidden');
+          return (await db.query(`SELECT m.user_id AS id,u.subject,m.role,m.active FROM dashboard.memberships m
+            JOIN dashboard.users u ON u.id=m.user_id WHERE m.tenant_id=$1 ORDER BY u.subject`, [tenant])).rows;
+        }
+        if (method === 'PATCH' && child) return membership(db, actor, tenant, uuid(child), body, correlation);
+      }
+      if (module === 'invitations' && method === 'POST' && !child) return invite(db, actor, tenant, body, false, correlation);
+    }
+    return reject(404, 'route_not_found');
+  }).catch(async (error) => {
+    if (actorId && error instanceof HttpError && [403,404].includes(error.status) && error.code !== 'route_not_found') {
+      await transaction((db) => audit(db, actorId!, null, error.code, correlation, null, 'denied'))
+        .catch(() => console.error('audit_failed', correlation));
+    }
+    throw error;
+  });
+  if (path === '/api/sign-out') res.setHeader('Set-Cookie', `cc_session=; ${cookieAttributes}; Max-Age=0`);
+  if (typeof result === 'string') {
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="contact-center-report.csv"');
+    res.end(result);
+    return;
+  }
+  return result;
+}
+
+const json = (res: ServerResponse, status: number, value: unknown) => {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(value));
+};
+
+const staticTypes: Record<string, string> = { js: 'text/javascript', css: 'text/css', html: 'text/html' };
+
+let verified: Promise<void> | undefined;
+let lastExports = 0;
+let lastSimulation = 0;
+let background: Promise<void> | undefined;
+
+// Serverless functions cannot keep timers alive between requests, so on Vercel the export worker and the
+// demo simulator run at most once per interval, alongside API requests. They never delay the response: the
+// work is handed to Vercel's waitUntil, which keeps the function alive until it finishes. With a database in
+// another region, one simulator pass can take several seconds.
+function afterResponse(work: Promise<void>) {
+  const context = (globalThis as { [key: symbol]: { get?: () => { waitUntil?: (p: Promise<unknown>) => void } } | undefined })[
+    Symbol.for('@vercel/request-context')]?.get?.();
+  if (context?.waitUntil) context.waitUntil(work);
+}
+
+async function catchUp() {
+  const now = Date.now();
+  const exportsDue = now - lastExports >= 1000;
+  const simulationDue = process.env.DEMO_SIMULATION === '1' && now - lastSimulation >= 4000;
+  if (!exportsDue && !simulationDue) return;
+  if (exportsDue) lastExports = now;
+  if (simulationDue) lastSimulation = now;
+  background ??= (async () => {
+    if (exportsDue) await processExports().catch((error) => console.error('export_worker_failed', error?.code ?? 'internal'));
+    if (simulationDue) await simulateCalls().catch((error) => console.error('call_simulator_failed', error?.code ?? 'internal'));
+  })().finally(() => { background = undefined; });
+  await background;
+}
+
+// A short, non-sensitive label for why the runtime database check failed, for /api/health and the logs.
+function databaseProblem(error: unknown) {
+  if (!process.env.DATABASE_URL && !process.env.POSTGRES_URL && serverless) return 'not_configured';
+  const code = (error as { code?: string }).code ?? '';
+  if (['28P01', '28000'].includes(code)) return 'login_failed';
+  if (code === '3D000') return 'database_not_found';
+  if (['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNRESET'].includes(code)) return 'unreachable';
+  if ((error as Error).message?.startsWith('Connect with a restricted')) return 'not_migrated_or_not_runtime_login';
+  return 'unavailable';
+}
+
+export async function handle(req: IncomingMessage, res: ServerResponse) {
+  const correlation = randomUUID();
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  try {
+    const path = new URL(req.url ?? '/', origin).pathname;
+    if (path === '/api/demo-password' && req.method === 'GET') {
+      // Public hosted demo only: lets the sign-in picker fill the shared synthetic password.
+      const password = demoPassword();
+      if (!password) reject(404, 'route_not_found');
+      json(res, 200, { password });
+      return;
+    }
+    if (path === '/api/health' && req.method === 'GET') {
+      // Unauthenticated deployment check: reports only whether the database is usable, never its details.
+      const database = await (verified ??= verifyRuntime()).then(() => 'ok', (error) => { verified = undefined; return databaseProblem(error); });
+      json(res, database === 'ok' ? 200 : 503, { database });
+      return;
+    }
+    if (path.startsWith('/api/')) {
+      await (verified ??= verifyRuntime()).catch((error) => {
+        verified = undefined;
+        const problem = databaseProblem(error);
+        console.error('database_unavailable', problem, (error as { code?: string }).code ?? '');
+        reject(503, `database_${problem}`);
+      });
+      if (serverless) afterResponse(catchUp());
+      const value = await api(req, res, path, correlation);
+      if (!res.writableEnded) json(res, 200, value);
+      return;
+    }
+    if (req.method !== 'GET') reject(404, 'route_not_found');
+    const asset = /^\/assets\/[\w.-]+\.(css|js)$/.exec(path);
+    const route = path === '/' || path === '/platform' || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[0-9a-f-]{36})?)?$/i.test(path);
+    if (!asset && !route) reject(404, 'route_not_found');
+    const data = await readFile(resolve('dist', asset ? path.slice(1) : 'index.html')).catch(() => reject(404, 'page_not_found'));
+    res.writeHead(200, { 'Content-Type': `${staticTypes[asset?.[1] ?? 'html']}; charset=utf-8` });
+    res.end(data);
+  } catch (error) {
+    if (res.headersSent) { res.destroy(); return; }
+    if (error instanceof HttpError) {
+      if (error.status === 429) res.setHeader('Retry-After', '60');
+      json(res, error.status, { code: error.code, correlation });
+    } else {
+      console.error('request_failed', correlation, (error as { code?: string }).code ?? 'internal');
+      json(res, 500, { code: 'internal_error', correlation });
+    }
+  }
+}

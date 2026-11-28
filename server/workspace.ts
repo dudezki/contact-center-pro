@@ -16,7 +16,7 @@ export async function overview(db: Client, tenant: string, actor: Actor, analyti
 
 export async function conversations(db: Client, tenant: string, actor: Actor, id?: string) {
   const workspace = await tenantAction(db, tenant, actor.id, 'conversations');
-  const { rows } = await db.query(`SELECT c.id, c.status, c.subject, c.opened_at AS "openedAt", q.name AS queue, c.assigned_user_id AS "assignedUserId"
+  const { rows } = await db.query(`SELECT c.id, c.status, c.subject, c.opened_at AS "openedAt", c.channel, q.name AS queue, c.assigned_user_id AS "assignedUserId"
     FROM dashboard.conversations c JOIN dashboard.queues q ON (q.tenant_id,q.id)=(c.tenant_id,c.queue_id)
     WHERE c.tenant_id=$1 AND ($2::uuid IS NULL OR c.id=$2)
       AND ($3::uuid IS NULL OR c.assigned_user_id=$3) ORDER BY c.id LIMIT 100`,
@@ -34,7 +34,7 @@ export async function updateConversation(db: Client, tenant: string, actor: Acto
       (status !== undefined && (typeof status !== 'string' || !['open','pending','closed'].includes(status)))) {
     reject(400, 'invalid_status');
   }
-  if (assignment && workspace.role !== 'admin') reject(403, 'forbidden');
+  if (assignment && !workspace.permissions.includes('assign')) reject(403, 'forbidden');
   const member = assignment && body.assignedUserId !== null ? uuid(body.assignedUserId) : null;
   if (member) {
     const { rowCount } = await db.query(
@@ -48,7 +48,7 @@ export async function updateConversation(db: Client, tenant: string, actor: Acto
     WHERE tenant_id=$1 AND id=$2 AND ($3::uuid IS NULL OR assigned_user_id=$3)`,
     [tenant,id,workspace.role === 'agent' ? actor.id : null,status ?? null,assignment,member]);
   if (!rowCount) reject(404, 'conversation_not_found');
-  const { rows: [row] } = await db.query(`SELECT c.id, c.status, c.subject, c.opened_at AS "openedAt", q.name AS queue, c.assigned_user_id AS "assignedUserId"
+  const { rows: [row] } = await db.query(`SELECT c.id, c.status, c.subject, c.opened_at AS "openedAt", c.channel, q.name AS queue, c.assigned_user_id AS "assignedUserId"
     FROM dashboard.conversations c JOIN dashboard.queues q ON (q.tenant_id,q.id)=(c.tenant_id,c.queue_id)
     WHERE c.tenant_id=$1 AND c.id=$2`, [tenant,id]);
   return row;

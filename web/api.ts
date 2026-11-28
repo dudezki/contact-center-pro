@@ -1,7 +1,50 @@
 export type Identity = { id: string; subject: string; platform: string[] };
 export type Workspace = { id: string; displayName: string; role: string; available: boolean };
-export type Context = Workspace & { plan: string; modules: string[]; permissions: string[]; seats: number };
-export type Conversation = { id: string; status: string; queue: string; subject: string; openedAt: string; assignedUserId: string | null };
+export type Context = Workspace & { plan: string; modules: string[]; planModules: string[]; permissions: string[]; seats: number };
+export type Conversation = { id: string; status: string; queue: string; subject: string; openedAt: string; assignedUserId: string | null; channel?: string };
+export type CallAgent = { id: string; name: string; kind: 'human' | 'ai'; detail: string; state: string; since: string | null };
+export type Call = { id: string; direction: 'inbound' | 'outbound'; status: string; kind: 'human' | 'ai' | null; agent: string | null;
+  queue: string; customer: string; createdAt: string; answeredAt: string | null; endedAt: string | null;
+  bargedBy: string | null; barging: boolean; canBarge: boolean };
+export type CallQueue = { name: string; waiting: number; active: number; longestWait: number; answered: number; withinTarget: number; abandoned: number; averageWait: number | null };
+export type CallFloor = {
+  serverTime: string; me: { state: string; since: string | null; onCall: boolean } | null;
+  agents: CallAgent[]; calls: Call[]; queues: CallQueue[];
+  totals: { inbound: number; outbound: number; answered: number; ai: number; abandoned: number; inboundAnswered: number; withinTarget: number; averageTalk: number | null };
+};
+export type Scores = { greeting: number; accuracy: number; compliance: number; empathy: number; resolution: number };
+export type Evaluation = Scores & { id: string; conversationId: string; subject: string; queue: string; channel: string;
+  agentId: string; agent: string; reviewer: string; score: number; notes: string; createdAt: string };
+export type Reviewable = { id: string; subject: string; queue: string; channel: string; agentId: string; agent: string; handleSeconds: number | null; openedAt: string };
+export type Campaign = {
+  id: string; name: string; direction: 'inbound' | 'outbound'; status: 'draft' | 'active' | 'paused' | 'completed';
+  agentMode: 'ai' | 'human' | 'blended'; number: string | null; pacing: number | null; queueId: string; queue: string;
+  aiAgent: string | null; prospectList: string | null; createdBy: string; createdAt: string; manager: string; agents: number; teams: string[]; canEdit: boolean;
+  contacts: number; pending: number; dialing: number; connected: number; noAnswer: number;
+  calls: number; live: number; answered: number; abandoned: number; ai: number; avgWait: number | null; avgTalk: number | null;
+};
+export type CampaignBoard = { canManage: boolean; campaigns: Campaign[]; queues: { id: string; name: string }[]; aiAgents: { id: string; name: string; purpose: string }[]; prospectLists: { id: string; name: string; callable: number }[] };
+export type PersonRef = { id: string; name: string };
+export type CampaignContact = { id: string; personId: string; name: string; company: string | null; phone: string; status: string; attempts: number; updatedAt: string; leadStatus: LeadStatus | null };
+export type CampaignDetail = {
+  campaign: { id: string; name: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; agentMode: Campaign['agentMode']; number: string | null; pacing: number | null;
+    queue: string; aiAgent: string | null; prospectList: string | null; createdAt: string; manager: PersonRef; managerId: string };
+  canEdit: boolean; canChangeManager: boolean; agents: PersonRef[]; teams: string[]; contacts: CampaignContact[];
+  options: { managers: PersonRef[]; agents: PersonRef[]; teams: { id: string; name: string; members: string[] }[] };
+};
+export type Segment = 'consumer' | 'small_business' | 'enterprise';
+export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'converted' | 'lost';
+export type Person = {
+  id: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
+  doNotCall: boolean; source: string; owner: string | null; createdAt: string; leadStatus: LeadStatus | null; lists: number; lastCalled: string | null;
+};
+export type ProspectList = { id: string; name: string; createdBy: string; createdAt: string; people: number; callable: number; leads: number; campaigns: number };
+export type Prospect = { id: string; name: string; company: string | null; title: string | null; segment: Segment };
+export type Lead = {
+  id: string; status: LeadStatus; source: string; createdAt: string; updatedAt: string; owner: string | null;
+  personId: string; name: string; company: string | null; title: string | null; segment: Segment; phone: string; campaign: string | null;
+};
+export type AgentPerformance = { id: string; subject: string; state: string; handled: number; closed: number; handleSeconds: number | null; score: number | null; evaluations: number };
 export type Count = { status: string; count: number };
 export type Report = { id: string; status: string };
 export type Member = { id: string; subject: string; role: string; active: boolean };
@@ -19,11 +62,52 @@ const messages: Record<string,string> = {
   final_admin: 'Keep at least one active administrator.',
   seat_limit: 'The workspace has reached its seat limit.',
   slug_taken: 'That workspace slug is already in use.',
+  already_evaluated: 'Someone already scored this conversation.',
+  not_ready_for_review: 'Only closed, assigned conversations can be scored.',
+  invalid_scores: 'Score every criterion from 1 to 5.',
+  invalid_state: 'Choose a valid status.',
+  call_not_live: 'That call has already ended.',
+  already_barged: 'Another manager has already joined this call.',
+  not_barged: 'You are not on this call.',
+  call_not_found: 'That call is no longer on the floor.',
+  invalid_name: 'Give the campaign a name of up to 80 characters.',
+  invalid_number: 'Enter the phone number callers dial, using digits, spaces, brackets or dashes.',
+  invalid_pacing: 'Set between 1 and 20 lines.',
+  invalid_prospect_list: 'Choose a prospect list.',
+  invalid_phone: 'Enter a phone number of at least 7 digits, using digits, spaces, brackets or dashes.',
+  invalid_email: 'Enter a valid email address or leave it empty.',
+  invalid_contact: 'Check the contact details and try again.',
+  invalid_segment: 'Choose a segment.',
+  invalid_people: 'Choose between 1 and 300 people for the list.',
+  person_exists: 'A contact with this phone number already exists.',
+  person_not_found: 'That contact no longer exists.',
+  list_not_found: 'That prospect list no longer exists.',
+  lead_open: 'This person already has an open lead.',
+  lead_closed: 'Converted and lost leads are final. Create a new lead instead.',
+  lead_not_found: 'That lead no longer exists.',
+  invalid_queue: 'Choose a queue.',
+  invalid_ai_agent: 'Choose an active AI agent.',
+  invalid_transition: 'This campaign cannot move to that status.',
+  no_contacts: 'This campaign has no contacts left to dial.',
+  queue_in_use: 'Another live inbound campaign already uses this queue. Pause it first.',
+  campaign_not_found: 'That campaign no longer exists.',
+  not_campaign_manager: 'Only this campaign’s manager or an admin can change it.',
+  invalid_manager: 'Choose an active manager or admin.',
+  invalid_agents: 'Choose active agents from this workspace.',
+  invalid_teams: 'Choose teams from this workspace.',
+  inbound_has_no_contacts: 'Inbound campaigns receive calls, so they have no contact list.',
+  database_not_configured: 'This deployment has no database yet. Add a Postgres database to the project and redeploy.',
+  database_unreachable: 'The dashboard cannot reach its database. Check the database host, then retry.',
+  database_login_failed: 'The database rejected the dashboard login. Redeploy so the build can update it.',
+  database_database_not_found: 'The configured database does not exist.',
+  database_not_migrated_or_not_runtime_login: 'The database has not been set up yet. Redeploy so the build can apply the migrations.',
+  database_unavailable: 'The dashboard cannot use its database right now. Retry in a moment.',
+  team_exists: 'A team with that name already exists.',
   invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.'
 };
 export class ApiError extends Error {
   constructor(status: number, code: string) {
-    super(messages[code] ?? 'The action could not be completed.');
+    super(messages[code] ?? `The action could not be completed (${code || `HTTP ${status}`}).`);
     this.status = status;
   }
   readonly status: number;

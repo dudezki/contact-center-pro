@@ -26,13 +26,40 @@ Set `DATABASE_URL` in `.env` to the runtime connection string, including the loc
 
 Re-running the seed rotates demo passwords and ends those accounts’ sessions. It leaves existing workspace changes in place. For a clean reset, use a new disposable PostgreSQL cluster and reapply the migrations. The migration roles are cluster-scoped, so a second database in the same cluster may already have the roles.
 
+### With the migration script
+
+Instead of the psql loop above, `npm run db:migrate` applies each migration once (it records them in `public.cc_schema_migrations`) and creates the `dashboard_runtime` login. Set `DATABASE_ADMIN_URL` to the owner connection string and `RUNTIME_PASSWORD` to a new password of 16 or more characters. Then run `npm run db:seed` with the same `DATABASE_ADMIN_URL` and keep its output private. Use either the psql loop or the script on a database, not both.
+
+## Deploy to Vercel
+
+The repository builds into Vercel's Build Output API with `npm run build:vercel` (`vercel.json` sets this as the build command). The SPA is served as static files with the same security headers, and the API runs as one Node.js function (`server/vercel.ts`) that bundles the same handler `npm start` uses. Direct links such as `/workspaces/<id>/campaigns/<id>` fall back to the SPA.
+
+**Quick path.** Import the repository in Vercel (framework preset: Other), then add a Postgres database to the project from its Storage tab, for example Neon, and redeploy. That is all. During each build, `scripts/vercel-db.ts`:
+
+- applies any new migrations with the owner login the integration provides,
+- creates or updates the restricted `dashboard_runtime` login, whose password is derived from the owner password (or `RUNTIME_PASSWORD` when set), and
+- seeds the demo once, on an empty database, and on a public demo sets every demo account to the shared password the picker fills in (see below).
+
+At runtime the function swaps the owner login in `DATABASE_URL` for `dashboard_runtime`, so requests never run as the owner and row-level security applies. The synthetic sign-in and the simulator are on by default for a Vercel deployment; set `DEMO_AUTH=0` or `DEMO_SIMULATION=0` in the project to turn them off.
+
+**Public demo sign-in.** With `DEMO_AUTH_PUBLIC=1` (the Vercel default), every demo account shares one password and the sign-in picker fills it in, so anyone who opens the URL can sign in as any demo account, including admins. That is the trade-off for a one-click demo: it is only acceptable because all data is synthetic and the database holds nothing else. The shared password is `DEMO_PASSWORD` when set, otherwise derived from the database owner password, and each build applies it to all demo accounts. To close the hosted demo, set `DEMO_AUTH=0`, which turns the synthetic sign-in off. Local runs on loopback never expose a password and keep the seeded per-account passwords.
+
+**Manual path.** To manage the database yourself, run `npm run db:migrate` and `npm run db:seed` from your machine with `DATABASE_ADMIN_URL` (with `sslmode=require`) and `RUNTIME_PASSWORD`, then set `DATABASE_URL` in Vercel to the `dashboard_runtime` connection string. The build then leaves the database alone.
+
+After deploying, open `/api/health` on the deployment. It answers `{"database":"ok"}` when the app can use the database. Otherwise it names the problem: `not_configured` (no database variables), `unreachable`, `login_failed`, `database_not_found`, or `not_migrated_or_not_runtime_login`. Environment variable changes take effect after a redeploy, and preview deployments need the variables enabled for Preview. Optional settings: `APP_ORIGIN` for a custom domain and `PG_POOL_MAX` (default 3 per function instance). Writes are accepted only from the production, branch and deployment URLs Vercel provides, plus `APP_ORIGIN`.
+
+The migration roles are cluster-wide, so use a database of its own (a Neon project or branch) for each deployment environment you want isolated.
+
+On Vercel there are no background timers. The export worker runs at most once a second and the simulator at most once every 4 seconds, just before an API request is answered, so reports and calls advance while someone is using the app. Sign-in rate limiting is kept per function instance.
+
 ## Walkthrough
 
-1. Sign in as `jordan`. Atlas Support shows Agent, Starter and assigned conversations. Beacon CX shows Supervisor, Enterprise, Analytics and Exports.
+1. Sign in as `jordan`. The `…` button beside the username lists every seeded demo account and fills the username. Passwords still come from the seed output. Atlas Support shows Agent, Starter and assigned conversations. Beacon CX shows Supervisor, Enterprise, Analytics and Exports.
 2. In Beacon, request a report. Refresh the export list and download the CSV when ready.
 3. As `provisioner`, create a workspace, then create its bootstrap invitation for `invitee`. Sign in as `invitee` in another browser context and accept the token. As `subscription-admin`, assign an active plan to enable the workspace.
 4. Sign in as `atlas-agent` and open a previously copied Beacon link. The app denies the route while retaining access to Atlas.
 5. As `subscription-admin`, downgrade Beacon to Starter. The next protected request denies the old report and the dashboard removes that module on recheck. Restore Enterprise to continue the demo.
+6. Sign in as `ns-manager` to see the call center modules for Northstar Contact Solutions: the CRM (Contacts, Prospecting, Leads), Campaigns (with a manager, staffing and CRM contacts), and under Operations the Call dashboard (with Barge), Quality and Team performance. Sign in as `ns-agent` to see only the campaigns that agent works. Sign in as `ns-quality` to score a closed call, and as `ns-agent` to set your status and see your own calls and scorecards. Set `DEMO_SIMULATION=1` to keep the calls moving and let outbound campaigns dial. See [call center modules](docs/08-call-center-modules.md).
 
 ## Checks and rollback
 
@@ -47,4 +74,4 @@ The check script creates an isolated temporary PostgreSQL cluster, applies migra
 
 To roll back a local release, stop the app, restore the database backup taken before the migration, and run the matching earlier application build. Apply these migrations only once per disposable cluster. No reverse migrations are supplied.
 
-Live voice is deferred under Milestone 4. The dashboard has no LiveKit integration or connected media sessions. An external identity provider and public hosting are outside this local demo configuration.
+Live voice is deferred under Milestone 4. The dashboard has no LiveKit integration or connected media sessions. An external identity provider is outside this demo configuration. The Vercel deployment above is a hosted demo with synthetic accounts, not a production setup.

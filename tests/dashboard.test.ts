@@ -139,3 +139,208 @@ test('workspace permissions, isolation, provisioning, and export revocation', as
   assert.equal((await call('/sign-out',jordan,'POST')).status, 200);
   assert.equal((await call('/me',jordan)).status, 401);
 });
+
+test('call center modules, roles and isolation', async () => {
+  const manager = await signIn('ns-manager');
+  const quality = await signIn('ns-quality');
+  const agent = await signIn('ns-agent');
+  const admin = await signIn('ns-admin');
+  const jordan = await signIn('jordan');
+  const atlasOnly = await signIn('atlas-agent');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  assert.equal(northstar.displayName, 'Northstar Contact Solutions');
+  const N = '/tenants/' + northstar.id;
+  const beacon = (await call('/me/tenants', jordan)).data.find((item: { displayName: string }) => item.displayName === 'Beacon CX');
+  const B = '/tenants/' + beacon.id;
+
+  assert.deepEqual((await call(N + '/context', manager)).data.modules,
+    ['overview','conversations','analytics','exports','crm','calls','campaigns','quality','performance']);
+  assert.deepEqual((await call(N + '/context', quality)).data.modules, ['overview','conversations','calls','quality']);
+  assert.deepEqual((await call(N + '/context', agent)).data.modules, ['overview','conversations','calls','campaigns','quality']);
+  // Plans without the call center modules deny them even to a role that holds the permission.
+  const atlas = (await call('/me/tenants', atlasOnly)).data.find((item: { displayName: string }) => item.displayName === 'Atlas Support');
+  assert.ok(!(await call('/tenants/' + atlas.id + '/context', atlasOnly)).data.planModules.includes('calls'));
+  assert.equal((await call('/tenants/' + atlas.id + '/calls', atlasOnly)).status, 403);
+  for (const [path, cookie] of [[N + '/calls', atlasOnly], [N + '/quality', jordan], [N + '/performance', jordan]] as const) {
+    assert.equal((await call(path, cookie)).status, 404);
+  }
+
+  const floor = (await call(N + '/calls', manager)).data;
+  assert.equal(floor.me, null);
+  assert.ok(floor.agents.some((item: { kind: string }) => item.kind === 'ai'));
+  assert.ok(floor.agents.some((item: { name: string }) => item.name === 'ns-agent'));
+  assert.ok(floor.calls.length > 0 && floor.queues.length === 3);
+  // Barge follows the reporting line: a manager joins their own reports' calls and the AI agents they own.
+  type LiveCall = { id: string; agent: string; status: string; canBarge: boolean; barging: boolean; bargedBy: string | null };
+  const live = (name: string) => floor.calls.find((item: LiveCall) => item.agent === name) as LiveCall;
+  for (const name of ['maya.reyes', 'Aria']) assert.equal(live(name).canBarge, true, name);
+  for (const name of ['ana.cruz', 'Orion']) assert.equal(live(name).canBarge, false, name);
+  assert.equal((await call(N + '/calls/' + live('ana.cruz').id + '/barge', manager, 'POST')).status, 403);
+  assert.equal((await call(N + '/calls/' + live('Orion').id + '/barge', manager, 'POST')).status, 403);
+  assert.equal((await call(N + '/calls/' + live('maya.reyes').id + '/barge', quality, 'POST')).status, 403);
+  assert.equal((await call(N + '/calls/' + live('maya.reyes').id + '/barge', agent, 'POST')).status, 403);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'DELETE')).status, 409);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'POST')).status, 200);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'POST')).status, 200, 'joining twice is idempotent');
+  const joined = ((await call(N + '/calls', manager)).data.calls as LiveCall[]).find((item) => item.id === live('Aria').id)!;
+  assert.equal(joined.barging, true);
+  assert.equal(joined.bargedBy, 'ns-manager');
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'DELETE')).status, 200);
+  assert.equal((await call(N + '/calls/' + live('Orion').id + '/barge', admin, 'POST')).status, 200);
+  // Another tenant's call id never resolves, whatever the caller's role there.
+  assert.ok([403, 404].includes((await call(B + '/calls/' + live('Aria').id + '/barge', jordan, 'POST')).status));
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', jordan, 'POST')).status, 404);
+  // Campaigns: admins change any campaign, managers the ones they manage, agents see only the ones they work.
+  assert.equal((await call(N + '/campaigns', quality)).status, 403);
+  const mine2 = (await call(N + '/campaigns', agent)).data;
+  assert.equal(mine2.canManage, false);
+  assert.deepEqual(mine2.campaigns.map((item: { name: string }) => item.name).sort(), ['Plan renewal reminders', 'Win-back follow-ups']);
+  assert.equal(mine2.prospectLists.length, 0, 'agents get no CRM list names');
+  const plan = (await call(N + '/campaigns', manager)).data;
+  assert.equal(plan.canManage, true);
+  assert.ok(plan.campaigns.some((item: { direction: string; status: string }) => item.direction === 'inbound' && item.status === 'active'));
+  const renewal = plan.campaigns.find((item: { name: string }) => item.name === 'Plan renewal reminders');
+  const hotlineRow = plan.campaigns.find((item: { name: string }) => item.name === 'Billing hotline');
+  assert.equal(renewal.canEdit, false, 'ns-admin manages the renewal drive');
+  assert.equal(hotlineRow.canEdit, true);
+  assert.equal((await call(N + '/campaigns/' + renewal.id, manager, 'PATCH', { status: 'paused' })).status, 403);
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id, agent)).status, 404, 'agents cannot open campaigns they do not work');
+  const renewalDetail = (await call(N + '/campaigns/' + renewal.id, agent)).data;
+  assert.equal(renewalDetail.canEdit, false);
+  assert.ok(renewalDetail.contacts.every((item: { phone: string }) => /^•••-•••-\d{4}$/.test(item.phone)));
+  assert.equal(renewal.agentMode, 'ai');
+  assert.ok(renewal.contacts > renewal.pending && renewal.live >= 1);
+  const tech = plan.queues.find((queue: { name: string }) => queue.name === 'Tech support line').id;
+  const billing = plan.queues.find((queue: { name: string }) => queue.name === 'Billing line').id;
+  const bot = plan.aiAgents[0].id;
+
+  // CRM: contacts, prospect lists and leads. Supervisors read; agents and quality analysts have no access.
+  assert.ok((await call(N + '/context', manager)).data.modules.includes('crm'));
+  for (const path of ['/contacts', '/prospecting', '/leads']) {
+    assert.equal((await call(N + path, agent)).status, 403);
+    assert.equal((await call(N + path, quality)).status, 403);
+    assert.equal((await call(N + path, jordan)).status, 404);
+  }
+  const book = (await call(N + '/contacts', manager)).data;
+  assert.equal(book.canManage, true);
+  assert.ok(book.people.length >= 40 && book.people.some((item: { doNotCall: boolean }) => item.doNotCall));
+  const person = { name: 'Rhea Calder', phone: '+1 (303) 555-0177', email: 'rhea.calder@example.com', company: 'Calder Bikes', segment: 'small_business' };
+  for (const bad of [{ ...person, name: '' }, { ...person, phone: 'call me' }, { ...person, email: 'nope' }, { ...person, segment: 'vip' }]) {
+    assert.equal((await call(N + '/contacts', manager, 'POST', bad)).status, 400, JSON.stringify(bad));
+  }
+  const rhea = (await call(N + '/contacts', manager, 'POST', person)).data;
+  assert.equal((await call(N + '/contacts', manager, 'POST', { ...person, phone: '+1 303 555 0177', name: 'Duplicate' })).status, 409);
+  const sam = (await call(N + '/contacts', manager, 'POST', { name: 'Sam Ortiz', phone: '+1 (303) 555-0178' })).data;
+  const nia = (await call(N + '/contacts', manager, 'POST', { name: 'Nia Brooks', phone: '+1 (303) 555-0179' })).data;
+  assert.equal((await call(N + '/contacts', quality, 'POST', person)).status, 403);
+  // Leads: one open lead per person; converted and lost are final.
+  const lead = (await call(N + '/leads', manager, 'POST', { personId: rhea.id })).data;
+  assert.equal((await call(N + '/leads', manager, 'POST', { personId: rhea.id })).status, 409);
+  assert.equal((await call(N + '/leads/' + lead.id, manager, 'PATCH', { status: 'qualified' })).data.status, 'qualified');
+  assert.equal((await call(N + '/leads/' + lead.id, manager, 'PATCH', { status: 'maybe' })).status, 400);
+  assert.equal((await call(N + '/leads/' + lead.id, manager, 'PATCH', { status: 'converted' })).status, 200);
+  assert.equal((await call(N + '/leads/' + lead.id, manager, 'PATCH', { status: 'new' })).status, 409);
+  const leadView = (await call(N + '/leads', manager)).data.leads.find((item: { id: string }) => item.id === lead.id);
+  assert.match(leadView.phone, /^•••-•••-0177$/, 'lead lists show a masked number');
+  // Prospecting: lists hold people from this tenant only, and generate leads for callable people without one.
+  const outsider = (await call(B + '/conversations', jordan)).data[0].id;
+  assert.equal((await call(N + '/prospecting', manager, 'POST', { name: 'Mixed', personIds: [sam.id, outsider] })).status, 400);
+  assert.equal((await call(N + '/prospecting', manager, 'POST', { name: 'Empty', personIds: [] })).status, 400);
+  const prospectList = (await call(N + '/prospecting', manager, 'POST', { name: 'Denver walk-ins', personIds: [rhea.id, sam.id, nia.id, sam.id] })).data;
+  assert.equal(prospectList.people, 3);
+  assert.equal((await call(N + '/contacts/' + nia.id, manager, 'PATCH', { doNotCall: true })).data.doNotCall, true);
+  const board2 = (await call(N + '/prospecting', manager)).data;
+  assert.ok(!board2.prospects.some((item: { id: string }) => item.id === nia.id), 'do not call people are not prospects');
+  assert.equal(board2.lists.find((item: { id: string }) => item.id === prospectList.id).callable, 2);
+  assert.equal((await call(N + '/prospecting/' + prospectList.id + '/leads', manager, 'POST')).data.created, 2, 'Rhea and Sam; Nia is do not call');
+  assert.equal((await call(N + '/prospecting/' + prospectList.id + '/leads', quality, 'POST')).status, 403);
+
+  const outbound = { name: 'Survey', direction: 'outbound', queueId: tech, agentMode: 'blended', aiAgentId: bot, pacing: 2, prospectListId: prospectList.id };
+  for (const bad of [{ ...outbound, name: ' ' }, { ...outbound, pacing: 40 }, { ...outbound, prospectListId: undefined }, { ...outbound, aiAgentId: undefined },
+    { ...outbound, direction: 'sideways' }, { name: 'Line', direction: 'inbound', queueId: tech, agentMode: 'ai', number: 'call us' }]) {
+    assert.equal((await call(N + '/campaigns', manager, 'POST', bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await call(N + '/campaigns', quality, 'POST', outbound)).status, 403);
+  const created = (await call(N + '/campaigns', manager, 'POST', outbound)).data;
+  assert.equal(created.contacts, 2, 'do not call people are left out');
+  const saved = (await call(N + '/campaigns', manager)).data.campaigns.find((item: { id: string }) => item.id === created.id);
+  assert.equal(saved.status, 'draft');
+  assert.equal((await call(N + '/campaigns/' + created.id, manager, 'PATCH', { status: 'paused' })).status, 409);
+  assert.equal((await call(N + '/campaigns/' + created.id, manager, 'PATCH', { status: 'active' })).data.status, 'active');
+  assert.equal((await call(N + '/campaigns/' + created.id, manager, 'PATCH', { status: 'completed' })).data.status, 'completed');
+  assert.equal((await call(N + '/campaigns/' + created.id, manager, 'PATCH', { status: 'active' })).status, 409);
+  const dncOnly = (await call(N + '/prospecting', manager, 'POST', { name: 'Opted out', personIds: [nia.id] })).data;
+  const empty = (await call(N + '/campaigns', manager, 'POST', { ...outbound, agentMode: 'human', prospectListId: dncOnly.id })).data;
+  assert.equal(empty.contacts, 0);
+  assert.equal((await call(N + '/campaigns/' + empty.id, manager, 'PATCH', { status: 'active' })).status, 409, 'no contacts to dial');
+  // Staffing: managers assign agents and teams to their own campaigns; only admins hand a campaign to another manager.
+  const staff = (await call(N + '/campaigns/' + hotlineRow.id, manager)).data;
+  const agentRef = staff.options.agents.find((item: { name: string }) => item.name === 'ns-agent');
+  const managerId = (await call('/me', manager)).data.id;
+  const adminId = (await call('/me', admin)).data.id;
+  const qualityRef = (await call('/me', quality)).data.id;
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id + '/team', manager, 'PUT', { agentIds: [qualityRef], teamIds: [] })).status, 400);
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id + '/team', manager, 'PUT', { managerId: adminId, agentIds: [], teamIds: [] })).status, 403);
+  assert.equal((await call(N + '/campaigns/' + renewal.id + '/team', manager, 'PUT', { agentIds: [], teamIds: [] })).status, 403);
+  const squad = (await call(N + '/teams', manager, 'POST', { name: 'Overflow crew', memberIds: [agentRef.id] })).data;
+  assert.equal((await call(N + '/teams', manager, 'POST', { name: 'overflow CREW', memberIds: [] })).status, 409);
+  assert.equal((await call(N + '/teams', agent, 'POST', { name: 'Agents only', memberIds: [] })).status, 403);
+  const assigned = (await call(N + '/campaigns/' + hotlineRow.id + '/team', manager, 'PUT', { agentIds: [agentRef.id, agentRef.id], teamIds: [squad.id] })).data;
+  assert.deepEqual([assigned.agents, assigned.teams, assigned.managerId], [1, 1, managerId]);
+  assert.ok((await call(N + '/campaigns', agent)).data.campaigns.some((item: { id: string }) => item.id === hotlineRow.id), 'assigned agents see the campaign');
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id + '/team', admin, 'PUT', { managerId: adminId, agentIds: [], teamIds: [] })).data.managerId, adminId);
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id, manager, 'PATCH', { status: 'paused' })).status, 403, 'no longer their campaign');
+  // Contacts join a campaign from the CRM; do-not-call people and people already on it are skipped.
+  const extra = (await call(N + '/contacts', manager, 'POST', { name: 'Ola Berg', phone: '+1 (303) 555-0180' })).data;
+  assert.deepEqual((await call(N + '/campaigns/' + created.id + '/contacts', manager, 'POST', { personIds: [extra.id] })).status, 409, 'completed campaigns take no contacts');
+  const addTo = (await call(N + '/campaigns', manager, 'POST', { ...outbound, name: 'Add-on drive' })).data;
+  const added = (await call(N + '/campaigns/' + addTo.id + '/contacts', manager, 'POST', { personIds: [extra.id, nia.id, sam.id] })).data;
+  assert.deepEqual(added, { added: 1, skipped: 2 });
+  assert.equal((await call(N + '/campaigns/' + addTo.id + '/contacts', manager, 'POST', { personIds: [outsider] })).status, 400);
+  assert.equal((await call(N + '/campaigns/' + hotlineRow.id + '/contacts', admin, 'POST', { personIds: [extra.id] })).status, 409, 'inbound has no list');
+  assert.equal((await call(N + '/campaigns/' + renewal.id + '/contacts', manager, 'POST', { personIds: [extra.id] })).status, 403);
+  // One live inbound campaign per queue.
+  const line = (await call(N + '/campaigns', manager, 'POST', { name: 'Second billing line', direction: 'inbound', queueId: billing, agentMode: 'human', number: '+1 (555) 010-2401' })).data;
+  assert.equal((await call(N + '/campaigns/' + line.id, manager, 'PATCH', { status: 'active' })).status, 409);
+  assert.equal((await call(N + '/campaigns/' + line.id, admin, 'PATCH', { status: 'completed' })).status, 200);
+  // Other tenants cannot see or change campaigns or CRM records.
+  assert.ok([403, 404].includes((await call(B + '/contacts/' + sam.id, jordan, 'PATCH', { doNotCall: true })).status));
+  assert.ok([403, 404].includes((await call(B + '/leads/' + lead.id, jordan, 'PATCH', { status: 'lost' })).status));
+  assert.ok([403, 404].includes((await call(B + '/campaigns/' + created.id, jordan, 'PATCH', { status: 'paused' })).status));
+  assert.equal((await call(N + '/campaigns', jordan)).status, 404);
+  const own = (await call(N + '/calls', agent)).data;
+  assert.equal(own.me.state, 'available');
+  assert.ok(own.calls.every((item: { agent: string }) => item.agent === 'ns-agent'));
+  assert.equal((await call(N + '/calls/state', agent, 'PUT', { state: 'break' })).data.state, 'break');
+  assert.equal((await call(N + '/calls/state', agent, 'PUT', { state: 'on_call' })).status, 400);
+  assert.equal((await call(N + '/calls/state', manager, 'PUT', { state: 'available' })).status, 403);
+
+  assert.equal((await call(N + '/performance', quality)).status, 403);
+  assert.equal((await call(N + '/performance', agent)).status, 403);
+  const team = (await call(N + '/performance', manager)).data;
+  assert.ok(team.find((row: { subject: string }) => row.subject === 'ns-agent'));
+
+  const agentId = (await call('/me', agent)).data.id;
+  const mine = (await call(N + '/quality', agent)).data;
+  assert.equal(mine.pending.length, 0);
+  assert.ok(mine.evaluations.every((item: { agentId: string }) => item.agentId === agentId));
+  const review = (await call(N + '/quality', quality)).data;
+  assert.ok(review.pending.length > 0);
+  const target = review.pending[0];
+  const scores = { greeting: 5, accuracy: 4, compliance: 5, empathy: 4, resolution: 5 };
+  assert.equal((await call(N + '/quality', agent, 'POST', { conversationId: target.id, scores })).status, 403);
+  assert.equal((await call(N + '/quality', quality, 'POST', { conversationId: target.id, scores: { ...scores, empathy: 7 } })).status, 400);
+  assert.equal((await call(N + '/quality', quality, 'POST', { conversationId: target.id, scores, notes: 'Clear close.' })).status, 200);
+  assert.equal((await call(N + '/quality', manager, 'POST', { conversationId: target.id, scores })).status, 409);
+  const open = (await call(N + '/conversations', manager)).data.find((item: { status: string }) => item.status === 'open');
+  assert.equal((await call(N + '/quality', quality, 'POST', { conversationId: open.id, scores })).status, 409);
+  assert.equal((await call(N + '/quality', quality, 'POST', { conversationId: (await call(B + '/conversations', jordan)).data[0].id, scores })).status, 404);
+
+  // Managers assign work and read the roster; only admins change memberships.
+  assert.equal((await call(N + '/members', manager)).status, 200);
+  assert.equal((await call(N + '/conversations/' + open.id, manager, 'PATCH', { assignedUserId: agentId })).data.assignedUserId, agentId);
+  assert.equal((await call(N + '/conversations/' + open.id, quality, 'PATCH', { status: 'closed' })).status, 403);
+  const qualityId = (await call('/me', quality)).data.id;
+  assert.equal((await call(N + '/members/' + qualityId, manager, 'PATCH', { role: 'quality', active: true })).status, 403);
+  assert.equal((await call(N + '/members/' + qualityId, admin, 'PATCH', { role: 'quality', active: true })).status, 200);
+});

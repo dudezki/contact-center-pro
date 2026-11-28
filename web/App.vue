@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
-import { api, ApiError, type Catalog, type Context, type Conversation, type Count, type Grant, type Identity, type Member, type Report, type Workspace } from './api';
+import SignIn from './SignIn.vue';
+import Icon from './Icon.vue';
+import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
 const workspaces = ref<Workspace[]>([]);
@@ -19,11 +21,36 @@ const reports = ref<Report[]>([]);
 const members = ref<Member[]>([]);
 const catalog = ref<Catalog[]>([]);
 const grants = ref<Grant[]>([]);
+const floor = ref<CallFloor>();
+const evaluations = ref<Evaluation[]>([]);
+const reviewables = ref<Reviewable[]>([]);
+const team = ref<AgentPerformance[]>([]);
+const board = ref<CampaignBoard>();
+const creating = ref(false);
+const blankCampaign = () => ({ name: '', direction: 'inbound' as 'inbound' | 'outbound', queueId: '', agentMode: 'blended' as Campaign['agentMode'], number: '', aiAgentId: '', pacing: 3, prospectListId: '' });
+const campaignForm = ref(blankCampaign());
+// CRM
+const people = ref<Person[]>([]);
+const prospectLists = ref<ProspectList[]>([]);
+const prospects = ref<Prospect[]>([]);
+const leadRows = ref<Lead[]>([]);
+const crmCanManage = ref(false);
+const crmSearch = ref('');
+const segmentFilter = ref<'all' | Segment>('all');
+const leadFilter = ref<'open' | LeadStatus>('open');
+const blankContact = () => ({ name: '', phone: '', email: '', company: '', title: '', segment: 'consumer' as Segment });
+const contactForm = ref(blankContact());
+const listForm = ref({ name: '', picked: [] as string[] });
+const scoring = ref('');
+const scoreForm = ref<Scores & { notes: string }>({ greeting: 0, accuracy: 0, compliance: 0, empathy: 0, resolution: 0, notes: '' });
+const now = ref(Date.now());
+let clockOffset = 0;
 const grantForm = ref({ user: '', role: 'provisioner', active: true });
 const dirty = ref(false);
 let lastRoute = location.pathname + location.search;
 let accessTimer: number | undefined;
 let checkingAccess = false;
+let signingOut = false;
 const main = ref<HTMLElement>();
 const pending = ref<AbortController>();
 const loadingSection = ref(false);
@@ -36,10 +63,21 @@ let provisioningRequest: { payload: string; key: string } | undefined;
 const bootstrapForm = ref({ tenant: '', invitee: '' });
 const invitationToken = ref('');
 const bootstrapId = ref('');
+// The CRM module opens three pages; every other module is one page.
+const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'] };
+const sectionOrder = ['overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members'];
 const sections = computed(() => [
-  ...(current.value?.modules ?? []),
+  ...(current.value?.modules ?? []).flatMap((module) => moduleSections[module] ?? [module]),
   ...(current.value?.permissions.includes('members') ? ['members'] : [])
-]);
+].sort((a, b) => sectionOrder.indexOf(a) - sectionOrder.indexOf(b)));
+// A campaign opens at /workspaces/:workspace/campaigns/:campaign.
+const itemId = ref('');
+const detail = ref<CampaignDetail>();
+const campaignTab = ref<'overview' | 'contacts' | 'team'>('overview');
+const teamForm = ref({ managerId: '', agentIds: [] as string[], teamIds: [] as string[] });
+const newTeam = ref({ open: false, name: '', memberIds: [] as string[] });
+const contactPick = ref<string[]>([]);
+const addTarget = ref('');
 const statusTotals = computed(() => ['open', 'pending', 'closed'].map((status) => ({
   status, count: counts.value.find((item) => item.status === status)?.count ?? 0
 })));
@@ -51,7 +89,12 @@ const describe = (reason: unknown) => reason instanceof ApiError ? reason.messag
 
 function resetContent() {
   counts.value = []; queues.value = []; records.value = []; reports.value = []; members.value = [];
+  floor.value = undefined; board.value = undefined; creating.value = false; detail.value = undefined; campaignTab.value = 'overview';
+  newTeam.value = { open: false, name: '', memberIds: [] }; contactPick.value = []; addTarget.value = '';
+  people.value = []; prospectLists.value = []; prospects.value = []; leadRows.value = []; crmCanManage.value = false;
+  crmSearch.value = ''; segmentFilter.value = 'all'; leadFilter.value = 'open'; listForm.value = { name: '', picked: [] }; evaluations.value = []; reviewables.value = []; team.value = []; scoring.value = '';
   invitationToken.value = ''; bootstrapId.value = ''; memberForm.value = { invitee: '', role: 'agent' };
+  filter.value = 'all';
 }
 
 function showError(reason: unknown) {
@@ -76,12 +119,43 @@ async function loadSection(controller: AbortController) {
       if (!signal.aborted) { counts.value = data.counts; queues.value = data.queues; }
     } else if (selected === 'conversations') {
       const data = await api<Conversation[]>(target, 'GET', {}, signal);
-      const assignees = current.value?.role === 'admin'
+      const assignees = current.value?.permissions.includes('assign')
         ? await api<Member[]>(path('members'), 'GET', {}, signal) : [];
       if (!signal.aborted) { records.value = data; members.value = assignees.filter((member) => member.active); }
     } else if (selected === 'exports') {
       const data = await api<Report[]>(target, 'GET', {}, signal);
       if (!signal.aborted) reports.value = data;
+    } else if (selected === 'calls') {
+      const data = await api<CallFloor>(target, 'GET', {}, signal);
+      if (!signal.aborted) { floor.value = data; clockOffset = Date.parse(data.serverTime) - Date.now(); }
+    } else if (selected === 'contacts') {
+      const data = await api<{ canManage: boolean; people: Person[] }>(target, 'GET', {}, signal);
+      const boardData = current.value?.permissions.includes('campaign_manage') ? await api<CampaignBoard>(path('campaigns'), 'GET', {}, signal) : undefined;
+      if (!signal.aborted) { people.value = data.people; crmCanManage.value = data.canManage; board.value = boardData; }
+    } else if (selected === 'prospecting') {
+      const data = await api<{ canManage: boolean; lists: ProspectList[]; prospects: Prospect[] }>(target, 'GET', {}, signal);
+      if (!signal.aborted) { prospectLists.value = data.lists; prospects.value = data.prospects; crmCanManage.value = data.canManage; }
+    } else if (selected === 'leads') {
+      const data = await api<{ canManage: boolean; leads: Lead[] }>(target, 'GET', {}, signal);
+      if (!signal.aborted) { leadRows.value = data.leads; crmCanManage.value = data.canManage; }
+    } else if (selected === 'campaigns') {
+      const data = await api<CampaignBoard>(target, 'GET', {}, signal);
+      const one = itemId.value ? await api<CampaignDetail>(path('campaigns/' + itemId.value), 'GET', {}, signal) : undefined;
+      if (!signal.aborted) {
+        board.value = data; clockOffset = 0; detail.value = one;
+        if (one && !dirty.value) teamForm.value = { managerId: one.campaign.managerId, agentIds: one.agents.map((agent) => agent.id), teamIds: [...one.teams] };
+      }
+      // Adding contacts picks people from the CRM.
+      if (one?.canEdit && one.campaign.direction === 'outbound' && current.value?.permissions.includes('crm')) {
+        const book = await api<{ people: Person[] }>(path('contacts'), 'GET', {}, signal);
+        if (!signal.aborted) people.value = book.people;
+      }
+    } else if (selected === 'quality') {
+      const data = await api<{ evaluations: Evaluation[]; pending: Reviewable[] }>(target, 'GET', {}, signal);
+      if (!signal.aborted) { evaluations.value = data.evaluations; reviewables.value = data.pending; }
+    } else if (selected === 'performance') {
+      const data = await api<AgentPerformance[]>(target, 'GET', {}, signal);
+      if (!signal.aborted) team.value = data;
     } else if (selected === 'members') {
       const data = await api<Member[]>(target, 'GET', {}, signal);
       if (!signal.aborted) members.value = data;
@@ -99,6 +173,7 @@ async function loadSection(controller: AbortController) {
 }
 
 async function route(moveFocus = false) {
+  const previous = view.value;
   pending.value?.abort();
   const controller = new AbortController();
   pending.value = controller;
@@ -110,7 +185,7 @@ async function route(moveFocus = false) {
   lastRoute = location.pathname + location.search;
   catalog.value = []; grants.value = [];
   const routePath = location.pathname;
-  const match = /^\/workspaces\/([a-f\d-]{36})(?:\/([a-z]+))?$/i.exec(routePath);
+  const match = /^\/workspaces\/([a-f\d-]{36})(?:\/([a-z]+)(?:\/([a-f\d-]{36}))?)?$/i.exec(routePath);
   try {
     const signal = controller.signal;
     const [identity, memberships] = await Promise.all([
@@ -145,7 +220,8 @@ async function route(moveFocus = false) {
         current.value = data;
         workspaceName.value = data.displayName;
         section.value = match?.[2] ?? 'overview';
-        if (!sections.value.includes(section.value)) {
+        itemId.value = section.value === 'campaigns' ? match?.[3]?.toLowerCase() ?? '' : '';
+        if (!sections.value.includes(section.value) || (match?.[3] && !itemId.value)) {
           view.value = 'error';
           error.value = 'Your role or plan does not allow this page.';
           return;
@@ -156,11 +232,18 @@ async function route(moveFocus = false) {
       }
     }
   } catch (reason) {
-    if (!controller.signal.aborted) { view.value = 'error'; showError(reason); }
+    if (!controller.signal.aborted) {
+      view.value = 'error';
+      showError(reason);
+      // A missing session on first load or right after sign-out is the normal signed-out state, not an expiry.
+      if (reason instanceof ApiError && reason.status === 401 && (signingOut || previous === 'loading' || previous === 'login')) error.value = '';
+    }
   } finally {
+    signingOut = false;
     if (!controller.signal.aborted) {
       loadingSection.value = false;
-      if (moveFocus) { await nextTick(); main.value?.focus(); }
+      // New page: start at the top, and keep the sticky header from covering the heading.
+      if (moveFocus) { await nextTick(); main.value?.closest('.stage')?.scrollTo(0, 0); main.value?.focus({ preventScroll: true }); }
     }
   }
 }
@@ -170,6 +253,7 @@ function canLeave() {
 }
 
 function navigate(destination: string) {
+  moreOpen.value = false;
   if (!canLeave()) return;
   history.pushState(null,'',destination);
   void route(true);
@@ -196,6 +280,7 @@ async function logout() {
   await run(async () => {
     if (!canLeave()) return;
     await api('/api/sign-out','POST');
+    signingOut = true;
     exportRequests.clear();
     dirty.value = false;
     navigate('/');
@@ -336,6 +421,202 @@ async function changeGrant() {
   });
 }
 
+async function setMyState(state: string) {
+  const controller = pending.value;
+  await run(async () => {
+    await api(path('calls/state'), 'PUT', { state });
+    if (controller && controller === pending.value) { await loadSection(controller); notice.value = `Status set to ${stateLabels[state]}.`; }
+  });
+}
+
+// Barge joins a live call as a third party. The server only allows the agent's own manager or the AI agent's owner.
+async function bargeCall(call: { id: string; agent: string | null }, join: boolean) {
+  const controller = pending.value;
+  await run(async () => {
+    await api(path('calls/' + call.id + '/barge'), join ? 'POST' : 'DELETE');
+    if (controller && controller === pending.value) {
+      await loadSection(controller);
+      notice.value = join ? `You joined the call with ${call.agent}. Live audio arrives with the voice milestone.` : 'You left the call.';
+    }
+  });
+}
+
+function startScoring(item: Reviewable) {
+  scoring.value = item.id;
+  scoreForm.value = { greeting: 0, accuracy: 0, compliance: 0, empathy: 0, resolution: 0, notes: '' };
+}
+
+async function submitScore(item: Reviewable) {
+  const controller = pending.value;
+  const { notes, ...scores } = scoreForm.value;
+  if (Object.values(scores).some((value) => !value)) { error.value = 'Score every criterion from 1 to 5.'; return; }
+  await run(async () => {
+    await api(path('quality'), 'POST', { conversationId: item.id, scores, notes });
+    if (controller && controller === pending.value) {
+      scoring.value = ''; dirty.value = false;
+      await loadSection(controller);
+      notice.value = `Scorecard saved for ${item.agent}.`;
+    }
+  });
+}
+
+// CRM
+const segmentLabels: Record<Segment, string> = { consumer: 'Consumer', small_business: 'Small business', enterprise: 'Enterprise' };
+const leadLabels: Record<LeadStatus, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', converted: 'Converted', lost: 'Lost' };
+const leadSources: Record<string, string> = { outbound_campaign: 'Outbound campaign', inbound_call: 'Inbound call', prospecting: 'Prospecting', manual: 'Added by hand' };
+const openLeads: LeadStatus[] = ['new', 'contacted', 'qualified'];
+const matches = (item: { name: string; company: string | null; segment: Segment }) => {
+  const query = crmSearch.value.trim().toLowerCase();
+  return (segmentFilter.value === 'all' || item.segment === segmentFilter.value) &&
+    (!query || item.name.toLowerCase().includes(query) || (item.company ?? '').toLowerCase().includes(query));
+};
+const shownPeople = computed(() => people.value.filter(matches));
+const shownProspects = computed(() => prospects.value.filter(matches));
+const shownLeads = computed(() => leadRows.value.filter((lead) => leadFilter.value === 'open' ? openLeads.includes(lead.status) : lead.status === leadFilter.value));
+const leadCounts = computed(() => Object.fromEntries((Object.keys(leadLabels) as LeadStatus[]).map((key) => [key, leadRows.value.filter((lead) => lead.status === key).length])) as Record<LeadStatus, number>);
+const allPicked = computed(() => shownProspects.value.length > 0 && shownProspects.value.every((item) => listForm.value.picked.includes(item.id)));
+function togglePickAll() {
+  const ids = shownProspects.value.map((item) => item.id);
+  listForm.value.picked = allPicked.value ? listForm.value.picked.filter((id) => !ids.includes(id)) : [...new Set([...listForm.value.picked, ...ids])];
+}
+async function crmAction(action: () => Promise<string>) {
+  const controller = pending.value;
+  await run(async () => {
+    const message = await action();
+    if (controller && controller === pending.value) { await loadSection(controller); notice.value = message; }
+  });
+}
+const createContact = () => crmAction(async () => {
+  const form = contactForm.value;
+  await api(path('contacts'), 'POST', form);
+  creating.value = false; dirty.value = false; contactForm.value = blankContact();
+  return `${form.name} added to contacts.`;
+});
+const setCallable = (person: Person, event: Event) => crmAction(async () => {
+  const doNotCall = (event.target as HTMLSelectElement).value === 'dnc';
+  await api(path('contacts/' + person.id), 'PATCH', { doNotCall });
+  return doNotCall ? `${person.name} is marked do not call and leaves every campaign that has not reached them.` : `${person.name} can be called again.`;
+});
+const makeLead = (person: Person) => crmAction(async () => {
+  await api(path('leads'), 'POST', { personId: person.id });
+  return `${person.name} is now a lead.`;
+});
+const createList = () => crmAction(async () => {
+  const form = listForm.value;
+  const created = await api<{ people: number }>(path('prospecting'), 'POST', { name: form.name, personIds: form.picked });
+  listForm.value = { name: '', picked: [] }; dirty.value = false;
+  return `${form.name} saved with ${created.people} people. Use it in an outbound campaign.`;
+});
+const generateLeads = (list: ProspectList) => crmAction(async () => {
+  const result = await api<{ created: number }>(path('prospecting/' + list.id + '/leads'), 'POST');
+  return result.created ? `${result.created} new ${result.created === 1 ? 'lead' : 'leads'} from ${list.name}.` : `Everyone callable on ${list.name} already has an open lead.`;
+});
+const setLeadStatus = (lead: Lead, event: Event) => crmAction(async () => {
+  const select = event.target as HTMLSelectElement;
+  const status = select.value as LeadStatus;
+  select.value = lead.status;
+  await api(path('leads/' + lead.id), 'PATCH', { status });
+  return `${lead.name} moved to ${leadLabels[status].toLowerCase()}.`;
+});
+
+// Campaign page: staffing and contacts.
+const campaignUrl = (id: string) => '/workspaces/' + current.value?.id + '/campaigns/' + id;
+const addableCampaigns = computed(() => (board.value?.campaigns ?? []).filter((item) => item.canEdit && item.direction === 'outbound' && item.status !== 'completed'));
+const onCampaign = computed(() => new Set(detail.value?.contacts.map((item) => item.personId) ?? []));
+const addablePeople = computed(() => people.value.filter((item) => !item.doNotCall && !onCampaign.value.has(item.id) && matches(item)));
+const contactStatus: Record<string, string> = { pending: 'To dial', dialing: 'Dialing', connected: 'Reached', no_answer: 'No answer', skipped: 'Do not call' };
+const staffSummary = (item: Campaign) => [...item.teams, ...(item.agents ? [`${item.agents} ${item.agents === 1 ? 'agent' : 'agents'}`] : [])].join(' · ') || 'Any available agent';
+const saveTeam = () => crmAction(async () => {
+  const id = detail.value!.campaign.id;
+  await api(path('campaigns/' + id + '/team'), 'PUT', teamForm.value);
+  dirty.value = false;
+  return 'Campaign staffing saved.';
+});
+const createTeamAction = () => crmAction(async () => {
+  const form = newTeam.value;
+  const created = await api<{ id: string }>(path('teams'), 'POST', { name: form.name, memberIds: form.memberIds });
+  teamForm.value.teamIds = [...teamForm.value.teamIds, created.id];
+  newTeam.value = { open: false, name: '', memberIds: [] };
+  return `${form.name} created and selected. Save staffing to assign it.`;
+});
+const addContactsTo = (campaignId: string, personIds: string[], name: string) => crmAction(async () => {
+  const result = await api<{ added: number; skipped: number }>(path('campaigns/' + campaignId + '/contacts'), 'POST', { personIds });
+  contactPick.value = [];
+  return `${result.added} added to ${name}.` + (result.skipped ? ` ${result.skipped} skipped: already on it or marked do not call.` : '');
+});
+
+// Campaigns
+const campaignStatus: Record<Campaign['status'], string> = { draft: 'Draft', active: 'Running', paused: 'Paused', completed: 'Completed' };
+const nextStatus: Record<Campaign['status'], Campaign['status'][]> = { draft: ['active', 'completed'], active: ['paused', 'completed'], paused: ['active', 'completed'], completed: [] };
+const modeLabels = {
+  inbound: { ai: 'AI agents answer', human: 'Human agents answer', blended: 'AI and human agents answer' },
+  outbound: { ai: 'AI dialer', human: 'Human agents dial', blended: 'Humans first, AI overflow' }
+} as const;
+const inboundCampaigns = computed(() => board.value?.campaigns.filter((item) => item.direction === 'inbound') ?? []);
+const outboundCampaigns = computed(() => board.value?.campaigns.filter((item) => item.direction === 'outbound') ?? []);
+const campaignTotals = computed(() => {
+  const list = board.value?.campaigns ?? [];
+  const inbound = inboundCampaigns.value, outbound = outboundCampaigns.value;
+  const attempted = outbound.reduce((sum, item) => sum + item.connected + item.noAnswer, 0);
+  const received = inbound.reduce((sum, item) => sum + item.calls - item.live, 0);
+  return {
+    running: list.filter((item) => item.status === 'active').length,
+    live: list.reduce((sum, item) => sum + item.live, 0),
+    reached: pct(outbound.reduce((sum, item) => sum + item.connected, 0), attempted), attempted,
+    answered: pct(inbound.reduce((sum, item) => sum + item.answered, 0), inbound.reduce((sum, item) => sum + item.calls, 0)),
+    received,
+    pending: outbound.reduce((sum, item) => sum + item.pending, 0)
+  };
+});
+function openCampaignForm(direction: 'inbound' | 'outbound') {
+  campaignForm.value = { ...blankCampaign(), direction, agentMode: direction === 'inbound' ? 'blended' : 'ai',
+    queueId: board.value?.queues[0]?.id ?? '', aiAgentId: board.value?.aiAgents[0]?.id ?? '', prospectListId: board.value?.prospectLists[0]?.id ?? '' };
+  creating.value = true;
+}
+async function createCampaign() {
+  const controller = pending.value;
+  const form = campaignForm.value;
+  const body = form.direction === 'inbound'
+    ? { name: form.name, direction: form.direction, queueId: form.queueId, agentMode: form.agentMode, number: form.number }
+    : { name: form.name, direction: form.direction, queueId: form.queueId, agentMode: form.agentMode, pacing: form.pacing,
+        prospectListId: form.prospectListId, ...(form.agentMode !== 'human' ? { aiAgentId: form.aiAgentId } : {}) };
+  await run(async () => {
+    const created = await api<{ contacts: number }>(path('campaigns'), 'POST', body);
+    if (controller && controller === pending.value) {
+      creating.value = false; dirty.value = false;
+      await loadSection(controller);
+      notice.value = form.direction === 'inbound'
+        ? `${form.name} saved as a draft. Set it to Running to start taking calls on ${form.number}.`
+        : `${form.name} saved as a draft with ${created.contacts} contacts. Set it to Running to start dialing.`;
+    }
+  });
+}
+async function setCampaignStatus(item: Campaign, event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const status = select.value as Campaign['status'];
+  select.value = item.status;
+  if (status === item.status) return;
+  const controller = pending.value;
+  await run(async () => {
+    await api(path('campaigns/' + item.id), 'PATCH', { status });
+    if (controller && controller === pending.value) {
+      await loadSection(controller);
+      notice.value = `${item.name} is now ${campaignStatus[status].toLowerCase()}.`;
+    }
+  });
+}
+
+// The Call dashboard refreshes every five seconds while it is open; durations tick every second.
+let refreshing = false;
+async function refreshCalls() {
+  const controller = pending.value;
+  if (refreshing || busy.value || !controller || view.value !== 'workspace' || !['calls', 'campaigns'].includes(section.value) || creating.value || document.hidden) return;
+  refreshing = true;
+  try { await loadSection(controller); } finally { refreshing = false; }
+}
+let callTimer: number | undefined;
+let clockTimer: number | undefined;
+
 async function recheckAccess() {
   const controller = pending.value;
   const active = current.value;
@@ -359,6 +640,136 @@ async function recheckAccess() {
   }
 }
 
+const filter = ref<'all'|'open'|'pending'|'closed'>('all');
+const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'performance'];
+const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
+const sectionLabels: Record<string, string> = { calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM' };
+const label = (value: string) => sectionLabels[value] ?? title(value);
+const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer'];
+const roleLabels: Record<string, string> = { quality: 'Quality analyst' };
+const roleLabel = (value: string) => roleLabels[value] ?? title(value);
+const stateLabels: Record<string, string> = {
+  available: 'Available', on_call: 'On a call', wrap_up: 'Wrap-up', break: 'Break', training: 'Training', offline: 'Offline'
+};
+const callLabels: Record<string, string> = { queued: 'Waiting', ringing: 'Ringing', active: 'Talking', hold: 'On hold', wrap_up: 'Wrap-up' };
+const criteria = ['greeting', 'accuracy', 'compliance', 'empathy', 'resolution'] as const;
+function clock(seconds: number | null | undefined) {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '–';
+  const value = Math.max(0, Math.round(seconds));
+  const h = Math.floor(value / 3600), m = Math.floor(value % 3600 / 60), sec = value % 60;
+  return (h ? `${h}:${String(m).padStart(2, '0')}` : String(m)) + ':' + String(sec).padStart(2, '0');
+}
+const since = (value: string | null) => value ? (now.value + clockOffset - Date.parse(value)) / 1000 : null;
+const pct = (part: number, whole: number) => whole ? Math.round(part / whole * 100) : null;
+const floorStats = computed(() => {
+  const data = floor.value;
+  if (!data) return undefined;
+  const waiting = data.calls.filter((call) => call.status === 'queued');
+  return {
+    talking: data.calls.filter((call) => call.status !== 'queued').length,
+    waiting: waiting.length,
+    longest: Math.max(0, ...data.queues.map((queue) => queue.longestWait)),
+    humans: data.agents.filter((agent) => agent.kind === 'human'),
+    bots: data.agents.filter((agent) => agent.kind === 'ai'),
+    serviceLevel: pct(data.totals.withinTarget, data.totals.inboundAnswered),
+    aiShare: pct(data.totals.ai, data.totals.answered),
+    abandonRate: pct(data.totals.abandoned, data.totals.inbound)
+  };
+});
+const scoreAverage = computed(() => evaluations.value.length
+  ? Math.round(evaluations.value.reduce((sum, item) => sum + item.score, 0) / evaluations.value.length) : null);
+const criterionAverage = (key: typeof criteria[number]) => evaluations.value.length
+  ? (evaluations.value.reduce((sum, item) => sum + item[key], 0) / evaluations.value.length).toFixed(1) : '–';
+const band = (score: number | null) => score === null ? '' : score >= 85 ? 'is-closed' : score >= 70 ? 'is-pending' : 'is-open';
+const teamTotals = computed(() => {
+  const handled = team.value.reduce((sum, row) => sum + row.handled, 0);
+  const closed = team.value.reduce((sum, row) => sum + row.closed, 0);
+  const scored = team.value.filter((row) => row.score !== null);
+  const timed = team.value.filter((row) => row.handleSeconds !== null);
+  return {
+    handled, resolution: pct(closed, handled),
+    score: scored.length ? Math.round(scored.reduce((sum, row) => sum + (row.score ?? 0), 0) / scored.length) : null,
+    handle: timed.length ? timed.reduce((sum, row) => sum + (row.handleSeconds ?? 0), 0) / timed.length : null
+  };
+});
+const visibleRecords = computed(() => filter.value === 'all' ? records.value : records.value.filter((item) => item.status === filter.value));
+const recordTotals = computed(() => ({
+  all: records.value.length,
+  open: records.value.filter((item) => item.status === 'open').length,
+  pending: records.value.filter((item) => item.status === 'pending').length,
+  closed: records.value.filter((item) => item.status === 'closed').length
+}));
+const share = (count: number) => total.value ? Math.round(count / total.value * 100) : 0;
+const resolved = computed(() => share(statusTotals.value.find((item) => item.status === 'closed')?.count ?? 0));
+const queueTotal = computed(() => queues.value.reduce((sum, item) => sum + item.count, 0));
+const donut = computed(() => {
+  let offset = 25;
+  return statusTotals.value.map((item) => {
+    const length = total.value ? item.count / total.value * 100 : 0;
+    const segment = { status: item.status, length, offset };
+    offset -= length;
+    return segment;
+  });
+});
+const activeSeats = computed(() => members.value.filter((member) => member.active).length);
+const monogram = (name: string) => name.split(/\s+/).filter(Boolean).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
+const tone = (id: string) => [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
+const assigneeName = (id: string | null) => members.value.find((member) => member.id === id)?.subject ?? 'Unassigned';
+function ago(value: string) {
+  const minutes = Math.round((Date.now() - Date.parse(value)) / 60_000);
+  if (!Number.isFinite(minutes)) return '';
+  if (minutes < 60) return `${Math.max(1, minutes)}m ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
+}
+const stamp = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : '';
+const platformLabels: Record<string, string> = {
+  provisioner: 'Tenant Provisioner', subscription_admin: 'Subscription Administrator', platform_admin: 'Platform Administrator'
+};
+
+// Mobile tab row: keep two tabs inline (always including the current one) and move the rest into a "More" menu.
+const narrow = ref(false);
+const moreOpen = ref(false);
+const moreMenu = ref<HTMLElement>();
+const moreButton = ref<HTMLButtonElement>();
+const narrowQuery = window.matchMedia('(max-width: 900px)');
+const syncNarrow = () => { narrow.value = narrowQuery.matches; if (!narrow.value) moreOpen.value = false; };
+const inlineSections = computed(() => {
+  if (!narrow.value) return sections.value;
+  const shown = sections.value.slice(0, 2);
+  if (sections.value.includes(section.value) && !shown.includes(section.value)) shown[shown.length - 1] = section.value;
+  return shown;
+});
+// CRM and contact center operations pages sit under their own sidebar groups.
+const navGroups = [
+  { key: 'crm', label: 'CRM', icon: 'crm', items: ['contacts', 'prospecting', 'leads'] },
+  { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'quality', 'performance'] }
+];
+// Campaigns sit on their own between CRM and Operations, because a campaign spans both.
+const grouped = [...navGroups.flatMap((group) => group.items), 'campaigns'];
+const groupOf = (item: string) => item === 'campaigns' ? { key: 'campaigns', label: 'Campaigns' } : navGroups.find((group) => group.items.includes(item));
+const visibleGroups = computed(() => navGroups.map((group) => ({ ...group, items: group.items.filter((item) => sections.value.includes(item)) }))
+  .filter((group) => group.items.length));
+const groupsOpen = ref<Record<string, boolean>>({ crm: true, operations: true });
+const overflowSections = computed(() => sections.value.filter((item) => !inlineSections.value.includes(item)));
+const hasOverflow = computed(() => narrow.value && (overflowSections.value.length > 0 || !!person.value?.platform.length));
+async function toggleMore() {
+  moreOpen.value = !moreOpen.value;
+  if (moreOpen.value) { await nextTick(); moreMenu.value?.querySelector('a')?.focus(); }
+}
+function moreKeydown(event: KeyboardEvent) {
+  const links = [...(moreMenu.value?.querySelectorAll('a') ?? [])];
+  const index = links.indexOf(document.activeElement as HTMLAnchorElement);
+  if (event.key === 'Escape') { moreOpen.value = false; moreButton.value?.focus(); }
+  else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    links[(index + (event.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length]?.focus();
+  }
+}
+const closeMore = (event: PointerEvent) => {
+  if (moreOpen.value && !moreMenu.value?.parentElement?.contains(event.target as Node)) moreOpen.value = false;
+};
+
 const historyChanged = () => {
   if (canLeave()) void route(true);
   else history.pushState(null, '', lastRoute);
@@ -371,6 +782,11 @@ onMounted(() => {
   window.addEventListener('beforeunload',beforeUnload);
   document.addEventListener('visibilitychange',recheckAccess);
   accessTimer = window.setInterval(recheckAccess, 8000);
+  syncNarrow();
+  callTimer = window.setInterval(refreshCalls, 5000);
+  clockTimer = window.setInterval(() => { if (section.value === 'calls') now.value = Date.now(); }, 1000);
+  narrowQuery.addEventListener('change', syncNarrow);
+  document.addEventListener('pointerdown', closeMore);
   void route();
 });
 onBeforeUnmount(() => {
@@ -379,175 +795,803 @@ onBeforeUnmount(() => {
   window.removeEventListener('popstate',historyChanged);
   window.removeEventListener('beforeunload',beforeUnload);
   document.removeEventListener('visibilitychange',recheckAccess);
+  narrowQuery.removeEventListener('change', syncNarrow);
+  window.clearInterval(callTimer);
+  window.clearInterval(clockTimer);
+  document.removeEventListener('pointerdown', closeMore);
 });
 </script>
 
+
 <template>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="top">
-    <a class="wordmark" :href="person ? '/?choose=1' : '/'" @click.prevent="navigate(person ? '/?choose=1' : '/')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
-    <div v-if="person" class="top-actions">
-      <label v-if="workspaces.length" class="workspace-select">
+
+  <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
+
+  <div v-else-if="view === 'workspace' && current" class="shell">
+    <aside class="rail">
+      <a class="wordmark rail-brand" href="/?choose=1" @click.prevent="navigate('/?choose=1')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
+      <label class="switcher">
+        <span class="chip-mono" :class="'tone-' + tone(current.id)" aria-hidden="true">{{ monogram(current.displayName) }}</span>
         <span class="sr-only">Switch workspace</span>
-        <select :value="current?.id ?? ''" @change="navigate('/workspaces/' + ($event.target as HTMLSelectElement).value + '/overview')">
-          <option value="" disabled>Choose workspace</option>
+        <select :value="current.id" @change="navigate('/workspaces/' + ($event.target as HTMLSelectElement).value + '/overview')">
           <option v-for="item in workspaces" :key="item.id" :value="item.id">{{ item.displayName }}</option>
         </select>
+        <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
       </label>
-      <button class="secondary" type="button" :disabled="busy" @click="logout">Sign out</button>
-    </div>
-  </header>
-
-  <div v-if="view === 'workspace' && current" class="layout">
-    <aside class="sidebar">
-      <div class="workspace-meta"><strong>{{ current.displayName }}</strong><span>{{ title(current.role) }} · {{ title(current.plan) }}</span></div>
       <nav aria-label="Workspace">
-        <a v-for="item in sections" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
-          @click.prevent="navigate('/workspaces/' + current.id + '/' + item)">{{ title(item) }}</a>
-        <a v-if="person?.platform.length" href="/platform" @click.prevent="navigate('/platform')">Platform console</a>
+        <a v-for="item in inlineSections.filter((entry) => narrow || !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
+          @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
+        <template v-for="group in narrow ? [] : visibleGroups" :key="group.key">
+        <a v-if="group.key === 'operations' && sections.includes('campaigns')" class="nav-campaigns" :href="'/workspaces/' + current.id + '/campaigns'" :aria-current="section === 'campaigns' ? 'page' : undefined"
+          @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')"><Icon name="campaigns" />Campaigns</a>
+        <div class="nav-group">
+          <button type="button" class="nav-group-toggle" :aria-expanded="groupsOpen[group.key]" :aria-controls="group.key + '-menu'" @click="groupsOpen[group.key] = !groupsOpen[group.key]">
+            <Icon :name="group.icon" />{{ group.label }}<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
+          </button>
+          <div v-show="groupsOpen[group.key]" :id="group.key + '-menu'" class="nav-sub">
+            <a v-for="item in group.items" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
+              @click.prevent="navigate('/workspaces/' + current.id + '/' + item)">{{ label(item) }}</a>
+          </div>
+        </div>
+        </template>
+        <a v-if="person?.platform.length && !narrow" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
+        <div v-if="hasOverflow" class="more">
+          <button ref="moreButton" type="button" class="more-button" aria-haspopup="true" :aria-expanded="moreOpen" aria-controls="more-menu" @click="toggleMore">
+            More<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
+          </button>
+          <div v-if="moreOpen" id="more-menu" ref="moreMenu" class="more-menu" @keydown="moreKeydown">
+            <template v-for="(item, index) in overflowSections" :key="item">
+              <p v-if="groupOf(item) && groupOf(item) !== groupOf(overflowSections[index - 1] ?? '')" class="more-group" aria-hidden="true">{{ groupOf(item)!.label }}</p>
+              <a :href="'/workspaces/' + current.id + '/' + item" @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
+            </template>
+            <a v-if="person?.platform.length" href="/platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
+          </div>
+        </div>
       </nav>
-    </aside>
-    <main id="main" ref="main" tabindex="-1" class="content">
-      <div class="section-heading">
-        <h1>{{ title(section) }}</h1>
-        <a v-if="section === 'overview' && sections.includes('conversations')" class="text-action" :href="'/workspaces/' + current.id + '/conversations'" @click.prevent="navigate('/workspaces/' + current.id + '/conversations')">Open conversations <span aria-hidden="true">→</span></a>
+      <div class="plan-card">
+        <p class="plan-name">{{ title(current.plan) }} plan</p>
+        <p class="plan-meta">Up to {{ current.seats }} active members</p>
+        <ul v-if="lockedModules.length" class="plan-locked" aria-label="Not included in this plan">
+          <li v-for="item in lockedModules" :key="item"><Icon name="lock" />{{ label(item) }}</li>
+        </ul>
+        <p v-else class="plan-meta">Every module is included.</p>
       </div>
-      <p v-if="error" class="alert" role="alert">{{ error }} <button class="secondary" @click="route()">Retry</button></p>
-      <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-      <p v-if="loadingSection" role="status">Loading {{ section }}…</p>
-      <template v-else-if="section === 'overview' || section === 'analytics'">
-        <dl v-if="!error" class="metrics">
-          <div><dt>Total conversations</dt><dd>{{ total }}</dd></div>
-          <div v-for="item in statusTotals" :key="item.status"><dt>{{ title(item.status) }}</dt><dd :class="{ 'metric-open': item.status === 'open' && item.count }">{{ item.count }}</dd></div>
-        </dl>
-        <section v-if="!error" class="queue-load" aria-labelledby="queue-counts">
-          <h2 id="queue-counts">Queue workload</h2>
-          <table v-if="queues.length">
-            <thead><tr><th scope="col">Queue</th><th scope="col" class="numeric">Conversations</th></tr></thead>
-            <tbody><tr v-for="queue in queues" :key="queue.name">
-              <td>{{ queue.name }}</td>
-              <td class="numeric"><span class="queue-value"><meter aria-hidden="true" min="0" :max="largestQueue" :value="queue.count"></meter><strong>{{ queue.count }}</strong></span></td>
+      <div class="rail-user">
+        <span class="avatar" aria-hidden="true">{{ person?.subject.slice(0,1).toUpperCase() }}</span><span class="rail-name">{{ person?.subject }}</span>
+        <button class="ghost icon-button" type="button" aria-label="Sign out" title="Sign out" :disabled="busy" @click="logout"><Icon name="out" /></button>
+      </div>
+    </aside>
+
+    <div class="stage">
+      <header class="stage-head">
+        <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span></p>
+        <p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p>
+      </header>
+
+      <main id="main" ref="main" tabindex="-1" class="content">
+        <div class="page-head">
+          <div>
+            <p v-if="detail" class="back"><a :href="'/workspaces/' + current.id + '/campaigns'" @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')">← Campaigns</a></p>
+            <h1>{{ detail ? detail.campaign.name : label(section) }}</h1>
+            <p v-if="section === 'overview'" class="subtitle">{{ current.role === 'agent' ? 'Counts include only the conversations assigned to you.' : 'Current workload across every queue in this workspace.' }}</p>
+            <p v-else-if="section === 'analytics'" class="subtitle">How conversations are distributed by status and queue.</p>
+            <p v-else-if="section === 'conversations'" class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned to you' : 'in this workspace' }}</p>
+            <p v-else-if="section === 'exports'" class="subtitle">CSV snapshots of conversation totals. Only you can download the reports you request.</p>
+            <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access.</p>
+            <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. Refreshes every 5 seconds.' }}</p>
+            <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
+            <p v-else-if="section === 'contacts'" class="subtitle">{{ people.length }} people · {{ people.filter((item) => item.doNotCall).length }} do not call</p>
+            <p v-else-if="section === 'prospecting'" class="subtitle">Build lists of people to call. Outbound campaigns dial a list, and a list can turn into leads.</p>
+            <p v-else-if="section === 'leads'" class="subtitle">People with buying interest, from campaigns, prospecting and the team.</p>
+            <p v-else-if="detail" class="subtitle">{{ detail.campaign.direction === 'inbound' ? 'Inbound' : 'Outbound' }} · {{ detail.campaign.queue }} · managed by {{ detail.campaign.manager.name }}</p>
+            <p v-else-if="section === 'campaigns' && current.role === 'agent'" class="subtitle">The campaigns you work, on your own or with your team.</p>
+            <p v-else-if="section === 'campaigns'" class="subtitle">Inbound numbers that queue callers, and outbound lists that AI or human agents dial in bulk.</p>
+            <p v-else-if="section === 'performance'" class="subtitle">Volume, resolution, handle time and quality for every agent.</p>
+          </div>
+          <a v-if="section === 'overview' && sections.includes('conversations')" class="text-action" :href="'/workspaces/' + current.id + '/conversations'" @click.prevent="navigate('/workspaces/' + current.id + '/conversations')">Open inbox <Icon name="arrow" /></a>
+          <div v-else-if="section === 'contacts' && crmCanManage && !creating" class="actions">
+            <button class="primary" type="button" @click="creating = true">New contact</button>
+          </div>
+          <span v-else-if="detail" class="status" :class="'camp-' + detail.campaign.status">{{ campaignStatus[detail.campaign.status] }}</span>
+          <div v-else-if="section === 'campaigns' && board?.canManage && !creating" class="actions">
+            <button class="ghost" type="button" @click="openCampaignForm('inbound')">New inbound</button>
+            <button class="primary" type="button" @click="openCampaignForm('outbound')">New outbound</button>
+          </div>
+          <div v-else-if="section === 'exports'" class="actions">
+            <button class="ghost" type="button" @click="route()">Refresh</button>
+            <button class="primary" type="button" :disabled="busy" @click="requestExport">Request report</button>
+          </div>
+        </div>
+
+        <p v-if="error" class="alert" role="alert">{{ error }} <button class="ghost small" @click="route()">Retry</button></p>
+        <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+
+        <div v-if="loadingSection" class="skeleton" role="status"><span class="sr-only">Loading {{ section }}…</span><i></i><i></i><i></i></div>
+
+        <template v-else-if="section === 'overview' && !error">
+          <dl class="kpis">
+            <div class="kpi kpi-open"><dt>Open</dt><dd>{{ statusTotals[0].count }}</dd><span class="kpi-note">waiting on the team</span></div>
+            <div class="kpi"><dt>Pending</dt><dd>{{ statusTotals[1].count }}</dd><span class="kpi-note">waiting on the customer</span></div>
+            <div class="kpi"><dt>Closed</dt><dd>{{ statusTotals[2].count }}</dd><span class="kpi-note">of {{ total }} total</span></div>
+            <div class="kpi"><dt>Resolved</dt><dd>{{ resolved }}<small>%</small></dd><span class="kpi-note">closed share</span></div>
+          </dl>
+          <div v-if="total" class="mix" aria-hidden="true">
+            <span v-for="item in statusTotals" :key="item.status" :class="'seg-' + item.status" :style="{ flexGrow: item.count }"></span>
+          </div>
+          <section class="block" aria-labelledby="queue-counts">
+            <div class="block-head"><h2 id="queue-counts">Queue workload</h2><span>{{ queues.length }} {{ queues.length === 1 ? 'queue' : 'queues' }}</span></div>
+            <ul v-if="queues.length" class="bars">
+              <li v-for="queue in queues" :key="queue.name">
+                <span class="bar-label">{{ queue.name }}</span>
+                <span class="bar-track" aria-hidden="true"><span :style="{ width: (queue.count / largestQueue * 100) + '%' }"></span></span>
+                <strong>{{ queue.count }}</strong>
+              </li>
+            </ul>
+            <p v-else class="empty">No conversations yet. New conversations will appear here once they reach a queue.</p>
+          </section>
+        </template>
+
+        <template v-else-if="section === 'analytics' && !error">
+          <div class="analytics">
+            <section class="block" aria-labelledby="status-share">
+              <div class="block-head"><h2 id="status-share">Status share</h2><span>{{ total }} conversations</span></div>
+              <div class="donut-row">
+                <svg class="donut" viewBox="0 0 42 42" aria-hidden="true">
+                  <circle class="donut-base" cx="21" cy="21" r="15.915" />
+                  <circle v-for="item in donut" :key="item.status" :class="'ring-' + item.status" cx="21" cy="21" r="15.915"
+                    :stroke-dasharray="item.length + ' ' + (100 - item.length)" :stroke-dashoffset="item.offset" />
+                  <text x="21" y="22.5">{{ resolved }}%</text>
+                </svg>
+                <table class="legend">
+                  <thead><tr><th scope="col">Status</th><th scope="col" class="numeric">Count</th><th scope="col" class="numeric">Share</th></tr></thead>
+                  <tbody><tr v-for="item in statusTotals" :key="item.status">
+                    <td><span class="swatch" :class="'seg-' + item.status" aria-hidden="true"></span>{{ title(item.status) }}</td>
+                    <td class="numeric">{{ item.count }}</td><td class="numeric">{{ share(item.count) }}%</td>
+                  </tr></tbody>
+                </table>
+              </div>
+            </section>
+            <section class="block" aria-labelledby="queue-share">
+              <div class="block-head"><h2 id="queue-share">Queue share</h2><span>{{ queues.length }} {{ queues.length === 1 ? 'queue' : 'queues' }}</span></div>
+              <table v-if="queues.length" class="legend">
+                <thead><tr><th scope="col">Queue</th><th scope="col" class="numeric">Conversations</th><th scope="col" class="numeric">Share</th></tr></thead>
+                <tbody><tr v-for="queue in queues" :key="queue.name">
+                  <td>{{ queue.name }}</td><td class="numeric">{{ queue.count }}</td>
+                  <td class="numeric">{{ queueTotal ? Math.round(queue.count / queueTotal * 100) : 0 }}%</td>
+                </tr></tbody>
+              </table>
+              <p v-else class="empty">No conversations are available to analyze.</p>
+            </section>
+          </div>
+        </template>
+
+        <template v-else-if="section === 'conversations'">
+          <div v-if="records.length" class="filters" role="group" aria-label="Filter by status">
+            <button v-for="key in (['all','open','pending','closed'] as const)" :key="key" type="button" class="filter" :aria-pressed="filter === key" @click="filter = key">
+              {{ key === 'all' ? 'All' : title(key) }}<span>{{ recordTotals[key] }}</span>
+            </button>
+          </div>
+          <div v-if="visibleRecords.length" class="table-wrap bleed"><table class="inbox">
+            <thead><tr>
+              <th scope="col">Conversation</th><th scope="col">Queue</th><th scope="col" class="hide-sm">Opened</th>
+              <th scope="col">Status</th><th v-if="current.permissions.includes('assign')" scope="col">Assignee</th>
+            </tr></thead>
+            <tbody><tr v-for="record in visibleRecords" :key="record.id">
+              <td><span class="subject">{{ record.subject }}</span><span class="meta"><span class="mono">#{{ record.id.slice(0,8) }}</span><span v-if="record.channel">{{ title(record.channel) }}</span><span class="show-sm">{{ ago(record.openedAt) }}</span></span></td>
+              <td><span class="queue-tag">{{ record.queue }}</span></td>
+              <td class="hide-sm muted"><time :datetime="record.openedAt" :title="stamp(record.openedAt)">{{ ago(record.openedAt) }}</time></td>
+              <td v-if="current.permissions.includes('update')" class="cell-select with-dot" :class="'ink-' + record.status">
+                <select :aria-label="'Status for ' + record.id.slice(0,8)" :value="record.status" :disabled="busy" @change="saveStatus($event,record)">
+                  <option v-for="status in ['open','pending','closed']" :key="status" :value="status">{{ title(status) }}</option>
+                </select>
+              </td>
+              <td v-else><span class="status" :class="'is-' + record.status">{{ title(record.status) }}</span></td>
+              <td v-if="current.permissions.includes('assign')" class="cell-select">
+                <select :aria-label="'Assignee for ' + record.id.slice(0,8)" :title="assigneeName(record.assignedUserId)" :value="record.assignedUserId ?? ''" :disabled="busy" @change="saveAssignment($event,record)">
+                  <option value="">Unassigned</option>
+                  <option v-for="member in members" :key="member.id" :value="member.id">{{ member.subject }}</option>
+                </select>
+              </td>
             </tr></tbody>
-          </table>
-          <p v-else class="empty-row">No conversations are available.</p>
-        </section>
-      </template>
-      <template v-else-if="section === 'conversations'">
-        <p class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned' : 'visible' }}</p>
-        <div v-if="records.length" class="table-wrap"><table class="conversation-table">
-          <thead><tr><th scope="col">Conversation</th><th scope="col" class="queue-column">Queue</th><th scope="col">Status</th><th v-if="current.role === 'admin'" scope="col">Assignee</th></tr></thead>
-          <tbody><tr v-for="record in records" :key="record.id">
-            <td><strong>{{ record.subject }}</strong><br><small class="mono">{{ record.id.slice(0,8) }}</small><small class="queue-mobile">{{ record.queue }}</small></td><td class="queue-column">{{ record.queue }}</td>
-            <td><select v-if="current.permissions.includes('update')" :aria-label="'Status for ' + record.id.slice(0,8)" :value="record.status" :disabled="busy" @change="saveStatus($event,record)">
-              <option v-for="status in ['open','pending','closed']" :key="status" :value="status">{{ title(status) }}</option>
-            </select><span v-else>{{ title(record.status) }}</span></td>
-            <td v-if="current.role === 'admin'">
-              <select :aria-label="'Assignee for ' + record.id.slice(0,8)" :value="record.assignedUserId ?? ''" :disabled="busy" @change="saveAssignment($event,record)">
-                <option value="">Unassigned</option>
-                <option v-for="member in members" :key="member.id" :value="member.id">{{ member.subject }}</option>
-              </select>
-            </td>
-          </tr></tbody>
-        </table></div>
-        <p v-else-if="!error" class="panel">No conversations are available.</p>
-      </template>
-      <template v-else-if="section === 'exports'">
-        <p class="subtitle">Download conversation totals as CSV.</p>
-        <div class="actions"><button :disabled="busy" @click="requestExport">Request report</button><button class="secondary" @click="route()">Refresh</button></div>
-        <ul v-if="reports.length" class="panel list"><li v-for="report in reports" :key="report.id">
-          <span>Report {{ report.id.slice(0,8) }} · {{ title(report.status) }}</span>
-          <a v-if="report.status === 'ready'" :href="path('exports/' + report.id + '/download')" download>Download CSV</a>
-        </li></ul>
-        <p v-else-if="!error" class="panel">No reports requested.</p>
-      </template>
-      <template v-else-if="section === 'members'">
-        <p class="subtitle">Invite members and manage workspace access. Plan limit: {{ current.seats }} active members.</p>
-        <form class="panel inline-form" @input="dirty = true" @submit.prevent="saveSettings">
-          <label>Workspace name<input v-model="workspaceName" maxlength="100" required></label>
-          <button class="secondary" :disabled="busy">Save name</button>
-        </form>
-        <form class="panel inline-form" @input="dirty = true" @submit.prevent="issueInvite(false)">
-          <label>Demo username<input v-model="memberForm.invitee" required></label>
-          <label>Role<select v-model="memberForm.role"><option v-for="role in ['admin','supervisor','agent','viewer']" :key="role" :value="role">{{ title(role) }}</option></select></label>
-          <button :disabled="busy">Create invitation</button>
-          <label v-if="invitationToken">Invitation token<input readonly :value="invitationToken"></label>
-        </form>
-        <ul class="panel list"><li v-for="member in members" :key="member.id">
-          <form class="inline-form" @input="dirty = true" @submit.prevent="changeMember(member,$event)">
-            <strong>{{ member.subject }}</strong>
-            <label>Role<select name="role" :value="member.role"><option v-for="role in ['admin','supervisor','agent','viewer']" :key="role" :value="role">{{ title(role) }}</option></select></label>
-            <label class="check"><input name="active" type="checkbox" :checked="member.active" :disabled="!member.active"> Active</label>
-            <button class="secondary" :disabled="busy || !member.active">Save access</button>
+          </table></div>
+          <p v-else-if="records.length" class="empty">No {{ filter }} conversations right now.</p>
+          <p v-else-if="!error" class="empty">No conversations are available. {{ current.role === 'agent' ? 'Nothing is assigned to you yet.' : '' }}</p>
+        </template>
+
+        <template v-else-if="section === 'exports'">
+          <ul v-if="reports.length" class="rows bleed">
+            <li v-for="report in reports" :key="report.id">
+              <span class="row-main"><strong>Conversation totals</strong><span class="mono">#{{ report.id.slice(0,8) }}</span></span>
+              <span class="status" :class="'is-' + report.status">{{ title(report.status) }}</span>
+              <a v-if="report.status === 'ready'" class="text-action" :href="path('exports/' + report.id + '/download')" download>Download CSV</a>
+              <span v-else class="muted row-action">{{ report.status === 'queued' ? 'Generating' : 'Request again' }}</span>
+            </li>
+          </ul>
+          <p v-else-if="!error" class="empty">No reports yet. Request one to get a CSV of conversation totals by status.</p>
+        </template>
+
+        <template v-else-if="section === 'calls' && floor && floorStats">
+          <div v-if="floor.me" class="my-status">
+            <div>
+              <p class="label-sm">Your status</p>
+              <p class="my-state"><span class="state" :class="'st-' + floor.me.state">{{ stateLabels[floor.me.state] }}</span><span class="muted">{{ clock(since(floor.me.since)) }}</span></p>
+            </div>
+            <div class="filters" role="group" aria-label="Set your status">
+              <button v-for="state in ['available','break','training','offline']" :key="state" type="button" class="filter"
+                :aria-pressed="floor.me.state === state" :disabled="busy || floor.me.onCall" @click="setMyState(state)">{{ stateLabels[state] }}</button>
+            </div>
+            <p v-if="floor.me.onCall" class="muted small-text">You can change your status after this call.</p>
+          </div>
+
+          <dl class="kpis six">
+            <div class="kpi"><dt>Live calls</dt><dd>{{ floorStats.talking }}</dd><span class="kpi-note">{{ floorStats.humans.filter((a) => a.state === 'available').length }} humans free</span></div>
+            <div class="kpi" :class="{ 'kpi-open': floorStats.waiting }"><dt>Waiting</dt><dd>{{ floorStats.waiting }}</dd><span class="kpi-note">longest {{ clock(floorStats.longest) }}</span></div>
+            <div class="kpi"><dt>Service level</dt><dd>{{ floorStats.serviceLevel ?? '–' }}<small v-if="floorStats.serviceLevel !== null">%</small></dd><span class="kpi-note">answered in 20s</span></div>
+            <div class="kpi"><dt>Handled by AI</dt><dd>{{ floorStats.aiShare ?? '–' }}<small v-if="floorStats.aiShare !== null">%</small></dd><span class="kpi-note">{{ floor.totals.ai }} of {{ floor.totals.answered }} answered</span></div>
+            <div class="kpi"><dt>Inbound · Outbound</dt><dd>{{ floor.totals.inbound }}<small> · {{ floor.totals.outbound }}</small></dd><span class="kpi-note">last 12 hours</span></div>
+            <div class="kpi"><dt>Abandoned</dt><dd>{{ floorStats.abandonRate ?? '–' }}<small v-if="floorStats.abandonRate !== null">%</small></dd><span class="kpi-note">avg talk {{ clock(floor.totals.averageTalk) }}</span></div>
+          </dl>
+
+          <div class="block-head section-gap"><h2>{{ current.role === 'agent' ? 'Your live calls' : 'Live calls' }}</h2><span>{{ floor.calls.length }} on the floor</span></div>
+          <div v-if="floor.calls.length" class="table-wrap bleed"><table class="calls-table">
+            <thead><tr><th scope="col">Call</th><th scope="col">Queue</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col" class="numeric">Time</th><th v-if="current.permissions.includes('barge')" scope="col"><span class="sr-only">Barge</span></th></tr></thead>
+            <tbody><tr v-for="call in floor.calls" :key="call.id">
+              <td><span class="direction" :class="call.direction"><Icon :name="call.direction" />{{ title(call.direction) }}</span><span class="meta mono">{{ call.customer }}</span></td>
+              <td><span class="queue-tag">{{ call.queue }}</span></td>
+              <td>
+                <span v-if="call.agent" class="agent-cell"><span class="kind" :class="'kind-' + call.kind" role="img" tabindex="0" :aria-label="call.kind === 'ai' ? 'AI agent' : 'Human agent'" :data-tip="call.kind === 'ai' ? 'AI agent' : 'Human agent'"><Icon :name="call.kind ?? 'human'" /></span>{{ call.agent }}</span>
+                <span v-else class="muted">In queue</span>
+              </td>
+              <td><span class="status" :class="'call-' + call.status">{{ callLabels[call.status] ?? title(call.status) }}</span><span v-if="call.bargedBy" class="meta barged"><Icon name="human" />{{ call.barging ? 'You joined' : call.bargedBy + ' joined' }}</span></td>
+              <td class="numeric mono">{{ clock(since(call.status === 'queued' ? call.createdAt : call.status === 'wrap_up' ? call.endedAt : call.answeredAt ?? call.createdAt)) }}</td>
+              <td v-if="current.permissions.includes('barge')" class="numeric barge-cell">
+                <button v-if="call.barging" class="ghost small" type="button" :disabled="busy" @click="bargeCall(call, false)">Leave</button>
+                <button v-else-if="call.canBarge" class="barge small" type="button" :disabled="busy" :aria-label="'Barge into call with ' + call.agent" @click="bargeCall(call, true)"><Icon name="calls" />Barge</button>
+              </td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No live calls right now.</p>
+
+          <div class="split">
+            <section class="block" aria-labelledby="call-queues">
+              <div class="block-head"><h2 id="call-queues">Queues</h2><span>last 12 hours</span></div>
+              <div class="table-wrap"><table class="legend queue-stats">
+                <thead><tr><th scope="col">Queue</th><th scope="col" class="numeric">Waiting</th><th scope="col" class="numeric">Longest</th><th scope="col" class="numeric">Live</th><th scope="col" class="numeric">SLA</th><th scope="col" class="numeric">Avg wait</th><th scope="col" class="numeric">Abandoned</th></tr></thead>
+                <tbody><tr v-for="queue in floor.queues" :key="queue.name">
+                  <td>{{ queue.name }}</td>
+                  <td class="numeric"><strong :class="{ 'text-signal': queue.waiting }">{{ queue.waiting }}</strong></td>
+                  <td class="numeric mono">{{ queue.waiting ? clock(queue.longestWait) : '–' }}</td>
+                  <td class="numeric">{{ queue.active }}</td>
+                  <td class="numeric">{{ pct(queue.withinTarget, queue.answered) ?? '–' }}{{ queue.answered ? '%' : '' }}</td>
+                  <td class="numeric mono">{{ clock(queue.averageWait) }}</td>
+                  <td class="numeric">{{ queue.abandoned }}</td>
+                </tr></tbody>
+              </table></div>
+            </section>
+            <section class="block" aria-labelledby="call-agents">
+              <div class="block-head"><h2 id="call-agents">Agents</h2><span>{{ floorStats.humans.length }} human · {{ floorStats.bots.length }} AI</span></div>
+              <ul class="agent-list">
+                <li v-for="agent in floor.agents" :key="agent.id">
+                  <span class="agent-avatar" :class="'kind-' + agent.kind" aria-hidden="true"><Icon v-if="agent.kind === 'ai'" name="ai" /><template v-else>{{ agent.name.slice(0,1).toUpperCase() }}</template></span>
+                  <span class="agent-name"><strong>{{ agent.name }}</strong><span class="muted">{{ agent.kind === 'ai' ? 'AI · ' + agent.detail : 'Human agent' }}</span></span>
+                  <span class="state" :class="'st-' + agent.state">{{ stateLabels[agent.state] ?? agent.state }}</span>
+                  <span class="mono muted agent-time">{{ agent.since ? clock(since(agent.since)) : '' }}</span>
+                </li>
+              </ul>
+            </section>
+          </div>
+        </template>
+
+        <template v-else-if="section === 'quality'">
+          <dl class="kpis six">
+            <div class="kpi"><dt>{{ current.role === 'agent' ? 'Your average' : 'Team average' }}</dt><dd>{{ scoreAverage ?? '–' }}<small v-if="scoreAverage !== null">%</small></dd><span class="kpi-note">{{ evaluations.length }} scorecards</span></div>
+            <div v-for="key in criteria" :key="key" class="kpi"><dt>{{ title(key) }}</dt><dd>{{ criterionAverage(key) }}<small>/5</small></dd><span class="kpi-note">average</span></div>
+          </dl>
+
+          <section v-if="current.permissions.includes('evaluate')" class="block" aria-labelledby="to-score">
+            <div class="block-head"><h2 id="to-score">Ready to score</h2><span>{{ reviewables.length }} closed {{ reviewables.length === 1 ? 'conversation' : 'conversations' }}</span></div>
+            <ul v-if="reviewables.length" class="rows">
+              <li v-for="item in reviewables" :key="item.id" :class="{ open: scoring === item.id }">
+                <span class="row-main"><span><strong>{{ item.subject }}</strong><span class="meta"><span>{{ item.agent }}</span><span>{{ item.queue }}</span><span>{{ title(item.channel) }}</span><span v-if="item.handleSeconds" class="mono">{{ clock(item.handleSeconds) }}</span></span></span></span>
+                <button v-if="scoring !== item.id" class="ghost small" type="button" @click="startScoring(item)">Score</button>
+                <form v-else class="scorecard" @input="dirty = true" @submit.prevent="submitScore(item)">
+                  <fieldset v-for="key in criteria" :key="key" class="criterion">
+                    <legend>{{ title(key) }}</legend>
+                    <div class="filters">
+                      <label v-for="value in 5" :key="value" class="filter pick" :class="{ chosen: scoreForm[key] === value }">
+                        <input v-model.number="scoreForm[key]" class="sr-only" type="radio" :name="item.id + key" :value="value">{{ value }}
+                      </label>
+                    </div>
+                  </fieldset>
+                  <label class="notes">Notes for the agent<textarea v-model="scoreForm.notes" maxlength="1000" rows="2"></textarea></label>
+                  <div class="actions"><button class="primary" :disabled="busy">Save scorecard</button><button class="ghost" type="button" @click="scoring = ''; dirty = false">Cancel</button></div>
+                </form>
+              </li>
+            </ul>
+            <p v-else class="empty">Every closed conversation has a scorecard.</p>
+          </section>
+
+          <div class="block-head section-gap"><h2>{{ current.role === 'agent' ? 'Your scorecards' : 'Scorecards' }}</h2><span>latest first</span></div>
+          <div v-if="evaluations.length" class="table-wrap bleed"><table class="inbox">
+            <thead><tr><th scope="col">Conversation</th><th v-if="current.role !== 'agent'" scope="col">Agent</th><th scope="col" class="hide-sm">Breakdown</th><th scope="col" class="hide-sm">Reviewer</th><th scope="col" class="numeric">Score</th></tr></thead>
+            <tbody><tr v-for="item in evaluations" :key="item.id">
+              <td><span class="subject">{{ item.subject }}</span><span class="meta"><span>{{ item.queue }}</span><span>{{ ago(item.createdAt) }}</span></span><span v-if="item.notes" class="note">“{{ item.notes }}”</span></td>
+              <td v-if="current.role !== 'agent'">{{ item.agent }}</td>
+              <td class="hide-sm"><span class="breakdown"><span v-for="key in criteria" :key="key" :title="title(key) + ': ' + item[key] + '/5'"><i :style="{ height: item[key] * 20 + '%' }"></i></span></span></td>
+              <td class="hide-sm muted">{{ item.reviewer }}</td>
+              <td class="numeric"><span class="status" :class="band(item.score)">{{ item.score }}%</span></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No scorecards yet.</p>
+        </template>
+
+        <template v-else-if="section === 'contacts'">
+          <form v-if="creating" class="campaign-form" @input="dirty = true" @submit.prevent="createContact">
+            <div class="form-grid">
+              <label>Full name<input v-model="contactForm.name" required maxlength="120" autocomplete="off"></label>
+              <label>Phone<input v-model="contactForm.phone" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-0142"></label>
+              <label>Email <span class="hint">optional</span><input v-model="contactForm.email" type="email" maxlength="254"></label>
+              <label>Company <span class="hint">optional</span><input v-model="contactForm.company" maxlength="120"></label>
+              <label>Job title <span class="hint">optional</span><input v-model="contactForm.title" maxlength="120"></label>
+              <label>Segment<select v-model="contactForm.segment"><option v-for="(text, key) in segmentLabels" :key="key" :value="key">{{ text }}</option></select></label>
+            </div>
+            <div class="actions"><button class="primary" :disabled="busy">Add contact</button><button class="ghost" type="button" @click="creating = false; dirty = false">Cancel</button></div>
           </form>
-        </li></ul>
-      </template>
-    </main>
+          <div class="toolbar">
+            <label class="search"><span class="sr-only">Search contacts</span><input v-model="crmSearch" type="search" placeholder="Search name or company"></label>
+            <div class="filters" role="group" aria-label="Segment">
+              <button v-for="key in (['all', 'consumer', 'small_business', 'enterprise'] as const)" :key="key" type="button" class="filter" :aria-pressed="segmentFilter === key" @click="segmentFilter = key">{{ key === 'all' ? 'All' : segmentLabels[key] }}</button>
+            </div>
+          </div>
+          <div v-if="contactPick.length" class="bulk-bar" role="region" aria-label="Selected contacts">
+            <span><strong>{{ contactPick.length }}</strong> selected</span>
+            <label><span class="sr-only">Campaign</span><select v-model="addTarget"><option value="" disabled>Choose an outbound campaign</option><option v-for="item in addableCampaigns" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
+            <button class="primary small" type="button" :disabled="busy || !addTarget" @click="addContactsTo(addTarget, contactPick, addableCampaigns.find((item) => item.id === addTarget)?.name ?? 'the campaign')">Add to campaign</button>
+            <button class="ghost small" type="button" @click="contactPick = []">Clear</button>
+          </div>
+          <div v-if="shownPeople.length" class="table-wrap bleed"><table class="inbox">
+            <thead><tr><th v-if="addableCampaigns.length" scope="col" class="check-col"><span class="sr-only">Select</span></th><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm">Segment</th><th scope="col" class="hide-sm">Owner</th><th scope="col">Lead</th><th scope="col" class="status-col">Calling</th></tr></thead>
+            <tbody><tr v-for="item in shownPeople" :key="item.id" :class="{ inactive: item.doNotCall }">
+              <td v-if="addableCampaigns.length" class="check-col"><input v-model="contactPick" type="checkbox" :value="item.id" :disabled="item.doNotCall" :aria-label="'Select ' + item.name"></td>
+              <td><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span><span v-if="item.title" class="hide-sm">{{ item.title }}</span><span v-if="item.email" class="hide-sm">{{ item.email }}</span></span></td>
+              <td class="mono hide-sm nowrap">{{ item.phone }}</td>
+              <td class="hide-sm"><span class="queue-tag">{{ segmentLabels[item.segment] }}</span></td>
+              <td class="hide-sm muted">{{ item.owner ?? '–' }}</td>
+              <td><span v-if="item.leadStatus" class="status" :class="'lead-' + item.leadStatus">{{ leadLabels[item.leadStatus] }}</span>
+                <button v-else-if="crmCanManage && !item.doNotCall" class="ghost small" type="button" :disabled="busy" @click="makeLead(item)">Make lead</button>
+                <span v-else class="muted">–</span></td>
+              <td v-if="crmCanManage" class="cell-select with-dot" :class="item.doNotCall ? 'ink-open' : 'ink-closed'">
+                <select :value="item.doNotCall ? 'dnc' : 'ok'" :disabled="busy" :aria-label="'Calling preference for ' + item.name" @change="setCallable(item, $event)">
+                  <option value="ok">Callable</option><option value="dnc">Do not call</option>
+                </select></td>
+              <td v-else><span class="status" :class="item.doNotCall ? 'lead-lost' : 'lead-qualified'">{{ item.doNotCall ? 'Do not call' : 'Callable' }}</span></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">{{ people.length ? 'No contacts match.' : 'No contacts yet.' }}</p>
+        </template>
+
+        <template v-else-if="section === 'prospecting'">
+          <div class="block-head"><h2>Prospect lists</h2><span>{{ prospectLists.length }} lists</span></div>
+          <div v-if="prospectLists.length" class="table-wrap bleed"><table class="inbox">
+            <thead><tr><th scope="col">List</th><th scope="col" class="numeric">Callable</th><th scope="col" class="numeric hide-sm">Leads</th><th scope="col" class="numeric hide-sm">Campaigns</th><th v-if="crmCanManage" scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody><tr v-for="list in prospectLists" :key="list.id">
+              <td><span class="subject">{{ list.name }}</span><span class="meta"><span>{{ list.people }} people</span><span class="hide-sm">{{ list.createdBy }}</span><span>{{ ago(list.createdAt) }}</span></span></td>
+              <td class="numeric">{{ list.callable }}</td>
+              <td class="numeric hide-sm">{{ list.leads }}</td>
+              <td class="numeric hide-sm">{{ list.campaigns }}</td>
+              <td v-if="crmCanManage" class="numeric barge-cell"><button class="ghost small" type="button" :disabled="busy" @click="generateLeads(list)">Generate leads</button></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No prospect lists yet.</p>
+
+          <template v-if="crmCanManage">
+            <div class="block-head section-gap"><h2>Build a list</h2><span>{{ prospects.length }} callable people without an open lead</span></div>
+            <form class="list-builder" @submit.prevent="createList">
+              <div class="toolbar">
+                <label class="search"><span class="sr-only">Search prospects</span><input v-model="crmSearch" type="search" placeholder="Search name or company"></label>
+                <div class="filters" role="group" aria-label="Segment">
+                  <button v-for="key in (['all', 'consumer', 'small_business', 'enterprise'] as const)" :key="key" type="button" class="filter" :aria-pressed="segmentFilter === key" @click="segmentFilter = key">{{ key === 'all' ? 'All' : segmentLabels[key] }}</button>
+                </div>
+              </div>
+              <div class="table-wrap bleed"><table class="inbox picker-table">
+                <thead><tr><th scope="col" class="check-col"><input type="checkbox" :checked="allPicked" :disabled="!shownProspects.length" aria-label="Select every shown person" @change="togglePickAll"></th><th scope="col">Person</th><th scope="col" class="hide-sm">Segment</th></tr></thead>
+                <tbody><tr v-for="item in shownProspects" :key="item.id">
+                  <td class="check-col"><input v-model="listForm.picked" type="checkbox" :value="item.id" :aria-label="'Add ' + item.name" @change="dirty = true"></td>
+                  <td><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span><span v-if="item.title">{{ item.title }}</span></span></td>
+                  <td class="hide-sm"><span class="queue-tag">{{ segmentLabels[item.segment] }}</span></td>
+                </tr></tbody>
+              </table></div>
+              <div class="list-save">
+                <label>List name<input v-model="listForm.name" required maxlength="80" placeholder="Dental offices, west region" @input="dirty = true"></label>
+                <button class="primary" :disabled="busy || !listForm.picked.length || listForm.picked.length > 300">Save list of {{ listForm.picked.length }}</button>
+              </div>
+            </form>
+          </template>
+        </template>
+
+        <template v-else-if="section === 'leads'">
+          <dl class="kpis">
+            <div class="kpi kpi-open"><dt>New</dt><dd>{{ leadCounts.new }}</dd><span class="kpi-note">not contacted yet</span></div>
+            <div class="kpi"><dt>Contacted</dt><dd>{{ leadCounts.contacted }}</dd><span class="kpi-note">reached by phone</span></div>
+            <div class="kpi"><dt>Qualified</dt><dd>{{ leadCounts.qualified }}</dd><span class="kpi-note">ready for an offer</span></div>
+            <div class="kpi"><dt>Converted</dt><dd>{{ leadCounts.converted }}</dd><span class="kpi-note">{{ leadCounts.converted + leadCounts.lost ? pct(leadCounts.converted, leadCounts.converted + leadCounts.lost) + '% of closed leads' : 'no closed leads yet' }}</span></div>
+          </dl>
+          <div class="filters section-gap" role="group" aria-label="Lead status">
+            <button type="button" class="filter" :aria-pressed="leadFilter === 'open'" @click="leadFilter = 'open'">Open <span>{{ leadCounts.new + leadCounts.contacted + leadCounts.qualified }}</span></button>
+            <button v-for="(text, key) in leadLabels" :key="key" type="button" class="filter" :aria-pressed="leadFilter === key" @click="leadFilter = key">{{ text }} <span>{{ leadCounts[key] }}</span></button>
+          </div>
+          <div v-if="shownLeads.length" class="table-wrap bleed"><table class="inbox">
+            <thead><tr><th scope="col">Person</th><th scope="col" class="hide-sm">Source</th><th scope="col" class="hide-sm">Owner</th><th scope="col" class="hide-sm">Updated</th><th scope="col" class="status-col">Status</th></tr></thead>
+            <tbody><tr v-for="lead in shownLeads" :key="lead.id">
+              <td><span class="subject">{{ lead.name }}</span><span class="meta"><span v-if="lead.company">{{ lead.company }}</span><span class="mono">{{ lead.phone }}</span></span></td>
+              <td class="hide-sm">{{ leadSources[lead.source] ?? lead.source }}<span v-if="lead.campaign" class="meta"><span>{{ lead.campaign }}</span></span></td>
+              <td class="hide-sm muted">{{ lead.owner ?? 'Unassigned' }}</td>
+              <td class="hide-sm muted">{{ ago(lead.updatedAt) }}</td>
+              <td v-if="crmCanManage && openLeads.includes(lead.status)" class="cell-select with-dot" :class="'lead-' + lead.status">
+                <select :value="lead.status" :disabled="busy" :aria-label="'Status of lead ' + lead.name" @change="setLeadStatus(lead, $event)">
+                  <option v-for="(text, key) in leadLabels" :key="key" :value="key">{{ text }}</option>
+                </select></td>
+              <td v-else><span class="status" :class="'lead-' + lead.status">{{ leadLabels[lead.status] }}</span></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No leads here.</p>
+        </template>
+
+        <template v-else-if="section === 'campaigns' && board && detail">
+          <div class="filters" role="group" aria-label="Campaign view">
+            <button v-for="tab in (['overview', 'contacts', 'team'] as const)" :key="tab" type="button" class="filter" :aria-pressed="campaignTab === tab" @click="campaignTab = tab">
+              {{ tab === 'overview' ? 'Overview' : tab === 'contacts' ? (detail.campaign.direction === 'outbound' ? `Contacts · ${detail.contacts.length}` : 'Contacts') : 'Team' }}</button>
+          </div>
+
+          <section class="panel" v-if="campaignTab === 'overview'">
+            <template v-for="stats in board.campaigns.filter((item) => item.id === detail!.campaign.id)" :key="stats.id">
+              <dl class="kpis">
+                <div class="kpi kpi-open"><dt>Live calls</dt><dd>{{ stats.live }}</dd><span class="kpi-note">{{ detail.campaign.direction === 'outbound' ? `of ${stats.pacing} lines` : 'ringing or talking now' }}</span></div>
+                <template v-if="detail.campaign.direction === 'outbound'">
+                  <div class="kpi"><dt>Reached</dt><dd>{{ stats.connected }}</dd><span class="kpi-note">{{ stats.connected + stats.noAnswer ? pct(stats.connected, stats.connected + stats.noAnswer) + '% of attempts' : 'no attempts yet' }}</span></div>
+                  <div class="kpi"><dt>Left to dial</dt><dd>{{ stats.pending + stats.dialing }}</dd><span class="kpi-note">of {{ stats.contacts }} contacts</span></div>
+                </template>
+                <template v-else>
+                  <div class="kpi"><dt>Answered</dt><dd>{{ stats.answered }}</dd><span class="kpi-note">of {{ stats.calls }} calls</span></div>
+                  <div class="kpi"><dt>Avg wait</dt><dd class="mono-num">{{ clock(stats.avgWait) }}</dd><span class="kpi-note">{{ pct(stats.abandoned, stats.calls) ?? 0 }}% abandoned</span></div>
+                </template>
+                <div class="kpi"><dt>Avg talk</dt><dd class="mono-num">{{ clock(stats.avgTalk) }}</dd><span class="kpi-note">{{ pct(stats.ai, stats.calls) ?? 0 }}% handled by AI</span></div>
+              </dl>
+            </template>
+            <dl class="facts section-gap">
+              <div><dt>Type</dt><dd>{{ detail.campaign.direction === 'inbound' ? 'Inbound: callers dial in and queue' : 'Outbound: dials contacts in bulk' }}</dd></div>
+              <div><dt>{{ detail.campaign.direction === 'inbound' ? 'Who answers' : 'Who dials' }}</dt><dd>{{ modeLabels[detail.campaign.direction][detail.campaign.agentMode] }}<template v-if="detail.campaign.aiAgent"> · {{ detail.campaign.aiAgent }}</template></dd></div>
+              <div v-if="detail.campaign.number"><dt>Number</dt><dd class="mono">{{ detail.campaign.number }}</dd></div>
+              <div v-if="detail.campaign.prospectList"><dt>Started from list</dt><dd>{{ detail.campaign.prospectList }}</dd></div>
+              <div><dt>Queue</dt><dd>{{ detail.campaign.queue }}</dd></div>
+              <div><dt>Manager</dt><dd>{{ detail.campaign.manager.name }}</dd></div>
+              <div><dt>Staffed by</dt><dd>{{ [...detail.options.teams.filter((team) => detail!.teams.includes(team.id)).map((team) => team.name), ...detail.agents.map((agent) => agent.name)].join(', ') || 'Any available agent' }}</dd></div>
+            </dl>
+          </section>
+
+          <section class="panel" v-else-if="campaignTab === 'contacts'">
+            <p v-if="detail.campaign.direction === 'inbound'" class="empty">Inbound campaigns receive calls on {{ detail.campaign.number }}, so there is no contact list to dial.</p>
+            <template v-else>
+              <div v-if="detail.contacts.length" class="table-wrap bleed"><table class="inbox">
+                <thead><tr><th scope="col">Person</th><th scope="col" class="hide-sm">Phone</th><th scope="col">Dialing</th><th scope="col" class="numeric hide-sm">Attempts</th><th scope="col" class="hide-sm">Lead</th></tr></thead>
+                <tbody><tr v-for="item in detail.contacts" :key="item.id">
+                  <td><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span></span></td>
+                  <td class="mono hide-sm">{{ item.phone }}</td>
+                  <td><span class="status" :class="'contact-' + item.status">{{ contactStatus[item.status] ?? item.status }}</span></td>
+                  <td class="numeric hide-sm">{{ item.attempts }}</td>
+                  <td class="hide-sm"><span v-if="item.leadStatus" class="status" :class="'lead-' + item.leadStatus">{{ leadLabels[item.leadStatus] }}</span><span v-else class="muted">–</span></td>
+                </tr></tbody>
+              </table></div>
+              <p v-else class="empty">No contacts on this campaign yet.</p>
+
+              <form v-if="detail.canEdit && detail.campaign.status !== 'completed' && current.permissions.includes('crm')" class="list-builder section-gap" @submit.prevent="addContactsTo(detail.campaign.id, contactPick, detail.campaign.name)">
+                <div class="block-head"><h2>Add from CRM contacts</h2><span>{{ addablePeople.length }} callable people not on this campaign</span></div>
+                <div class="toolbar">
+                  <label class="search"><span class="sr-only">Search contacts</span><input v-model="crmSearch" type="search" placeholder="Search name or company"></label>
+                  <button class="primary" :disabled="busy || !contactPick.length || contactPick.length > 300">Add {{ contactPick.length }} to campaign</button>
+                </div>
+                <div class="table-wrap bleed"><table class="inbox picker-table">
+                  <thead><tr><th scope="col" class="check-col"><span class="sr-only">Add</span></th><th scope="col">Person</th><th scope="col" class="hide-sm">Segment</th><th scope="col" class="hide-sm">Lead</th></tr></thead>
+                  <tbody><tr v-for="item in addablePeople" :key="item.id">
+                    <td class="check-col"><input v-model="contactPick" type="checkbox" :value="item.id" :aria-label="'Add ' + item.name"></td>
+                    <td><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span><span v-if="item.title">{{ item.title }}</span></span></td>
+                    <td class="hide-sm"><span class="queue-tag">{{ segmentLabels[item.segment] }}</span></td>
+                    <td class="hide-sm"><span v-if="item.leadStatus" class="status" :class="'lead-' + item.leadStatus">{{ leadLabels[item.leadStatus] }}</span><span v-else class="muted">–</span></td>
+                  </tr></tbody>
+                </table></div>
+              </form>
+            </template>
+          </section>
+
+          <section class="panel" v-else>
+            <form v-if="detail.canEdit" class="staffing" @input="dirty = true" @submit.prevent="saveTeam">
+              <label class="manager-pick">Campaign manager
+                <select v-model="teamForm.managerId" :disabled="!detail.canChangeManager"><option v-for="item in detail.options.managers" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+                <span v-if="!detail.canChangeManager" class="hint">Only an admin can hand a campaign to another manager.</span></label>
+              <fieldset>
+                <legend>Teams</legend>
+                <div class="choice-list">
+                  <label v-for="team in detail.options.teams" :key="team.id" class="choice"><input v-model="teamForm.teamIds" type="checkbox" :value="team.id"><span><strong>{{ team.name }}</strong><span class="hint">{{ team.members.join(', ') || 'No members' }}</span></span></label>
+                </div>
+                <button v-if="!newTeam.open" class="ghost small" type="button" @click="newTeam.open = true">New team</button>
+                <div v-else class="new-team">
+                  <label>Team name<input v-model="newTeam.name" maxlength="60" @input.stop></label>
+                  <div class="choice-list compact"><label v-for="agent in detail.options.agents" :key="agent.id" class="choice"><input v-model="newTeam.memberIds" type="checkbox" :value="agent.id" @input.stop><span>{{ agent.name }}</span></label></div>
+                  <div class="actions"><button class="ghost small" type="button" :disabled="busy || !newTeam.name.trim()" @click="createTeamAction">Create team</button><button class="ghost small" type="button" @click="newTeam.open = false">Cancel</button></div>
+                </div>
+              </fieldset>
+              <fieldset>
+                <legend>Individual agents</legend>
+                <div class="choice-list compact">
+                  <label v-for="agent in detail.options.agents" :key="agent.id" class="choice"><input v-model="teamForm.agentIds" type="checkbox" :value="agent.id"><span>{{ agent.name }}</span></label>
+                </div>
+              </fieldset>
+              <p class="hint">Human calls for this campaign go only to the agents and teams chosen here. With nobody chosen, any available agent can take them. AI agents are not affected.</p>
+              <div class="actions"><button class="primary" :disabled="busy">Save staffing</button></div>
+            </form>
+            <dl v-else class="facts">
+              <div><dt>Manager</dt><dd>{{ detail.campaign.manager.name }}</dd></div>
+              <div><dt>Teams</dt><dd>{{ detail.options.teams.filter((team) => detail!.teams.includes(team.id)).map((team) => `${team.name} (${team.members.join(', ')})`).join('; ') || 'None' }}</dd></div>
+              <div><dt>Agents</dt><dd>{{ detail.agents.map((agent) => agent.name).join(', ') || 'None' }}</dd></div>
+            </dl>
+          </section>
+        </template>
+
+        <template v-else-if="section === 'campaigns' && board">
+          <form v-if="creating" class="campaign-form" @input="dirty = true" @submit.prevent="createCampaign">
+            <fieldset class="direction-pick">
+              <legend>Campaign type</legend>
+              <label :class="{ chosen: campaignForm.direction === 'inbound' }"><input v-model="campaignForm.direction" class="sr-only" type="radio" value="inbound" @change="campaignForm.agentMode = 'blended'">
+                <span class="direction-title"><Icon name="inbound" />Inbound</span><span class="direction-note">Callers dial your number and wait in a queue. Nothing is dialed out.</span></label>
+              <label :class="{ chosen: campaignForm.direction === 'outbound' }"><input v-model="campaignForm.direction" class="sr-only" type="radio" value="outbound" @change="campaignForm.agentMode = 'ai'">
+                <span class="direction-title"><Icon name="outbound" />Outbound</span><span class="direction-note">Agents call a contact list in bulk, at the pace you set.</span></label>
+            </fieldset>
+            <div class="form-grid">
+              <label>Campaign name<input v-model="campaignForm.name" required maxlength="80" :placeholder="campaignForm.direction === 'inbound' ? 'Billing hotline' : 'Plan renewal reminders'"></label>
+              <label>{{ campaignForm.direction === 'inbound' ? 'Queue that answers' : 'Report under queue' }}
+                <select v-model="campaignForm.queueId" required><option v-for="queue in board.queues" :key="queue.id" :value="queue.id">{{ queue.name }}</option></select></label>
+              <label v-if="campaignForm.direction === 'inbound'">Number callers dial<input v-model="campaignForm.number" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-2400"></label>
+              <label v-else>Lines at once<input v-model.number="campaignForm.pacing" required type="number" min="1" max="20"></label>
+            </div>
+            <fieldset class="mode-pick">
+              <legend>{{ campaignForm.direction === 'inbound' ? 'Who answers' : 'Who dials' }}</legend>
+              <div class="filters">
+                <label v-for="mode in (['ai', 'human', 'blended'] as const)" :key="mode" class="filter pick" :class="{ chosen: campaignForm.agentMode === mode }">
+                  <input v-model="campaignForm.agentMode" class="sr-only" type="radio" name="agent-mode" :value="mode">{{ modeLabels[campaignForm.direction][mode] }}
+                </label>
+              </div>
+            </fieldset>
+            <template v-if="campaignForm.direction === 'outbound'">
+              <label v-if="campaignForm.agentMode !== 'human'">AI agent that dials
+                <select v-model="campaignForm.aiAgentId" required><option v-for="bot in board.aiAgents" :key="bot.id" :value="bot.id">{{ bot.name }} · {{ bot.purpose }}</option></select></label>
+              <label>Who to call: a prospect list from the CRM
+                <select v-model="campaignForm.prospectListId" required><option v-for="item in board.prospectLists" :key="item.id" :value="item.id">{{ item.name }} · {{ item.callable }} callable</option></select>
+                <span class="hint">People marked do not call are left out. <a :href="'/workspaces/' + current.id + '/prospecting'" @click.prevent="navigate('/workspaces/' + current.id + '/prospecting')">Build a list in Prospecting</a></span></label>
+            </template>
+            <div class="actions"><button class="primary" :disabled="busy">Save as draft</button><button class="ghost" type="button" @click="creating = false; dirty = false">Cancel</button></div>
+          </form>
+
+          <dl class="kpis">
+            <div class="kpi"><dt>Running</dt><dd>{{ campaignTotals.running }}</dd><span class="kpi-note">of {{ board.campaigns.length }} campaigns</span></div>
+            <div class="kpi kpi-open"><dt>Live campaign calls</dt><dd>{{ campaignTotals.live }}</dd><span class="kpi-note">ringing or talking now</span></div>
+            <div class="kpi"><dt>Inbound answered</dt><dd>{{ campaignTotals.answered ?? '–' }}<small v-if="campaignTotals.answered !== null">%</small></dd><span class="kpi-note">{{ campaignTotals.received }} calls received</span></div>
+            <div class="kpi"><dt>Outbound reached</dt><dd>{{ campaignTotals.reached ?? '–' }}<small v-if="campaignTotals.reached !== null">%</small></dd><span class="kpi-note">{{ campaignTotals.attempted }} dialed · {{ campaignTotals.pending }} to go</span></div>
+          </dl>
+
+          <div class="block-head section-gap"><h2><Icon name="inbound" class="head-icon" />Inbound</h2><span>queues receive calls</span></div>
+          <div v-if="inboundCampaigns.length" class="table-wrap bleed"><table class="inbox campaigns">
+            <thead><tr><th scope="col">Campaign</th><th scope="col" class="hide-sm">Queue</th><th scope="col" class="hide-sm">Answered by</th><th scope="col" class="numeric">Answered</th><th scope="col" class="numeric hide-sm">Avg wait</th><th scope="col" class="numeric hide-sm">Abandoned</th><th scope="col" class="status-col">Status</th></tr></thead>
+            <tbody><tr v-for="item in inboundCampaigns" :key="item.id">
+              <td><a class="subject row-link" :href="campaignUrl(item.id)" @click.prevent="navigate(campaignUrl(item.id))">{{ item.name }}</a><span class="meta"><span class="mono">{{ item.number }}</span><span class="hide-sm">{{ item.manager }}</span><span class="hide-sm">{{ staffSummary(item) }}</span><span v-if="item.live" class="live-dot">{{ item.live }} live</span></span></td>
+              <td class="hide-sm"><span class="queue-tag">{{ item.queue }}</span></td>
+              <td class="hide-sm"><span class="mode-icons"><span v-if="item.agentMode !== 'human'" class="kind kind-ai" role="img" tabindex="0" aria-label="AI agents" data-tip="AI agents"><Icon name="ai" /></span><span v-if="item.agentMode !== 'ai'" class="kind kind-human" role="img" tabindex="0" aria-label="Human agents" data-tip="Human agents"><Icon name="human" /></span></span></td>
+              <td class="numeric">{{ item.answered }}<span class="muted"> / {{ item.calls }}</span></td>
+              <td class="numeric mono hide-sm">{{ clock(item.avgWait) }}</td>
+              <td class="numeric hide-sm">{{ pct(item.abandoned, item.calls) ?? '–' }}{{ item.calls ? '%' : '' }}</td>
+              <td v-if="item.canEdit && nextStatus[item.status].length" class="cell-select with-dot" :class="'camp-' + item.status">
+                <select :value="item.status" :disabled="busy" :aria-label="'Status of ' + item.name" @change="setCampaignStatus(item, $event)">
+                  <option :value="item.status">{{ campaignStatus[item.status] }}</option>
+                  <option v-for="next in nextStatus[item.status]" :key="next" :value="next">{{ campaignStatus[next] }}</option>
+                </select></td>
+              <td v-else><span class="status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No inbound campaigns yet.</p>
+
+          <div class="block-head section-gap"><h2><Icon name="outbound" class="head-icon" />Outbound</h2><span>contact lists dialed in bulk</span></div>
+          <div v-if="outboundCampaigns.length" class="table-wrap bleed"><table class="inbox campaigns">
+            <thead><tr><th scope="col">Campaign</th><th scope="col">Progress</th><th scope="col" class="hide-sm">Dialed by</th><th scope="col" class="numeric hide-sm">Lines</th><th scope="col" class="numeric hide-sm">Avg talk</th><th scope="col" class="status-col">Status</th></tr></thead>
+            <tbody><tr v-for="item in outboundCampaigns" :key="item.id">
+              <td><a class="subject row-link" :href="campaignUrl(item.id)" @click.prevent="navigate(campaignUrl(item.id))">{{ item.name }}</a><span class="meta"><span>{{ modeLabels.outbound[item.agentMode] }}</span><span v-if="item.aiAgent" class="hide-sm">{{ item.aiAgent }}</span><span class="hide-sm">{{ item.manager }}</span><span v-if="item.agentMode !== 'ai'" class="hide-sm">{{ staffSummary(item) }}</span></span></td>
+              <td>
+                <span class="progress" role="img" :aria-label="`${item.connected} reached, ${item.noAnswer} no answer, ${item.dialing} dialing, ${item.pending} to dial`">
+                  <span class="p-connected" :style="{ flexGrow: item.connected }"></span><span class="p-dialing" :style="{ flexGrow: item.dialing }"></span><span class="p-missed" :style="{ flexGrow: item.noAnswer }"></span><span class="p-pending" :style="{ flexGrow: item.pending }"></span>
+                </span>
+                <span class="meta"><span class="hide-sm">{{ item.connected }} reached</span><span class="hide-sm">{{ item.noAnswer }} no answer</span><span>{{ item.pending + item.dialing }} of {{ item.contacts }} left</span></span>
+              </td>
+              <td class="hide-sm"><span class="mode-icons"><span v-if="item.agentMode !== 'human'" class="kind kind-ai" role="img" tabindex="0" aria-label="AI dialer" data-tip="AI dialer"><Icon name="ai" /></span><span v-if="item.agentMode !== 'ai'" class="kind kind-human" role="img" tabindex="0" aria-label="Human agents" data-tip="Human agents"><Icon name="human" /></span></span></td>
+              <td class="numeric hide-sm"><span :class="{ 'live-dot': item.live }">{{ item.live }}</span><span class="muted"> / {{ item.pacing }}</span></td>
+              <td class="numeric mono hide-sm">{{ clock(item.avgTalk) }}</td>
+              <td v-if="item.canEdit && nextStatus[item.status].length" class="cell-select with-dot" :class="'camp-' + item.status">
+                <select :value="item.status" :disabled="busy" :aria-label="'Status of ' + item.name" @change="setCampaignStatus(item, $event)">
+                  <option :value="item.status">{{ campaignStatus[item.status] }}</option>
+                  <option v-for="next in nextStatus[item.status]" :key="next" :value="next">{{ campaignStatus[next] }}</option>
+                </select></td>
+              <td v-else><span class="status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No outbound campaigns yet.</p>
+        </template>
+
+        <template v-else-if="section === 'performance'">
+          <dl class="kpis">
+            <div class="kpi"><dt>Handled</dt><dd>{{ teamTotals.handled }}</dd><span class="kpi-note">assigned conversations</span></div>
+            <div class="kpi"><dt>Resolution</dt><dd>{{ teamTotals.resolution ?? '–' }}<small v-if="teamTotals.resolution !== null">%</small></dd><span class="kpi-note">closed share</span></div>
+            <div class="kpi"><dt>Avg handle time</dt><dd class="mono-num">{{ clock(teamTotals.handle) }}</dd><span class="kpi-note">per closed conversation</span></div>
+            <div class="kpi"><dt>Quality</dt><dd>{{ teamTotals.score ?? '–' }}<small v-if="teamTotals.score !== null">%</small></dd><span class="kpi-note">average scorecard</span></div>
+          </dl>
+          <div class="block-head section-gap"><h2>Agents</h2><span>{{ team.length }} people</span></div>
+          <div v-if="team.length" class="table-wrap bleed"><table class="inbox">
+            <thead><tr><th scope="col">Agent</th><th scope="col" class="hide-sm">Now</th><th scope="col" class="numeric">Handled</th><th scope="col" class="numeric hide-sm">Resolution</th><th scope="col" class="numeric hide-sm">Avg handle</th><th scope="col">Quality</th></tr></thead>
+            <tbody><tr v-for="row in team" :key="row.id">
+              <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ row.subject.slice(0,1).toUpperCase() }}</span><strong>{{ row.subject }}</strong></span></td>
+              <td class="hide-sm"><span class="state" :class="'st-' + row.state">{{ stateLabels[row.state] ?? row.state }}</span></td>
+              <td class="numeric">{{ row.handled }}</td>
+              <td class="numeric hide-sm">{{ pct(row.closed, row.handled) ?? '–' }}{{ row.handled ? '%' : '' }}</td>
+              <td class="numeric mono hide-sm">{{ clock(row.handleSeconds) }}</td>
+              <td><span v-if="row.score !== null" class="quality-cell"><span class="bar-track" aria-hidden="true"><span :class="band(row.score)" :style="{ width: row.score + '%' }"></span></span><span class="status" :class="band(row.score)">{{ row.score }}%</span><span class="muted hide-sm" :title="row.evaluations + ' scorecards'">{{ row.evaluations }}</span></span><span v-else class="muted">Not scored</span></td>
+            </tr></tbody>
+          </table></div>
+          <p v-else class="empty">No agents in this workspace yet.</p>
+        </template>
+
+        <template v-else-if="section === 'members'">
+          <div class="seat-meter">
+            <p><strong>{{ activeSeats }}</strong> of {{ current.seats }} seats in use</p>
+            <span class="bar-track" aria-hidden="true"><span :style="{ width: Math.min(100, activeSeats / current.seats * 100) + '%' }"></span></span>
+          </div>
+          <div class="cards">
+            <form class="card" @input="dirty = true" @submit.prevent="saveSettings">
+              <h2>Workspace</h2>
+              <label>Workspace name<input v-model="workspaceName" maxlength="100" required></label>
+              <button class="ghost" :disabled="busy">Save name</button>
+            </form>
+            <form class="card" @input="dirty = true" @submit.prevent="issueInvite(false)">
+              <h2>Invite a member</h2>
+              <div class="pair">
+                <label>Demo username<input v-model="memberForm.invitee" required spellcheck="false"></label>
+                <label>Role<select v-model="memberForm.role"><option v-for="role in roleOptions" :key="role" :value="role">{{ roleLabel(role) }}</option></select></label>
+              </div>
+              <button class="primary" :disabled="busy">Create invitation</button>
+              <label v-if="invitationToken">Invitation token<input class="mono" readonly :value="invitationToken" @focus="($event.target as HTMLInputElement).select()"></label>
+            </form>
+          </div>
+          <div class="block-head section-gap"><h2 id="member-list">People</h2><span>{{ members.length }} total</span></div>
+          <div class="table-wrap bleed"><table class="inbox members-table" aria-labelledby="member-list">
+            <thead><tr><th scope="col">Member</th><th scope="col">Role</th><th scope="col">Access</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody><tr v-for="member in members" :key="member.id" :class="{ inactive: !member.active }">
+              <td>
+                <form :id="'member-' + member.id" @input="dirty = true" @submit.prevent="changeMember(member,$event)"></form>
+                <span class="row-main"><span class="avatar" aria-hidden="true">{{ member.subject.slice(0,1).toUpperCase() }}</span><strong>{{ member.subject }}</strong><span v-if="member.id === person?.id" class="muted">You</span></span>
+              </td>
+              <td class="cell-select"><select name="role" :form="'member-' + member.id" :aria-label="'Role for ' + member.subject" :value="member.role" @change="dirty = true"><option v-for="role in roleOptions" :key="role" :value="role">{{ roleLabel(role) }}</option></select></td>
+              <td><label class="check"><input name="active" type="checkbox" :form="'member-' + member.id" :checked="member.active" :disabled="!member.active" @change="dirty = true"> Active</label></td>
+              <td class="numeric"><button class="ghost small" :form="'member-' + member.id" :disabled="busy || !member.active">Save access</button></td>
+            </tr></tbody>
+          </table></div>
+        </template>
+      </main>
+    </div>
   </div>
 
-  <main v-else id="main" ref="main" tabindex="-1" class="standalone" :class="{ narrow: view === 'login' }">
-    <p v-if="view === 'loading'" role="status">Loading workspace…</p>
-    <template v-if="view === 'login'">
-      <h1>Sign in</h1><p class="subtitle">Use a local demo account to open your workspace.</p>
-      <form class="panel stack" @submit.prevent="login">
-        <label>Username<input v-model="signIn.user" autocomplete="username" required maxlength="100"></label>
-        <label>Password<input v-model="signIn.password" autocomplete="current-password" type="password" required maxlength="256"></label>
-        <button :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
-      </form>
-    </template>
-    <template v-if="view === 'select' || view === 'error'">
-      <h1>{{ view === 'error' ? 'Workspace unavailable' : 'Your workspaces' }}</h1>
-      <ul v-if="workspaces.length" class="panel list">
-        <li v-for="item in workspaces" :key="item.id"><a :href="'/workspaces/' + item.id + '/overview'" @click.prevent="navigate('/workspaces/' + item.id + '/overview')">{{ item.displayName }}</a>
-          <span>{{ item.available ? title(item.role) : 'Pending or suspended' }}</span></li>
-      </ul>
-      <p v-else-if="view === 'select'" class="subtitle">You have no workspace memberships.</p>
-      <div v-if="view === 'error'" class="actions"><button class="secondary" @click="route()">Retry</button><a href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a></div>
-      <a v-if="person?.platform.length" href="/platform" @click.prevent="navigate('/platform')">Open platform console</a>
-      <form v-if="person" class="panel inline-form" @input="dirty = true" @submit.prevent="acceptInvite">
-        <label>Invitation token<input v-model="invitation" required></label><button :disabled="busy">Accept invitation</button>
-      </form>
-    </template>
-    <template v-if="view === 'platform'">
-      <h1>Platform console</h1>
-      <div v-if="person?.platform.includes('provisioner')" class="platform-grid">
-        <form class="panel stack" @input="dirty = true" @submit.prevent="createTenant">
-          <h2>Create workspace</h2><label>Name<input v-model="provisionForm.name" required maxlength="100"></label>
-          <label>Slug<input v-model="provisionForm.slug" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64"></label>
-          <button :disabled="busy">Create workspace</button>
-        </form>
-        <form class="panel stack" @input="dirty = true" @submit.prevent="issueInvite(true)">
-          <h2>Invite first administrator</h2><label>Workspace ID<input v-model="bootstrapForm.tenant" required></label>
-          <label>Demo username<input v-model="bootstrapForm.invitee" required></label><button :disabled="busy">Create invitation</button>
-          <label v-if="invitationToken">Invitation token<input readonly :value="invitationToken"></label>
-          <button v-if="bootstrapId" class="secondary" :disabled="busy" type="button" @click="cancelInvitation">Cancel invitation</button>
-        </form>
+  <template v-else>
+    <header class="top">
+      <a class="wordmark" :href="person ? '/?choose=1' : '/'" @click.prevent="navigate(person ? '/?choose=1' : '/')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
+      <div v-if="person" class="top-actions">
+        <label v-if="workspaces.length" class="switcher compact">
+          <span class="sr-only">Switch workspace</span>
+          <select :value="''" @change="navigate('/workspaces/' + ($event.target as HTMLSelectElement).value + '/overview')">
+            <option value="" disabled>Choose workspace</option>
+            <option v-for="item in workspaces" :key="item.id" :value="item.id">{{ item.displayName }}</option>
+          </select>
+          <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
+        </label>
+        <span class="muted hide-sm">{{ person.subject }}</span>
+        <button class="ghost" type="button" :disabled="busy" @click="logout">Sign out</button>
       </div>
-      <template v-if="person?.platform.includes('subscription_admin')">
-        <h2>Subscriptions</h2>
-        <ul class="panel list"><li v-for="item in catalog" :key="item.id">
-          <form class="inline-form" @input="dirty = true" @submit.prevent="changeSubscription(item,$event)">
-            <strong>{{ item.displayName }}</strong>
-            <label>Plan<select name="plan" :value="item.plan ?? 'starter'"><option v-for="plan in ['starter','professional','enterprise']" :key="plan" :value="plan">{{ title(plan) }}</option></select></label>
-            <label>Status<select name="status" :value="item.status ?? 'active'"><option value="active">Active</option><option value="suspended">Suspended</option></select></label>
-            <button class="secondary" :disabled="busy">Save subscription</button>
+    </header>
+
+    <main id="main" ref="main" tabindex="-1" class="standalone">
+      <div v-if="view === 'loading'" class="skeleton" role="status"><span class="sr-only">Loading workspace…</span><i></i><i></i><i></i></div>
+
+      <template v-if="view === 'select' || view === 'error'">
+        <div class="page-head">
+          <div>
+            <h1>{{ view === 'error' ? 'Workspace unavailable' : 'Your workspaces' }}</h1>
+            <p class="subtitle">{{ view === 'error' ? 'This page is outside what your account can open right now. Choose a workspace you can access.' : workspaces.length ? 'Pick where you are working. Each workspace has its own role, plan and data.' : 'You are not a member of any workspace yet.' }}</p>
+          </div>
+          <div v-if="view === 'error'" class="actions"><button class="ghost" @click="route()">Retry</button><a class="text-action" href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a></div>
+        </div>
+        <ul v-if="workspaces.length" class="tiles">
+          <li v-for="item in workspaces" :key="item.id">
+            <a class="tile" :class="{ off: !item.available }" :href="'/workspaces/' + item.id + '/overview'" @click.prevent="navigate('/workspaces/' + item.id + '/overview')">
+              <span class="chip-mono large" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span>
+              <span class="tile-name">{{ item.displayName }}</span>
+              <span class="tile-meta">{{ item.available ? title(item.role) : 'Pending or suspended' }}</span>
+            </a>
+          </li>
+        </ul>
+        <div class="cards">
+          <form v-if="person" class="card" @input="dirty = true" @submit.prevent="acceptInvite">
+            <h2>Have an invitation?</h2>
+            <label>Invitation token<input v-model="invitation" class="mono" required spellcheck="false"></label>
+            <button class="primary" :disabled="busy">Accept invitation</button>
           </form>
-        </li></ul>
+          <div v-if="person?.platform.length" class="card">
+            <h2>Platform staff</h2>
+            <p class="muted">{{ person.platform.map((item) => platformLabels[item] ?? item).join(', ') }}</p>
+            <a class="text-action" href="/platform" @click.prevent="navigate('/platform')">Open platform console <Icon name="arrow" /></a>
+          </div>
+        </div>
       </template>
-      <template v-if="person?.platform.includes('platform_admin')">
-        <h2>Platform grants</h2>
-        <form class="panel inline-form" @input="dirty = true" @submit.prevent="changeGrant">
-          <label>Demo username<input v-model="grantForm.user" required></label>
-          <label>Grant<select v-model="grantForm.role"><option value="provisioner">Tenant Provisioner</option><option value="subscription_admin">Subscription Administrator</option><option value="platform_admin">Platform Administrator</option></select></label>
-          <label class="check"><input v-model="grantForm.active" type="checkbox"> Active</label>
-          <button :disabled="busy">Save grant</button>
-        </form>
-        <ul class="panel list"><li v-for="grant in grants" :key="grant.subject + grant.role">
-          <strong>{{ grant.subject }}</strong><span>{{ grant.role.replaceAll('_',' ') }} · {{ grant.active ? 'Active' : 'Inactive' }}</span>
-        </li></ul>
+
+      <template v-if="view === 'platform'">
+        <div class="page-head">
+          <div><h1>Platform console</h1><p class="subtitle">Platform actions never grant access to a workspace's data.</p></div>
+          <a class="text-action" href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a>
+        </div>
+        <div v-if="person?.platform.includes('provisioner')" class="cards">
+          <form class="card" @input="dirty = true" @submit.prevent="createTenant">
+            <h2>Create workspace</h2>
+            <label>Name<input v-model="provisionForm.name" required maxlength="100"></label>
+            <label>Slug<input v-model="provisionForm.slug" class="mono" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" spellcheck="false"></label>
+            <button class="primary" :disabled="busy">Create workspace</button>
+          </form>
+          <form class="card" @input="dirty = true" @submit.prevent="issueInvite(true)">
+            <h2>Invite first administrator</h2>
+            <label>Workspace ID<input v-model="bootstrapForm.tenant" class="mono" required spellcheck="false"></label>
+            <label>Demo username<input v-model="bootstrapForm.invitee" required spellcheck="false"></label>
+            <button class="primary" :disabled="busy">Create invitation</button>
+            <label v-if="invitationToken">Invitation token<input class="mono" readonly :value="invitationToken" @focus="($event.target as HTMLInputElement).select()"></label>
+            <button v-if="bootstrapId" class="ghost" :disabled="busy" type="button" @click="cancelInvitation">Cancel invitation</button>
+          </form>
+        </div>
+        <section v-if="person?.platform.includes('subscription_admin')" class="block" aria-labelledby="subscriptions">
+          <div class="block-head"><h2 id="subscriptions">Subscriptions</h2><span>{{ catalog.length }} workspaces</span></div>
+          <div class="table-wrap"><table class="inbox">
+            <thead><tr><th scope="col">Workspace</th><th scope="col">Plan</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody><tr v-for="item in catalog" :key="item.id">
+              <td>
+                <form :id="'subscription-' + item.id" @input="dirty = true" @submit.prevent="changeSubscription(item,$event)"></form>
+                <span class="row-main"><span class="chip-mono" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span><strong>{{ item.displayName }}</strong></span>
+              </td>
+              <td class="cell-select"><select name="plan" :form="'subscription-' + item.id" :aria-label="'Plan for ' + item.displayName" :value="item.plan ?? 'starter'" @change="dirty = true"><option v-for="plan in ['starter','professional','enterprise']" :key="plan" :value="plan">{{ title(plan) }}</option></select></td>
+              <td class="cell-select"><select name="status" :form="'subscription-' + item.id" :aria-label="'Status for ' + item.displayName" :value="item.status ?? 'active'" @change="dirty = true"><option value="active">Active</option><option value="suspended">Suspended</option></select></td>
+              <td class="numeric"><button class="ghost small" :form="'subscription-' + item.id" :disabled="busy">Save subscription</button></td>
+            </tr></tbody>
+          </table></div>
+        </section>
+        <section v-if="person?.platform.includes('platform_admin')" class="block" aria-labelledby="grants">
+          <div class="block-head"><h2 id="grants">Platform grants</h2><span>{{ grants.length }} grants</span></div>
+          <form class="card inline" @input="dirty = true" @submit.prevent="changeGrant">
+            <label>Demo username<input v-model="grantForm.user" required spellcheck="false"></label>
+            <label>Grant<select v-model="grantForm.role"><option value="provisioner">Tenant Provisioner</option><option value="subscription_admin">Subscription Administrator</option><option value="platform_admin">Platform Administrator</option></select></label>
+            <label class="check"><input v-model="grantForm.active" type="checkbox"> Active</label>
+            <button class="primary" :disabled="busy">Save grant</button>
+          </form>
+          <ul class="rows">
+            <li v-for="grant in grants" :key="grant.subject + grant.role">
+              <span class="row-main"><span class="avatar" aria-hidden="true">{{ grant.subject.slice(0,1).toUpperCase() }}</span><strong>{{ grant.subject }}</strong></span>
+              <span class="muted">{{ platformLabels[grant.role] ?? grant.role }}</span>
+              <span class="status" :class="grant.active ? 'is-ready' : 'is-canceled'">{{ grant.active ? 'Active' : 'Inactive' }}</span>
+            </li>
+          </ul>
+        </section>
       </template>
-      <a href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a>
-    </template>
-    <p v-if="error" class="alert" role="alert">{{ error }}</p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-  </main>
+
+      <p v-if="error && view !== 'loading'" class="alert" role="alert">{{ error }}</p>
+      <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    </main>
+  </template>
 </template>

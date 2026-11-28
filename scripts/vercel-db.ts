@@ -1,0 +1,52 @@
+// Runs during the Vercel build. When the project has a database (for example Neon added from Vercel's
+// Storage tab, which sets DATABASE_URL to the owner login), it applies migrations, creates or updates the
+// restricted dashboard_runtime login the app connects as, and seeds the demo once, on an empty database.
+// The seeded demo passwords are printed once, in that first build's log.
+import pg from 'pg';
+import { randomBytes } from 'node:crypto';
+import { passwordHash } from '../server/auth.ts';
+import { demoPassword, runtimePassword } from '../server/db.ts';
+
+const app = process.env.DATABASE_URL ?? process.env.POSTGRES_URL;
+const admin = process.env.DATABASE_ADMIN_URL ?? process.env.DATABASE_URL_UNPOOLED ?? process.env.POSTGRES_URL_NON_POOLING ?? app;
+if (!app || !admin) {
+  console.warn('vercel-db: no DATABASE_URL, so the database was not set up. Add a Postgres database to the project and redeploy.');
+  process.exit(0);
+}
+if (new URL(admin).username === 'dashboard_runtime') {
+  console.log('vercel-db: DATABASE_URL is the runtime login, so migrations are left to npm run db:migrate.');
+  process.exit(0);
+}
+const source = ['DATABASE_ADMIN_URL', 'DATABASE_URL_UNPOOLED', 'POSTGRES_URL_NON_POOLING', 'DATABASE_URL', 'POSTGRES_URL'].find((name) => process.env[name]);
+console.log(`vercel-db: setting up the database from ${source} on ${new URL(admin).hostname}`);
+process.env.DATABASE_ADMIN_URL = admin;
+process.env.RUNTIME_PASSWORD = runtimePassword(decodeURIComponent(new URL(app).password));
+await import('./migrate.ts');
+
+const db = new pg.Client({ connectionString: admin });
+await db.connect();
+const { rows: [{ users }] } = await db.query('SELECT count(*)::int AS users FROM dashboard.users');
+await db.end();
+if (users === 0) {
+  console.log('vercel-db: seeding the demo. On a public demo the per-account passwords below are replaced by the shared one.');
+  await import('./seed.ts');
+} else {
+  console.log('vercel-db: demo data already present, not re-seeding.');
+}
+// The function defaults DEMO_AUTH and DEMO_AUTH_PUBLIC to 1 (scripts/build-vercel.ts), so the build does too.
+const shared = demoPassword({ ...process.env, DEMO_AUTH: process.env.DEMO_AUTH ?? '1', DEMO_AUTH_PUBLIC: process.env.DEMO_AUTH_PUBLIC ?? '1' });
+if (shared) {
+  const owner = new pg.Client({ connectionString: admin });
+  await owner.connect();
+  try {
+    const { rows } = await owner.query('SELECT user_id FROM dashboard.demo_credentials');
+    for (const { user_id } of rows) {
+      const salt = randomBytes(16).toString('hex');
+      await owner.query('UPDATE dashboard.demo_credentials SET salt=$2, password_hash=$3 WHERE user_id=$1', [user_id, salt, await passwordHash(shared, salt)]);
+    }
+    console.log(`vercel-db: public demo, so all ${rows.length} demo accounts share the password the sign-in picker fills in.`);
+  } finally {
+    await owner.end();
+  }
+}
+console.log('vercel-db: database ready');

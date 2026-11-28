@@ -1,6 +1,6 @@
 import { hash, token } from './auth.ts';
 import { audit, enterControl, enterTenant, lockTenant, reject, type Actor, type Client } from './db.ts';
-import { context, isRole, platform, uuid } from './policy.ts';
+import { canExport, context, isRole, platform, uuid } from './policy.ts';
 
 export type Input = Record<string, unknown>;
 
@@ -159,7 +159,7 @@ export async function membership(db: Client, actor: Actor, tenant: string, user:
     if (!rowCount) reject(409, 'final_admin');
   }
   await db.query('UPDATE dashboard.memberships SET role=$3,active=$4 WHERE tenant_id=$1 AND user_id=$2', [tenant,user,role,active]);
-  if (!active || (role !== 'admin' && role !== 'supervisor')) await invalidateExports(db, tenant, user);
+  if (!active || !canExport(role)) await invalidateExports(db, tenant, user);
   await db.query("INSERT INTO dashboard.policy_changes (tenant_id,user_id,kind) VALUES ($1,$2,'membership')", [tenant,user]);
   await audit(db, actor.id, tenant, 'membership.change', correlation, user);
   return { updated: true };
