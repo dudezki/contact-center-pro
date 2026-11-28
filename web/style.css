@@ -186,7 +186,13 @@ nav a[aria-current] .icon { color: var(--signal); }
 .crumbs span:last-child { color: var(--ink); font-weight: 600; }
 .role-chip { display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; border: 1px solid var(--line); border-radius: 99px; background: var(--sunk); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
 .role-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--pine); }
-.content { padding: 28px var(--gutter) 48px; max-width: 1180px; outline: none; }
+/* The content area has no inline padding: each section sets its own, and tables run to the edges. */
+.content { padding: 28px 0 48px; outline: none; }
+.content > :not(.bleed) { margin-inline: var(--gutter); }
+.bleed { border-top: 1px solid var(--line); }
+.bleed th:first-child, .bleed td:first-child { padding-left: var(--gutter); }
+.bleed th:last-child, .bleed td:last-child { padding-right: var(--gutter); }
+.rows.bleed > li { padding-inline: var(--gutter); }
 .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
 
 .skeleton { display: grid; gap: 12px; max-width: 760px; }
@@ -240,7 +246,7 @@ th:first-child, td:first-child { padding-left: 0; }
 th:last-child, td:last-child { padding-right: 0; }
 .numeric { text-align: right; }
 .legend td { height: 44px; }
-.filters { display: inline-flex; gap: 2px; padding: 3px; margin-bottom: 16px; border-radius: 8px; background: #f1eee9; flex-wrap: wrap; }
+.filters { display: flex; width: fit-content; gap: 2px; padding: 3px; margin-bottom: 16px; border-radius: 8px; background: #f1eee9; flex-wrap: wrap; }
 .filter { min-height: 30px; padding: 4px 12px; border-radius: 6px; background: transparent; font-weight: 600; color: var(--ink-2); }
 .filter span { font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
 .filter[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(22,24,27,.1); }
@@ -316,7 +322,14 @@ th:last-child, td:last-child { padding-right: 0; }
   nav { grid-area: nav; }
   .crumbs span:not(:last-child) { display: none; }
   .rail-user .avatar, .rail-name { display: none; }
-  nav { display: flex; gap: 2px; overflow-x: auto; margin: 0 calc(var(--gutter) * -1); padding: 0 var(--gutter); }
+  nav { display: flex; gap: 2px; align-items: stretch; }
+  .more { position: relative; margin-left: auto; display: flex; }
+  .more-button { gap: 4px; padding: 8px 4px 10px 10px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ink-2); font-weight: 500; }
+  .more-button[aria-expanded="true"] { color: var(--ink); }
+  .more-button .caret { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+  .more-menu { position: absolute; z-index: 10; top: calc(100% + 4px); right: 0; min-width: 200px; display: grid; padding: 6px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 14px 36px rgba(22,24,27,.16); }
+  nav .more-menu a { border: 0; border-radius: 5px; padding: 8px 10px; }
+  nav .more-menu a:hover, nav .more-menu a:focus-visible { background: #f2efe9; }
   nav a { flex: none; padding: 8px 10px 10px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; }
   nav a[aria-current] { background: transparent; box-shadow: none; border-bottom-color: var(--signal); }
   .nav-platform { margin-top: 0; }

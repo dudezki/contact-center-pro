@@ -181,6 +181,7 @@ function canLeave() {
 }
 
 function navigate(destination: string) {
+  moreOpen.value = false;
   if (!canLeave()) return;
   history.pushState(null,'',destination);
   void route(true);
@@ -409,6 +410,38 @@ const platformLabels: Record<string, string> = {
   provisioner: 'Tenant Provisioner', subscription_admin: 'Subscription Administrator', platform_admin: 'Platform Administrator'
 };
 
+// Mobile tab row: keep two tabs inline (always including the current one) and move the rest into a "More" menu.
+const narrow = ref(false);
+const moreOpen = ref(false);
+const moreMenu = ref<HTMLElement>();
+const moreButton = ref<HTMLButtonElement>();
+const narrowQuery = window.matchMedia('(max-width: 900px)');
+const syncNarrow = () => { narrow.value = narrowQuery.matches; if (!narrow.value) moreOpen.value = false; };
+const inlineSections = computed(() => {
+  if (!narrow.value) return sections.value;
+  const shown = sections.value.slice(0, 2);
+  if (sections.value.includes(section.value) && !shown.includes(section.value)) shown[shown.length - 1] = section.value;
+  return shown;
+});
+const overflowSections = computed(() => sections.value.filter((item) => !inlineSections.value.includes(item)));
+const hasOverflow = computed(() => narrow.value && (overflowSections.value.length > 0 || !!person.value?.platform.length));
+async function toggleMore() {
+  moreOpen.value = !moreOpen.value;
+  if (moreOpen.value) { await nextTick(); moreMenu.value?.querySelector('a')?.focus(); }
+}
+function moreKeydown(event: KeyboardEvent) {
+  const links = [...(moreMenu.value?.querySelectorAll('a') ?? [])];
+  const index = links.indexOf(document.activeElement as HTMLAnchorElement);
+  if (event.key === 'Escape') { moreOpen.value = false; moreButton.value?.focus(); }
+  else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    links[(index + (event.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length]?.focus();
+  }
+}
+const closeMore = (event: PointerEvent) => {
+  if (moreOpen.value && !moreMenu.value?.parentElement?.contains(event.target as Node)) moreOpen.value = false;
+};
+
 const historyChanged = () => {
   if (canLeave()) void route(true);
   else history.pushState(null, '', lastRoute);
@@ -421,6 +454,9 @@ onMounted(() => {
   window.addEventListener('beforeunload',beforeUnload);
   document.addEventListener('visibilitychange',recheckAccess);
   accessTimer = window.setInterval(recheckAccess, 8000);
+  syncNarrow();
+  narrowQuery.addEventListener('change', syncNarrow);
+  document.addEventListener('pointerdown', closeMore);
   void route();
 });
 onBeforeUnmount(() => {
@@ -429,6 +465,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('popstate',historyChanged);
   window.removeEventListener('beforeunload',beforeUnload);
   document.removeEventListener('visibilitychange',recheckAccess);
+  narrowQuery.removeEventListener('change', syncNarrow);
+  document.removeEventListener('pointerdown', closeMore);
 });
 </script>
 
@@ -450,9 +488,19 @@ onBeforeUnmount(() => {
         <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
       </label>
       <nav aria-label="Workspace">
-        <a v-for="item in sections" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
+        <a v-for="item in inlineSections" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
           @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ title(item) }}</a>
-        <a v-if="person?.platform.length" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
+        <a v-if="person?.platform.length && !narrow" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
+        <div v-if="hasOverflow" class="more">
+          <button ref="moreButton" type="button" class="more-button" aria-haspopup="true" :aria-expanded="moreOpen" aria-controls="more-menu" @click="toggleMore">
+            More<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
+          </button>
+          <div v-if="moreOpen" id="more-menu" ref="moreMenu" class="more-menu" @keydown="moreKeydown">
+            <a v-for="item in overflowSections" :key="item" :href="'/workspaces/' + current.id + '/' + item"
+              @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ title(item) }}</a>
+            <a v-if="person?.platform.length" href="/platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
+          </div>
+        </div>
       </nav>
       <div class="plan-card">
         <p class="plan-name">{{ title(current.plan) }} plan</p>
@@ -559,7 +607,7 @@ onBeforeUnmount(() => {
               {{ key === 'all' ? 'All' : title(key) }}<span>{{ recordTotals[key] }}</span>
             </button>
           </div>
-          <div v-if="visibleRecords.length" class="table-wrap"><table class="inbox">
+          <div v-if="visibleRecords.length" class="table-wrap bleed"><table class="inbox">
             <thead><tr>
               <th scope="col">Conversation</th><th scope="col">Queue</th><th scope="col" class="hide-sm">Opened</th>
               <th scope="col">Status</th><th v-if="current.role === 'admin'" scope="col">Assignee</th>
@@ -589,7 +637,7 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="section === 'exports'">
-          <ul v-if="reports.length" class="rows">
+          <ul v-if="reports.length" class="rows bleed">
             <li v-for="report in reports" :key="report.id">
               <span class="row-main"><strong>Conversation totals</strong><span class="mono">#{{ report.id.slice(0,8) }}</span></span>
               <span class="status" :class="'is-' + report.status">{{ title(report.status) }}</span>
