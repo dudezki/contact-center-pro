@@ -1,15 +1,30 @@
-// A stand-in for the Claude Messages API, used by scripts/check-local.sh. It never calls the real API.
+// A stand-in for the Claude Messages API (and Apollo, below), used by scripts/check-local.sh. It never calls the real APIs.
 // First request of a chat: ask for every tool it was offered. Next request: answer with what the tools returned.
 // GET /log returns the requests it received, so tests can check which tools each role was offered.
 import { createServer } from 'node:http';
 
 type Block = { type: string; name?: string; content?: string; tool_use_id?: string };
 const log: unknown[] = [];
+const apolloLog: unknown[] = [];
 const port = Number(process.env.MOCK_ANTHROPIC_PORT ?? 4181);
 
 createServer(async (req, res) => {
   const send = (status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
   if (req.method === 'GET' && req.url === '/log') return send(200, log);
+  if (req.method === 'GET' && req.url === '/apollo-log') return send(200, apolloLog);
+  // A stand-in for Apollo's People bulk match, for live-mode enrichment. Any person with a company matches.
+  if (req.method === 'POST' && req.url?.startsWith('/api/v1/people/bulk_match')) {
+    if (req.headers['x-api-key'] !== 'apollo-test-key') return send(401, { error: 'Invalid access credentials.' });
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    apolloLog.push(body);
+    return send(200, { matches: body.details.map((person: { name: string; organization_name?: string }) => person.organization_name ? {
+      title: 'Vice president, operations', linkedin_url: 'http://www.linkedin.com/in/' + person.name.toLowerCase().replace(/\W+/g, '-'),
+      city: 'Austin', state: 'Texas', country: 'United States', email: 'email_not_unlocked@domain.com',
+      organization: { name: person.organization_name, industry: 'logistics and supply chain', estimated_num_employees: 340, website_url: 'http://www.example-org.com' }
+    } : null) });
+  }
   if (req.method !== 'POST' || !req.url?.startsWith('/v1/messages')) return send(404, { type: 'error', error: { type: 'not_found_error', message: 'not found' } });
   if (req.headers['x-api-key'] !== 'test-key' && req.headers.authorization !== 'Bearer test-key') return send(401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } });
   const chunks: Buffer[] = [];

@@ -184,6 +184,29 @@ EXCEPTION WHEN check_violation THEN
     NULL;
 END
 $$;
+-- Enrichment: sources and keys per tenant, runs and proposals that cannot cross tenants.
+INSERT INTO dashboard.enrichment_sources (tenant_id, provider, enabled, mode, secret) VALUES
+    ('50000000-0000-0000-0000-000000000005', 'apollo', true, 'live', '\x0a'),
+    ('60000000-0000-0000-0000-000000000006', 'apollo', true, 'live', '\x0b');
+INSERT INTO dashboard.enrichment_runs (tenant_id, id, provider, mode, requested_by, people, matched) VALUES
+    ('60000000-0000-0000-0000-000000000006', 'e3000000-0000-0000-0000-00000000000e', 'data_hub', 'native', 'b0000000-0000-0000-0000-00000000000b', 1, 1);
+DO $$
+BEGIN
+    INSERT INTO dashboard.enrichment_proposals (tenant_id, run_id, person_id, field, proposed_value, confidence) VALUES
+        ('60000000-0000-0000-0000-000000000006', 'e3000000-0000-0000-0000-00000000000e', 'e0000000-0000-0000-0000-00000000000e', 'title', 'Owner', 0.9);
+    RAISE EXCEPTION 'Cross-tenant enrichment proposal was accepted';
+EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+END
+$$;
+DO $$
+BEGIN
+    INSERT INTO dashboard.enrichment_sources (tenant_id, provider, enabled, mode) VALUES ('10000000-0000-0000-0000-000000000001', 'apollo', true, 'live');
+    RAISE EXCEPTION 'Live enrichment without a key was accepted';
+EXCEPTION WHEN check_violation THEN
+    NULL;
+END
+$$;
 SET LOCAL ROLE dashboard_tenant;
 DO $$
 BEGIN
@@ -207,6 +230,25 @@ BEGIN
     UPDATE dashboard.calls SET status = 'ended';
     IF (SELECT count(*) FROM dashboard.calls WHERE status = 'ended') <> 1 THEN
         RAISE EXCEPTION 'Expected to update exactly one visible call';
+    END IF;
+    IF (SELECT count(*) FROM dashboard.enrichment_sources) <> 1 OR EXISTS (SELECT FROM dashboard.enrichment_runs)
+       OR dashboard.enrichment_secret('apollo') IS DISTINCT FROM '\x0a'::bytea THEN
+        RAISE EXCEPTION 'Wrong enrichment rows or key visible under tenant A context';
+    END IF;
+    BEGIN
+        PERFORM secret FROM dashboard.enrichment_sources;
+        RAISE EXCEPTION 'The tenant role read a sealed enrichment key';
+    EXCEPTION WHEN insufficient_privilege THEN
+        NULL;
+    END;
+    PERFORM count(*) FROM dashboard.data_hub_people;
+END
+$$;
+SELECT set_config('dashboard.tenant_id', '', true);
+DO $$
+BEGIN
+    IF dashboard.enrichment_secret('apollo') IS NOT NULL OR EXISTS (SELECT FROM dashboard.enrichment_sources) THEN
+        RAISE EXCEPTION 'Missing tenant context exposed an enrichment key';
     END IF;
 END
 $$;

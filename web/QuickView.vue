@@ -6,7 +6,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue';
 import Icon from './Icon.vue';
 
-withDefaults(defineProps<{ title: string; problem?: string; scroll?: boolean }>(), { problem: '', scroll: true });
+withDefaults(defineProps<{ title: string; problem?: string; scroll?: boolean; wide?: boolean }>(), { problem: '', scroll: true, wide: false });
 const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement>();
 const heading = useId();
@@ -28,7 +28,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="panel-backdrop" aria-hidden="true" @click="emit('close')"></div>
-  <aside ref="panel" class="side-panel" role="dialog" aria-modal="true" :aria-labelledby="heading" @keydown="keydown">
+  <aside ref="panel" class="side-panel" :class="{ 'side-panel-wide': wide }" role="dialog" aria-modal="true" :aria-labelledby="heading" @keydown="keydown">
     <header class="side-panel-head">
       <div>
         <p v-if="$slots.eyebrow" class="side-panel-eyebrow"><slot name="eyebrow" /></p>

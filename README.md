@@ -58,6 +58,8 @@ After sign-in, each workspace opens on the Command Center: a few live figures an
 
 To turn it on, set `ANTHROPIC_API_KEY` in the server environment (on Vercel: Project, Settings, Environment Variables, then redeploy). Without it the page still loads and the chat says the assistant is not set up. Never put the key in the repository or the browser.
 
+Contact enrichment ([docs/10-enrichment.md](docs/10-enrichment.md)) stores third-party API keys encrypted. Set `INTEGRATIONS_SECRET` (a long random string) in the server environment before saving a key; on Vercel it falls back to a value derived from the database owner password.
+
 Guardrails are enforced in `server/assistant.ts`, not by the prompt:
 
 - The caller must be an active member of the workspace with the `overview` permission, and is offered only the tools their role and plan allow.

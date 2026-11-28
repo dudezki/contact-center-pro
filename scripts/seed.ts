@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { passwordHash } from '../server/auth.ts';
 import pg from 'pg';
 import { maskSql } from '../server/crm.ts';
+import { seedDataHub } from './seed-data-hub.ts';
 
 const identities = ['jordan', 'atlas-agent', 'atlas-admin', 'beacon-admin', 'provisioner', 'subscription-admin', 'platform-admin', 'invitee',
   'ns-admin', 'ns-manager', 'ns-quality', 'ns-agent'];
@@ -225,6 +226,7 @@ try {
         [ns,person.id,index < 3 ? 'new' : 'qualified',index === 4 ? 'manual' : 'prospecting',users['ns-manager'],2 + index * 5]);
     }
   }
+  await seedDataHub(db);
   await db.query('COMMIT');
   console.log(JSON.stringify(credentials, null, 2));
 } catch (error) {

@@ -28,7 +28,8 @@ export TEST_CREDENTIALS="$root/credentials.json"
 node tests/mock-anthropic.ts &
 mock=$!
 export MOCK_ANTHROPIC_URL=http://127.0.0.1:4181
-PGUSER=dashboard_runtime PGDATABASE=contact_center DEMO_AUTH=1 ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL=$MOCK_ANTHROPIC_URL node server/index.ts > "$root/app.log" 2>&1 &
+PGUSER=dashboard_runtime PGDATABASE=contact_center DEMO_AUTH=1 ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL=$MOCK_ANTHROPIC_URL \
+  APOLLO_BASE_URL=$MOCK_ANTHROPIC_URL INTEGRATIONS_SECRET="$(openssl rand -hex 32)" node server/index.ts > "$root/app.log" 2>&1 &
 app=$!
 for (( attempt=0; attempt<70; attempt++ )); do
   if curl -fsS "$CHECK_URL/" >/dev/null 2>&1; then break; fi

@@ -1,10 +1,12 @@
 // Display labels and formatters shared by the profile pages.
-import type { LeadStatus, Segment } from './api';
+import type { EnrichmentField, LeadStatus, Segment } from './api';
 
 export const segmentLabels: Record<Segment, string> = { consumer: 'Consumer', small_business: 'Small business', enterprise: 'Enterprise' };
 export const leadLabels: Record<LeadStatus, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', converted: 'Converted', lost: 'Lost' };
 export const leadSources: Record<string, string> = { outbound_campaign: 'Outbound campaign', inbound_call: 'Inbound call', prospecting: 'Prospecting', manual: 'Added by hand' };
 export const campaignLabels: Record<string, string> = { draft: 'Draft', active: 'Running', paused: 'Paused', completed: 'Completed' };
+export const enrichmentLabels: Record<EnrichmentField, string> = { email: 'Email', company: 'Company', title: 'Job title', location: 'Location',
+  industry: 'Industry', company_size: 'Company size', linkedin_url: 'LinkedIn', website: 'Website' };
 export const roleLabel = (role: string) => role === 'quality' ? 'Quality analyst' : role ? role[0].toUpperCase() + role.slice(1) : '';
 
 export const stamp = (value: string | null | undefined) =>

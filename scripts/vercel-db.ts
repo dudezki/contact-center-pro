@@ -26,6 +26,11 @@ await import('./migrate.ts');
 const db = new pg.Client({ connectionString: admin });
 await db.connect();
 const { rows: [{ users }] } = await db.query('SELECT count(*)::int AS users FROM dashboard.users');
+// Databases seeded before Data Hub existed get its sample directory once (it adds nothing when filled).
+if (users) {
+  const added = await (await import('./seed-data-hub.ts')).seedDataHub(db);
+  if (added) console.log(`vercel-db: added ${added} sample Data Hub records.`);
+}
 await db.end();
 if (users === 0) {
   console.log('vercel-db: seeding the demo. On a public demo the per-account passwords below are replaced by the shared one.');

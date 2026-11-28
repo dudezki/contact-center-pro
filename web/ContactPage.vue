@@ -6,10 +6,10 @@ import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import ProfileState from './ProfileState.vue';
 import { api, ApiError, type ContactProfile } from './api';
-import { ago, campaignLabels, leadLabels, leadSources, segmentLabels, stamp } from './labels';
+import { ago, campaignLabels, enrichmentLabels, leadLabels, leadSources, segmentLabels, stamp } from './labels';
 
 const props = defineProps<{ tenant: string; slug: string }>();
-const emit = defineEmits<{ navigate: [url: string]; quick: [target: { kind: 'list'; id: string }]; edit: [target: { kind: 'contact'; slug: string }]; title: [name: string] }>();
+const emit = defineEmits<{ navigate: [url: string]; quick: [target: { kind: 'list'; id: string }]; edit: [target: { kind: 'contact'; slug: string }]; enrich: [people: { id: string; name: string }[]]; title: [name: string] }>();
 
 const data = ref<ContactProfile>();
 const problem = ref('');
@@ -69,6 +69,7 @@ onBeforeUnmount(() => controller.abort());
     </div>
     <div v-if="data" class="actions">
       <button v-if="data.canManage" class="ghost" type="button" @click="emit('edit', { kind: 'contact', slug: data.person.slug })"><Icon name="edit" />Edit</button>
+      <button v-if="data.canManage" class="ghost" type="button" @click="emit('enrich', [{ id: data.person.id, name: data.person.name }])"><Icon name="enrich" />Enrich</button>
       <button v-if="data.canManage && !data.person.doNotCall && !data.leads.some((lead) => openLead(lead.status))" class="ghost" type="button" :disabled="busy" @click="makeLead">Make lead</button>
       <span v-if="data.canManage" class="head-select with-dot" :class="data.person.doNotCall ? 'ink-open' : 'ink-closed'">
         <UiSelect :model-value="data.person.doNotCall ? 'dnc' : 'ok'" :options="callableOptions" :disabled="busy" label="Calling preference" @change="setCallable" /></span>
@@ -87,6 +88,11 @@ onBeforeUnmount(() => controller.abort());
       <div><dt>Owner</dt><dd>{{ data.person.owner ?? 'Unassigned' }}</dd></div>
       <div><dt>Source</dt><dd>{{ sourceLabels[data.person.source] ?? data.person.source }}</dd></div>
       <div><dt>Added</dt><dd>{{ stamp(data.person.createdAt) }}</dd></div>
+      <div v-if="data.person.location"><dt>Location</dt><dd>{{ data.person.location }}</dd></div>
+      <div v-if="data.person.industry"><dt>Industry</dt><dd>{{ data.person.industry }}</dd></div>
+      <div v-if="data.person.companySize"><dt>Company size</dt><dd>{{ data.person.companySize }} employees</dd></div>
+      <div v-if="data.person.website"><dt>Website</dt><dd class="history-change"><a :href="data.person.website" target="_blank" rel="noopener noreferrer">{{ data.person.website.replace(/^https?:\/\//, '') }}</a></dd></div>
+      <div v-if="data.person.linkedinUrl"><dt>LinkedIn</dt><dd class="history-change"><a :href="data.person.linkedinUrl" target="_blank" rel="noopener noreferrer">{{ data.person.linkedinUrl.replace(/^https:\/\/(www\.)?linkedin\.com/, '') }}</a></dd></div>
     </dl>
 
     <div class="block-head section-gap"><h2>Leads</h2><span>{{ data.leads.length }} {{ data.leads.length === 1 ? 'lead' : 'leads' }}</span></div>
@@ -124,6 +130,20 @@ onBeforeUnmount(() => controller.abort());
           <button class="view-button" type="button" :aria-label="'Quick view of list ' + list.name" data-tip="Quick view" @click="emit('quick', { kind: 'list', id: list.id })"><Icon name="view" /></button>
         </li>
       </ul>
+    </template>
+
+    <template v-if="data.enrichment.length">
+      <div class="block-head section-gap"><h2>Enrichment history</h2><span>Last enriched {{ data.person.enrichedAt ? ago(data.person.enrichedAt) : '' }}</span></div>
+      <div class="table-wrap bleed"><table v-cards class="inbox">
+        <thead><tr><th scope="col">Field</th><th scope="col">Change</th><th scope="col" class="hide-sm">Source</th><th scope="col" class="hide-sm">By</th><th scope="col" class="hide-sm">When</th></tr></thead>
+        <tbody><tr v-for="(item, index) in data.enrichment" :key="index">
+          <td><span class="subject">{{ enrichmentLabels[item.field] }}</span></td>
+          <td class="history-change"><span v-if="item.from" class="muted">{{ item.from }} → </span>{{ item.to }}</td>
+          <td class="hide-sm">{{ item.source }}<span v-if="item.mode === 'sandbox'" class="queue-tag">Sample data</span></td>
+          <td class="hide-sm muted">{{ item.by ?? '–' }}</td>
+          <td class="hide-sm muted">{{ stamp(item.at) }}</td>
+        </tr></tbody>
+      </table></div>
     </template>
   </template>
 </template>

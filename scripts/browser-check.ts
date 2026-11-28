@@ -117,7 +117,7 @@ try {
   await small.getByRole('button', { name: 'Sign out' }).click();
   await small.getByRole('heading', { name: 'Sign in' }).waitFor();
   // Barge opens a slide-out panel with the call status and transcript; Escape hides it and returns focus.
-  const managerContext = await browser.newContext();
+  const managerContext = await browser.newContext({ deviceScaleFactor: process.env.CHECK_SHOTS ? 2 : 1, reducedMotion: 'reduce' });
   const manager = await managerContext.newPage();
   await login(manager, 'ns-manager');
   await manager.getByRole('heading', { name: 'Command Center' }).waitFor();
@@ -157,10 +157,35 @@ try {
   await editDrawer.getByRole('button', { name: 'Save changes' }).click();
   await editDrawer.waitFor({ state: 'hidden' });
   await manager.getByText('Quick edit check').waitFor();
+  // Enrichment: select contacts, pick Data Hub, review the fields found and apply the empty ones.
+  const shots = process.env.CHECK_SHOTS;
+  await manager.getByRole('link', { name: 'Contacts', exact: true }).click();
+  await manager.getByRole('heading', { name: 'Contacts' }).waitFor();
+  const boxes = manager.locator('tbody .check-col input[type=checkbox]');
+  for (let index = 0; index < 8; index++) await boxes.nth(index).check();
+  await manager.getByRole('button', { name: 'Enrich 8 selected contacts' }).click();
+  const enrichDrawer = manager.getByRole('dialog', { name: 'Enrich contacts' });
+  await enrichDrawer.getByRole('radio', { name: /Data Hub/ }).waitFor();
+  assert.equal(await enrichDrawer.getByRole('radio', { name: /Data Hub/ }).isChecked(), true);
+  if (shots) { await manager.waitForTimeout(400); await manager.screenshot({ path: shots + '/enrich-providers.png' }); }
+  await enrichDrawer.getByRole('button', { name: 'Find matches' }).click();
+  const review = manager.getByRole('dialog', { name: 'Review Data Hub results' });
+  await review.getByText(/matched/).waitFor();
+  if (shots) await manager.screenshot({ path: shots + '/enrich-review.png' });
+  await review.getByRole('button', { name: /^Apply \d+ change/ }).click();
+  await review.waitFor({ state: 'hidden' });
+  await manager.getByText(/^Updated \d+ fields? on \d+ contacts? from Data Hub\./).waitFor();
+  if (shots) {
+    await manager.getByRole('link', { name: /^Open contact / }).nth(1).click();
+    await manager.getByRole('heading', { name: 'Enrichment history' }).waitFor();
+    await manager.waitForTimeout(400);
+    await manager.getByRole('heading', { name: 'Enrichment history' }).scrollIntoViewIfNeeded();
+    await manager.screenshot({ path: shots + '/enrich-profile.png' });
+  }
   await managerContext.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages, quick edit, contact enrichment, and sign-out.');
 } finally {
   await browser.close();
 }
