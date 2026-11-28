@@ -717,8 +717,9 @@ type Published = { url: string; body: { channels: string[]; messages: { name: st
 async function published(match: (channel: string, name: string, data: any) => boolean) {
   for (let attempt = 0; attempt < 40; attempt++) {
     const log = await (await fetch(mock + '/ably-log')).json() as Published[];
-    for (const entry of log.filter((item) => item.url === '/ably/messages')) {
-      for (const spec of entry.body) for (const message of spec.messages) {
+    // Newest first: earlier tests publish to the same channels.
+    for (const entry of log.filter((item) => item.url === '/ably/messages').reverse()) {
+      for (const spec of [...entry.body].reverse()) for (const message of [...spec.messages].reverse()) {
         const data = JSON.parse(message.data);
         if (spec.channels.some((channel) => match(channel, message.name, data))) return data;
       }
@@ -762,8 +763,10 @@ test('live updates: scoped tokens, post-commit publishing and notifications', as
 
   // A change publishes the new floor after it commits: the whole floor, and the agent's own view to them.
   assert.equal((await call(N + '/calls/state', agent, 'PUT', { state: 'training' })).status, 200);
-  const whole = await published((channel, name) => channel === `t:${northstar.id}:floor` && name === 'floor');
-  assert.ok(whole?.calls && whole.agents.some((item: { id: string; state: string }) => item.id === agentId && item.state === 'training'));
+  const whole = await published((channel, name, data) => channel === `t:${northstar.id}:floor` && name === 'floor'
+    && data.agents?.some((item: { id: string; state: string }) => item.id === agentId && item.state === 'training'));
+  assert.ok(whole?.calls, 'whole floor published');
+  assert.ok(whole.calls.every((item: Record<string, unknown>) => 'lineId' in item && !('humanId' in item)));
   const own = await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'floor' && data.me?.state === 'training');
   assert.ok(own, 'agent floor published');
   assert.ok(own.calls.every((item: { agentId: string }) => item.agentId === agentId));
