@@ -37,20 +37,26 @@ async function humanStates(db: Client, tenant: string) {
 
 export async function calls(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'calls');
-  const humans = await roster(db, tenant, true);
+  const everyone = await roster(db, tenant, false);
+  const humans = everyone.filter((member) => member.role === 'agent');
   await enterTenant(db, tenant);
   const stateOf = await humanStates(db, tenant);
-  const { rows: bots } = await db.query(`SELECT a.id, a.name, a.purpose, a.active, c.id AS "callId",
+  const { rows: bots } = await db.query(`SELECT a.id, a.name, a.purpose, a.active, a.owner_id, c.id AS "callId",
       coalesce(c.answered_at, c.created_at) AS since
     FROM dashboard.ai_agents a LEFT JOIN dashboard.calls c
       ON (c.tenant_id, c.ai_agent_id) = (a.tenant_id, a.id) AND c.status IN ${live}
     WHERE a.tenant_id = $1 ORDER BY a.name`, [tenant]);
   const names = new Map<string, string>([
-    ...humans.map((human) => [human.id, human.subject] as [string, string]),
+    ...everyone.map((member) => [member.id, member.subject] as [string, string]),
     ...bots.map((bot) => [bot.id, bot.name] as [string, string])
   ]);
   // Agents see only the calls they are handling; everyone else sees the whole floor.
+  const { rows: lines } = await db.query(
+    'SELECT user_id, reports_to FROM dashboard.memberships WHERE tenant_id = $1 AND active AND reports_to IS NOT NULL', [tenant]);
+  const managerOf = new Map(lines.map((row) => [row.user_id as string, row.reports_to as string]));
+  const ownerOf = new Map(bots.map((bot) => [bot.id as string, bot.owner_id as string | null]));
   const { rows: active } = await db.query(`SELECT c.id, c.direction, c.status, c.agent_kind AS kind,
+      c.human_id, c.ai_agent_id, c.barged_by,
       coalesce(c.human_id, c.ai_agent_id) AS "agentId", q.name AS queue, c.customer,
       c.created_at AS "createdAt", c.answered_at AS "answeredAt", c.ended_at AS "endedAt"
     FROM dashboard.calls c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
@@ -93,10 +99,42 @@ export async function calls(db: Client, tenant: string, actor: Actor) {
         state: !bot.active ? 'offline' : bot.callId ? 'on_call' : 'available', since: bot.callId ? bot.since : null
       }))
     ],
-    calls: active.map((call) => ({ ...call, agent: call.agentId ? names.get(call.agentId) ?? 'Unknown' : null })),
+    calls: active.map(({ human_id: human, ai_agent_id: bot, barged_by: barger, ...call }) => ({
+      ...call,
+      agent: call.agentId ? names.get(call.agentId) ?? 'Unknown' : null,
+      bargedBy: barger ? names.get(barger) ?? 'Former member' : null,
+      barging: barger === actor.id,
+      // Barge needs the role permission and a direct line: the human agent reports to you, or you own the AI agent.
+      canBarge: workspace.permissions.includes('barge') && ['active', 'hold'].includes(call.status) && !barger &&
+        (human ? managerOf.get(human) === actor.id : bot ? ownerOf.get(bot) === actor.id : false)
+    })),
     queues,
     totals
   };
+}
+
+export async function barge(db: Client, tenant: string, actor: Actor, id: string, join: boolean, correlation: string) {
+  await context(db, tenant, actor.id, 'barge');
+  await enterTenant(db, tenant);
+  const { rows: [call] } = await db.query(`SELECT c.status, c.agent_kind, c.barged_by, m.reports_to, a.owner_id
+    FROM dashboard.calls c
+    LEFT JOIN dashboard.memberships m ON (m.tenant_id, m.user_id) = (c.tenant_id, c.human_id)
+    LEFT JOIN dashboard.ai_agents a ON (a.tenant_id, a.id) = (c.tenant_id, c.ai_agent_id)
+    WHERE c.tenant_id = $1 AND c.id = $2 FOR UPDATE OF c`, [tenant, id]);
+  if (!call) reject(404, 'call_not_found');
+  const line = call.agent_kind === 'human' ? call.reports_to : call.agent_kind === 'ai' ? call.owner_id : null;
+  if (line !== actor.id) reject(403, 'forbidden');
+  if (join) {
+    if (!['active', 'hold'].includes(call.status)) reject(409, 'call_not_live');
+    if (call.barged_by && call.barged_by !== actor.id) reject(409, 'already_barged');
+  } else if (call.barged_by !== actor.id) {
+    reject(409, 'not_barged');
+  }
+  await db.query(`UPDATE dashboard.calls SET barged_by = $3, barged_at = CASE WHEN $3::uuid IS NULL THEN NULL ELSE now() END
+    WHERE tenant_id = $1 AND id = $2`, [tenant, id, join ? actor.id : null]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, join ? 'call.barge' : 'call.barge.leave', correlation, id);
+  return { barging: join };
 }
 
 export async function setState(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {

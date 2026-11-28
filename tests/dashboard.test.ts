@@ -170,6 +170,26 @@ test('call center modules, roles and isolation', async () => {
   assert.ok(floor.agents.some((item: { kind: string }) => item.kind === 'ai'));
   assert.ok(floor.agents.some((item: { name: string }) => item.name === 'ns-agent'));
   assert.ok(floor.calls.length > 0 && floor.queues.length === 3);
+  // Barge follows the reporting line: a manager joins their own reports' calls and the AI agents they own.
+  type LiveCall = { id: string; agent: string; status: string; canBarge: boolean; barging: boolean; bargedBy: string | null };
+  const live = (name: string) => floor.calls.find((item: LiveCall) => item.agent === name) as LiveCall;
+  for (const name of ['maya.reyes', 'Aria']) assert.equal(live(name).canBarge, true, name);
+  for (const name of ['ana.cruz', 'Orion']) assert.equal(live(name).canBarge, false, name);
+  assert.equal((await call(N + '/calls/' + live('ana.cruz').id + '/barge', manager, 'POST')).status, 403);
+  assert.equal((await call(N + '/calls/' + live('Orion').id + '/barge', manager, 'POST')).status, 403);
+  assert.equal((await call(N + '/calls/' + live('maya.reyes').id + '/barge', quality, 'POST')).status, 403);
+  assert.equal((await call(N + '/calls/' + live('maya.reyes').id + '/barge', agent, 'POST')).status, 403);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'DELETE')).status, 409);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'POST')).status, 200);
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'POST')).status, 200, 'joining twice is idempotent');
+  const joined = ((await call(N + '/calls', manager)).data.calls as LiveCall[]).find((item) => item.id === live('Aria').id)!;
+  assert.equal(joined.barging, true);
+  assert.equal(joined.bargedBy, 'ns-manager');
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'DELETE')).status, 200);
+  assert.equal((await call(N + '/calls/' + live('Orion').id + '/barge', admin, 'POST')).status, 200);
+  // Another tenant's call id never resolves, whatever the caller's role there.
+  assert.ok([403, 404].includes((await call(B + '/calls/' + live('Aria').id + '/barge', jordan, 'POST')).status));
+  assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', jordan, 'POST')).status, 404);
   const own = (await call(N + '/calls', agent)).data;
   assert.equal(own.me.state, 'available');
   assert.ok(own.calls.every((item: { agent: string }) => item.agent === 'ns-agent'));

@@ -80,9 +80,13 @@ try {
     for (const [user,state] of [['ns-agent','available'],['maya.reyes','available'],['leo.tan','available'],['ana.cruz','break']]) {
       await db.query('INSERT INTO dashboard.agent_states (tenant_id,user_id,state) VALUES ($1,$2,$3)', [ns,users[user],state]);
     }
+    // Reporting lines decide who may barge: ns-manager leads three agents; ana.cruz reports to ns-admin.
+    for (const [user,lead] of [['ns-agent','ns-manager'],['maya.reyes','ns-manager'],['leo.tan','ns-manager'],['ana.cruz','ns-admin']]) {
+      await db.query('UPDATE dashboard.memberships SET reports_to=$3 WHERE tenant_id=$1 AND user_id=$2', [ns,users[user],users[lead]]);
+    }
     const bots: string[] = [];
-    for (const [name,purpose] of [['Aria','Billing voice assistant'],['Orion','Outbound payment reminders'],['Iris','Technical triage']]) {
-      const { rows: [bot] } = await db.query('INSERT INTO dashboard.ai_agents (tenant_id,name,purpose) VALUES ($1,$2,$3) RETURNING id', [ns,name,purpose]);
+    for (const [name,purpose,owner] of [['Aria','Billing voice assistant','ns-manager'],['Orion','Outbound payment reminders','ns-admin'],['Iris','Technical triage','ns-manager']]) {
+      const { rows: [bot] } = await db.query('INSERT INTO dashboard.ai_agents (tenant_id,name,purpose,owner_id) VALUES ($1,$2,$3,$4) RETURNING id', [ns,name,purpose,users[owner]]);
       bots.push(bot.id);
     }
     const queueIds: string[] = [];
@@ -132,6 +136,7 @@ try {
     }
     const liveCalls: [string,string,string,string|null,string|null,number][] = [
       ['inbound','active','human',users['maya.reyes'],null,240],['inbound','hold','human',users['leo.tan'],null,410],
+      ['inbound','active','human',users['ana.cruz'],null,180],
       ['inbound','active','ai',null,bots[0],95],['outbound','active','ai',null,bots[1],50],
       ['inbound','queued','',null,null,35],['inbound','queued','',null,null,12]
     ];

@@ -9,8 +9,8 @@ export const uuid = (value: unknown): string => {
 
 // Each role lists the actions it may take. An action also needs its module in the tenant's plan.
 const roles = {
-  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'calls', 'quality', 'evaluate', 'performance'],
-  manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'calls', 'quality', 'evaluate', 'performance'],
+  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'calls', 'barge', 'quality', 'evaluate', 'performance'],
+  manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'calls', 'barge', 'quality', 'evaluate', 'performance'],
   supervisor: ['overview', 'conversations', 'analytics', 'exports', 'calls', 'quality'],
   quality: ['overview', 'conversations', 'calls', 'quality', 'evaluate'],
   agent: ['overview', 'conversations', 'update', 'calls', 'presence', 'quality'],
@@ -25,7 +25,7 @@ export const canExport = (role: unknown) => isRole(role) && (roles[role] as read
 const requiredModule: Record<Action, string | null> = {
   overview: 'overview', conversations: 'conversations', update: 'conversations', assign: 'conversations',
   analytics: 'analytics', exports: 'exports', members: null,
-  calls: 'calls', presence: 'calls', quality: 'quality', evaluate: 'quality', performance: 'performance'
+  calls: 'calls', presence: 'calls', barge: 'calls', quality: 'quality', evaluate: 'quality', performance: 'performance'
 };
 
 export async function platform(db: Client, actor: string, role: string) {

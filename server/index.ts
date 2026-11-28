@@ -6,7 +6,7 @@ import { authenticate, hash, signIn } from './auth.ts';
 import { accept, cancelBootstrap, invite, membership, platformGrants, provision, subscribe, updateSettings, type Input } from './control.ts';
 import { audit, HttpError, pool, reject, transaction, verifyRuntime } from './db.ts';
 import { context, platform, uuid } from './policy.ts';
-import { calls, evaluate, performance, quality, setState } from './callcenter.ts';
+import { barge, calls, evaluate, performance, quality, setState } from './callcenter.ts';
 import { simulateCalls } from './simulator.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
@@ -94,7 +94,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'DELETE' && action === 'bootstrap-invitations' && child) return cancelBootstrap(db, actor, uuid(id), uuid(child), correlation);
     }
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -109,7 +109,10 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'exports') {
         if (method === 'GET' && !child) return exportsFor(db, tenant, actor);
         if (method === 'POST' && !child) return queueExport(db, tenant, actor, body.requestKey, correlation);
-        if (method === 'GET' && child && suffix) return download(db, tenant, actor, uuid(child), correlation);
+        if (method === 'GET' && child && suffix === 'download') return download(db, tenant, actor, uuid(child), correlation);
+      }
+      if (module === 'calls' && child && suffix === 'barge' && (method === 'POST' || method === 'DELETE')) {
+        return barge(db, tenant, actor, uuid(child), method === 'POST', correlation);
       }
       if (module === 'calls' && !suffix) {
         if (method === 'GET' && !child) return calls(db, tenant, actor);

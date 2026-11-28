@@ -21,6 +21,11 @@ ALTER TABLE dashboard.plans ADD CONSTRAINT plans_performance_dependency
 INSERT INTO dashboard.plans VALUES
     ('enterprise', 2, ARRAY['overview','conversations','analytics','voice','exports','calls','quality','performance'], 50, 5);
 
+-- Reporting line: the manager a member reports to, within the same tenant. Barge rights follow it.
+ALTER TABLE dashboard.memberships ADD COLUMN reports_to uuid,
+    ADD CONSTRAINT memberships_reports_to_fkey FOREIGN KEY (tenant_id, reports_to) REFERENCES dashboard.memberships,
+    ADD CONSTRAINT memberships_reports_to_self CHECK (reports_to <> user_id);
+
 ALTER TABLE dashboard.conversations
     ADD COLUMN channel text NOT NULL DEFAULT 'chat' CHECK (channel IN ('voice', 'chat', 'email')),
     ADD COLUMN handle_seconds integer CHECK (handle_seconds >= 0);
@@ -65,7 +70,9 @@ CREATE TABLE dashboard.ai_agents (
     name text NOT NULL,
     purpose text NOT NULL,
     active boolean NOT NULL DEFAULT true,
-    PRIMARY KEY (tenant_id, id)
+    owner_id uuid,
+    PRIMARY KEY (tenant_id, id),
+    FOREIGN KEY (tenant_id, owner_id) REFERENCES dashboard.memberships
 );
 
 -- Synthetic call activity for the Call dashboard. Customer numbers are stored pre-masked.
@@ -82,8 +89,11 @@ CREATE TABLE dashboard.calls (
     created_at timestamptz NOT NULL DEFAULT now(),
     answered_at timestamptz,
     ended_at timestamptz,
+    barged_by uuid,
+    barged_at timestamptz,
     PRIMARY KEY (tenant_id, id),
     FOREIGN KEY (tenant_id, queue_id) REFERENCES dashboard.queues,
+    FOREIGN KEY (tenant_id, barged_by) REFERENCES dashboard.memberships,
     FOREIGN KEY (tenant_id, human_id) REFERENCES dashboard.memberships,
     FOREIGN KEY (tenant_id, ai_agent_id) REFERENCES dashboard.ai_agents,
     CHECK ((agent_kind IS NULL AND human_id IS NULL AND ai_agent_id IS NULL)

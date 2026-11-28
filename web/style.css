@@ -169,18 +169,34 @@ nav a:hover { background: rgba(255,255,255,.6); color: var(--ink); }
 nav a[aria-current] { background: var(--surface); border-color: var(--line); color: var(--ink); font-weight: 650; box-shadow: 0 1px 1px rgba(22,24,27,.04); }
 nav a[aria-current] .icon { color: var(--signal); }
 .nav-platform { margin-top: 10px; }
+.nav-group { display: grid; gap: 2px; margin-top: 6px; }
+.nav-group-toggle { justify-content: flex-start; gap: 10px; min-height: 36px; padding: 6px 10px; border: 0; border-radius: var(--radius); background: transparent; color: var(--ink-2); font-weight: 600; }
+.nav-group-toggle:hover { background: rgba(255,255,255,.6); color: var(--ink); }
+.nav-group-toggle .caret { width: 12px; height: 12px; margin-left: auto; fill: none; stroke: currentColor; stroke-width: 1.6; transition: transform .15s; }
+.nav-group-toggle[aria-expanded="false"] .caret { transform: rotate(-90deg); }
+.nav-sub { display: grid; gap: 2px; margin-left: 19px; padding-left: 10px; border-left: 1px solid var(--line-strong); }
+.nav-sub a { min-height: 32px; padding: 4px 10px; font-size: 13.5px; }
+.more-group { padding: 8px 10px 2px; font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .plan-card { margin-top: auto; padding: 12px; border: 1px dashed var(--line-strong); border-radius: 8px; display: grid; gap: 3px; }
 .plan-name { font-weight: 650; }
 .plan-meta { font-size: 12.5px; color: var(--muted); }
 .plan-locked { display: grid; gap: 2px; margin-top: 6px; }
 .plan-locked li { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
 .plan-locked .icon { width: 14px; height: 14px; }
-.rail-user { display: flex; align-items: center; gap: 9px; padding: 10px 6px 0; border-top: 1px solid var(--line); }
+.rail-user { display: flex; align-items: center; gap: 9px; margin-top: auto; padding: 10px 6px 0; border-top: 1px solid var(--line); }
+.plan-card + .rail-user { margin-top: 0; }
 .rail-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .icon-button { width: 34px; min-height: 34px; padding: 0; }
 .icon-button .icon { width: 16px; height: 16px; }
 
+/* On wide screens the shell fills the viewport and only the stage scrolls, so the rail (and its user menu) never moves. */
 .stage { min-width: 0; background: var(--surface); border-left: 1px solid var(--line); }
+@media (min-width: 901px) {
+  .shell { height: 100dvh; overflow: hidden; }
+  .rail { position: static; height: 100dvh; }
+  .stage { height: 100dvh; overflow-y: auto; }
+  .stage-head { position: sticky; top: 0; z-index: 5; background: var(--surface); }
+}
 .stage-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 54px; padding: 8px var(--gutter); border-bottom: 1px solid var(--line); }
 .crumbs { display: flex; gap: 8px; color: var(--muted); font-size: 13px; min-width: 0; }
 .crumbs span:last-child { color: var(--ink); font-weight: 600; }
@@ -251,6 +267,11 @@ nav a[aria-current] .icon { color: var(--signal); }
 .direction.outbound .icon { color: #24508f; }
 .calls-table .direction { font-size: 13px; }
 .calls-table .meta { display: block; }
+.barge { background: var(--signal); color: #fff; }
+.barge:hover:not(:disabled) { background: #b13a24; }
+.barge .icon, .barged .icon { width: 14px; height: 14px; }
+.barge-cell { width: 1%; white-space: nowrap; }
+.barged { display: flex; align-items: center; gap: 4px; margin-top: 2px; color: var(--signal); font-weight: 600; }
 .agent-cell { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .kind { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px 1px 5px; border-radius: 4px; font-size: 11.5px; font-weight: 700; letter-spacing: .02em; }
 .kind .icon { width: 13px; height: 13px; }
@@ -396,7 +417,7 @@ table td.cell-select::after { content: ""; position: absolute; right: 13px; top:
   .floor-switch svg { transform: rotate(90deg); width: 24px; }
 
   .shell { display: block; }
-  .rail { position: static; height: auto; display: grid; grid-template-columns: minmax(0,1fr) auto; grid-template-areas: "brand user" "switch switch" "nav nav"; gap: 10px; padding: 10px var(--gutter) 0; border-bottom: 1px solid var(--line); }
+  .rail { position: static; height: auto; display: grid; grid-template-columns: minmax(0,1fr) auto; grid-template-areas: "brand user" "switch switch" "nav nav"; gap: 10px; padding: 10px var(--gutter) 0; border-bottom: 1px solid var(--line); overflow: visible; }
   .rail-brand { grid-area: brand; padding: 0; }
   .rail-user { grid-area: user; padding: 0; border: 0; }
   .switcher { grid-area: switch; }

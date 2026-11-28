@@ -4,7 +4,8 @@ export type Context = Workspace & { plan: string; modules: string[]; planModules
 export type Conversation = { id: string; status: string; queue: string; subject: string; openedAt: string; assignedUserId: string | null; channel?: string };
 export type CallAgent = { id: string; name: string; kind: 'human' | 'ai'; detail: string; state: string; since: string | null };
 export type Call = { id: string; direction: 'inbound' | 'outbound'; status: string; kind: 'human' | 'ai' | null; agent: string | null;
-  queue: string; customer: string; createdAt: string; answeredAt: string | null; endedAt: string | null };
+  queue: string; customer: string; createdAt: string; answeredAt: string | null; endedAt: string | null;
+  bargedBy: string | null; barging: boolean; canBarge: boolean };
 export type CallQueue = { name: string; waiting: number; active: number; longestWait: number; answered: number; withinTarget: number; abandoned: number; averageWait: number | null };
 export type CallFloor = {
   serverTime: string; me: { state: string; since: string | null; onCall: boolean } | null;
@@ -37,6 +38,10 @@ const messages: Record<string,string> = {
   not_ready_for_review: 'Only closed, assigned conversations can be scored.',
   invalid_scores: 'Score every criterion from 1 to 5.',
   invalid_state: 'Choose a valid status.',
+  call_not_live: 'That call has already ended.',
+  already_barged: 'Another manager has already joined this call.',
+  not_barged: 'You are not on this call.',
+  call_not_found: 'That call is no longer on the floor.',
   invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.'
 };
 export class ApiError extends Error {

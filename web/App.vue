@@ -375,6 +375,18 @@ async function setMyState(state: string) {
   });
 }
 
+// Barge joins a live call as a third party. The server only allows the agent's own manager or the AI agent's owner.
+async function bargeCall(call: { id: string; agent: string | null }, join: boolean) {
+  const controller = pending.value;
+  await run(async () => {
+    await api(path('calls/' + call.id + '/barge'), join ? 'POST' : 'DELETE');
+    if (controller && controller === pending.value) {
+      await loadSection(controller);
+      notice.value = join ? `You joined the call with ${call.agent}. Live audio arrives with the voice milestone.` : 'You left the call.';
+    }
+  });
+}
+
 function startScoring(item: Reviewable) {
   scoring.value = item.id;
   scoreForm.value = { greeting: 0, accuracy: 0, compliance: 0, empathy: 0, resolution: 0, notes: '' };
@@ -528,6 +540,10 @@ const inlineSections = computed(() => {
   if (sections.value.includes(section.value) && !shown.includes(section.value)) shown[shown.length - 1] = section.value;
   return shown;
 });
+// Contact center operations modules sit under one Operations group in the sidebar.
+const operations = ['calls', 'quality', 'performance'];
+const operationSections = computed(() => sections.value.filter((item) => operations.includes(item)));
+const operationsOpen = ref(true);
 const overflowSections = computed(() => sections.value.filter((item) => !inlineSections.value.includes(item)));
 const hasOverflow = computed(() => narrow.value && (overflowSections.value.length > 0 || !!person.value?.platform.length));
 async function toggleMore() {
@@ -597,16 +613,27 @@ onBeforeUnmount(() => {
         <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
       </label>
       <nav aria-label="Workspace">
-        <a v-for="item in inlineSections" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
+        <a v-for="item in inlineSections.filter((entry) => narrow || !operations.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
           @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
+        <div v-if="!narrow && operationSections.length" class="nav-group">
+          <button type="button" class="nav-group-toggle" :aria-expanded="operationsOpen" aria-controls="operations-menu" @click="operationsOpen = !operationsOpen">
+            <Icon name="operations" />Operations<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
+          </button>
+          <div v-show="operationsOpen" id="operations-menu" class="nav-sub">
+            <a v-for="item in operationSections" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
+              @click.prevent="navigate('/workspaces/' + current.id + '/' + item)">{{ label(item) }}</a>
+          </div>
+        </div>
         <a v-if="person?.platform.length && !narrow" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
         <div v-if="hasOverflow" class="more">
           <button ref="moreButton" type="button" class="more-button" aria-haspopup="true" :aria-expanded="moreOpen" aria-controls="more-menu" @click="toggleMore">
             More<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
           </button>
           <div v-if="moreOpen" id="more-menu" ref="moreMenu" class="more-menu" @keydown="moreKeydown">
-            <a v-for="item in overflowSections" :key="item" :href="'/workspaces/' + current.id + '/' + item"
-              @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
+            <template v-for="(item, index) in overflowSections" :key="item">
+              <p v-if="operations.includes(item) && !operations.includes(overflowSections[index - 1] ?? '')" class="more-group" aria-hidden="true">Operations</p>
+              <a :href="'/workspaces/' + current.id + '/' + item" @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
+            </template>
             <a v-if="person?.platform.length" href="/platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
           </div>
         </div>
@@ -782,7 +809,7 @@ onBeforeUnmount(() => {
 
           <div class="block-head section-gap"><h2>{{ current.role === 'agent' ? 'Your live calls' : 'Live calls' }}</h2><span>{{ floor.calls.length }} on the floor</span></div>
           <div v-if="floor.calls.length" class="table-wrap bleed"><table class="calls-table">
-            <thead><tr><th scope="col">Call</th><th scope="col">Queue</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col" class="numeric">Time</th></tr></thead>
+            <thead><tr><th scope="col">Call</th><th scope="col">Queue</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col" class="numeric">Time</th><th v-if="current.permissions.includes('barge')" scope="col"><span class="sr-only">Barge</span></th></tr></thead>
             <tbody><tr v-for="call in floor.calls" :key="call.id">
               <td><span class="direction" :class="call.direction"><Icon :name="call.direction" />{{ title(call.direction) }}</span><span class="meta mono">{{ call.customer }}</span></td>
               <td><span class="queue-tag">{{ call.queue }}</span></td>
@@ -790,8 +817,12 @@ onBeforeUnmount(() => {
                 <span v-if="call.agent" class="agent-cell"><span class="kind" :class="'kind-' + call.kind"><Icon :name="call.kind ?? 'human'" />{{ call.kind === 'ai' ? 'AI' : 'Human' }}</span>{{ call.agent }}</span>
                 <span v-else class="muted">In queue</span>
               </td>
-              <td><span class="status" :class="'call-' + call.status">{{ callLabels[call.status] ?? title(call.status) }}</span></td>
+              <td><span class="status" :class="'call-' + call.status">{{ callLabels[call.status] ?? title(call.status) }}</span><span v-if="call.bargedBy" class="meta barged"><Icon name="human" />{{ call.barging ? 'You joined' : call.bargedBy + ' joined' }}</span></td>
               <td class="numeric mono">{{ clock(since(call.status === 'queued' ? call.createdAt : call.status === 'wrap_up' ? call.endedAt : call.answeredAt ?? call.createdAt)) }}</td>
+              <td v-if="current.permissions.includes('barge')" class="numeric barge-cell">
+                <button v-if="call.barging" class="ghost small" type="button" :disabled="busy" @click="bargeCall(call, false)">Leave</button>
+                <button v-else-if="call.canBarge" class="barge small" type="button" :disabled="busy" :aria-label="'Barge into call with ' + call.agent" @click="bargeCall(call, true)"><Icon name="calls" />Barge</button>
+              </td>
             </tr></tbody>
           </table></div>
           <p v-else class="empty">No live calls right now.</p>
