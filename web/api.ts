@@ -103,6 +103,12 @@ const messages: Record<string,string> = {
   database_not_migrated_or_not_runtime_login: 'The database has not been set up yet. Redeploy so the build can apply the migrations.',
   database_unavailable: 'The dashboard cannot use its database right now. Retry in a moment.',
   team_exists: 'A team with that name already exists.',
+  assistant_unavailable: 'The assistant is not set up on this deployment yet.',
+  assistant_misconfigured: 'The assistant’s API key was rejected. An administrator needs to check it.',
+  assistant_rate_limited: 'That’s a lot of questions in a minute. Wait a moment and ask again.',
+  assistant_busy: 'The assistant is busy right now. Try again in a moment.',
+  assistant_failed: 'The assistant could not answer just now. Try again.',
+  invalid_messages: 'That message is too long. Shorten it or start a new chat.',
   invitation_not_found: 'This invitation has expired, was used already, or belongs to another account.'
 };
 export class ApiError extends Error {

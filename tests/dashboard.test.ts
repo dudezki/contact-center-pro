@@ -344,3 +344,48 @@ test('call center modules, roles and isolation', async () => {
   assert.equal((await call(N + '/members/' + qualityId, manager, 'PATCH', { role: 'quality', active: true })).status, 403);
   assert.equal((await call(N + '/members/' + qualityId, admin, 'PATCH', { role: 'quality', active: true })).status, 200);
 });
+
+test('command center assistant follows the caller’s role, plan and workspace', async () => {
+  const manager = await signIn('ns-manager');
+  const agent = await signIn('ns-agent');
+  const jordan = await signIn('jordan');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  const N = '/tenants/' + northstar.id;
+  const ask = (cookie: string, messages: unknown, path = N) => call(path + '/assistant', cookie, 'POST', { messages });
+  const offered = async () => {
+    const log = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json();
+    return log.at(-2).tools.map((tool: { name: string }) => tool.name).sort();
+  };
+
+  const status = (await call(N + '/assistant', manager)).data;
+  assert.equal(status.available, true);
+  assert.deepEqual((await call(N + '/assistant', agent)).data.sources, ['Overview', 'Conversations', 'Call dashboard', 'Campaigns', 'Quality']);
+
+  const answer = await ask(manager, [{ role: 'user', content: 'Give me a briefing.' }]);
+  assert.equal(answer.status, 200, JSON.stringify(answer.data));
+  assert.match(answer.data.reply, /Checked 9 sources/);
+  assert.ok(answer.data.sources.includes('Team performance'));
+  assert.deepEqual(await offered(), ['call_floor', 'list_campaigns', 'list_contacts', 'list_conversations', 'list_leads',
+    'list_prospect_lists', 'quality_scorecards', 'team_performance', 'workload_overview']);
+  // Tool results sent to the model leave out contact details and internal ids.
+  const log = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json();
+  const sent = JSON.stringify(log.at(-1).messages.at(-1).content);
+  assert.ok(!/\\"(phone|email|id)\\":/.test(sent), sent.slice(0, 400));
+  assert.ok(sent.length > 100);
+
+  // An agent is offered only what an agent can open, and the system prompt names the role.
+  assert.equal((await ask(agent, [{ role: 'user', content: 'How is the team doing?' }])).status, 200);
+  assert.deepEqual(await offered(), ['call_floor', 'list_campaigns', 'list_conversations', 'quality_scorecards', 'workload_overview']);
+  const lastLog = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json();
+  assert.match(JSON.stringify(lastLog.at(-1).system), /role \\"agent\\"/);
+
+  // Other workspaces, bad histories and signed-out callers are refused before Claude is called.
+  const before = (await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()).length;
+  assert.equal((await ask(jordan, [{ role: 'user', content: 'Hi' }])).status, 404);
+  assert.equal((await call(N + '/assistant', '', 'POST', { messages: [{ role: 'user', content: 'Hi' }] })).status, 401);
+  assert.equal((await ask(manager, [{ role: 'assistant', content: 'Hi' }])).status, 400);
+  assert.equal((await ask(manager, [{ role: 'user', content: 'x'.repeat(4001) }])).status, 400);
+  assert.equal((await ask(manager, Array.from({ length: 21 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: 'Hi' })))).status, 400);
+  assert.equal((await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Hi' }] }, false)).status, 403);
+  assert.equal((await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()).length, before);
+});

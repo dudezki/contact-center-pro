@@ -10,6 +10,7 @@ import { barge, calls, evaluate, performance, quality, setState } from './callce
 import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, updateCampaign } from './campaigns.ts';
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
+import { ask, assistantStatus } from './assistant.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
@@ -29,13 +30,13 @@ if (process.env.DEMO_AUTH === '1' && !loopback && process.env.DEMO_AUTH_PUBLIC !
 const sessions = new Map<string, { count: number; expires: number }>();
 const cookieAttributes = `Path=/; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`;
 
-async function input(req: IncomingMessage): Promise<Input> {
+async function input(req: IncomingMessage, limit = 16_384): Promise<Input> {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') return reject(415, 'json_required');
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 16_384) { req.resume(); return reject(413, 'request_too_large'); }
+    if (size > limit) { req.resume(); return reject(413, 'request_too_large'); }
     chunks.push(chunk);
   }
   try {
@@ -50,7 +51,9 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   const session = /(?:^|;\s*)cc_session=([\w-]{43})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
   const write = method !== 'GET';
   if (write && (!origins.has(req.headers.origin ?? '') || req.headers['x-dashboard-action'] !== '1')) reject(403, 'invalid_origin');
-  const body = write ? await input(req) : {};
+  const assistantPath = /^\/api\/tenants\/([^/]+)\/assistant$/.exec(path);
+  // A chat carries its history, so it may be larger than other requests.
+  const body = write ? await input(req, assistantPath ? 98_304 : 16_384) : {};
   if (method === 'POST' && path === '/api/sign-in') {
     const now = Date.now();
     for (const [key, value] of sessions) if (value.expires <= now) sessions.delete(key);
@@ -62,6 +65,18 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     const value = await transaction((db) => signIn(db, body.user, body.password));
     res.setHeader('Set-Cookie', `cc_session=${value}; ${cookieAttributes}; Max-Age=28800`);
     return { signedIn: true };
+  }
+
+  if (assistantPath && method === 'POST') {
+    // The assistant holds no transaction while Claude works: each tool call opens its own, as the caller.
+    const actor = await transaction((db) => authenticate(db, session));
+    return ask(uuid(assistantPath[1]), actor, body, correlation).catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
   }
 
   let actorId: string | undefined;
@@ -109,6 +124,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
       if (method === 'GET' && module === 'context' && !child) return context(db, tenant, actor.id);
+      if (method === 'GET' && module === 'assistant' && !child) return assistantStatus(db, tenant, actor);
       if (method === 'GET' && !child && (module === 'overview' || module === 'analytics')) {
         return overview(db, tenant, actor, module === 'analytics');
       }

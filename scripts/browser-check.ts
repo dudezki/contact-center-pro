@@ -74,8 +74,13 @@ try {
   await login(small, 'atlas-agent', beacon);
   await small.getByRole('heading', { name: 'Workspace unavailable' }).waitFor();
   await small.getByRole('link', { name: 'Atlas Support' }).click();
-  await small.getByRole('heading', { name: 'Overview' }).waitFor();
+  await small.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await small.getByRole('button', { name: 'Give me a quick briefing on the workspace.' }).click();
+  await small.getByText('Checked 2 sources.').waitFor();
+  await small.getByText('From Overview, Conversations').waitFor();
+  assert.equal(await small.getByLabel('Ask the assistant').evaluate((element) => document.activeElement === element), true);
   assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await small.getByRole('button', { name: 'More' }).click();
   await small.getByRole('link', { name: 'Conversations' }).click();
   await small.getByText('Account support').first().waitFor();
   assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -96,7 +101,7 @@ try {
   const token = await admin.getByLabel('Invitation token').inputValue();
   await small.getByLabel('Invitation token').fill(token);
   await small.getByRole('button', { name: 'Accept invitation' }).click();
-  await small.getByRole('heading', { name: 'Overview' }).waitFor();
+  await small.getByRole('heading', { name: 'Command Center' }).waitFor();
   await small.getByRole('button', { name: 'Sign out' }).click();
   await small.getByRole('heading', { name: 'Sign in' }).waitFor();
   assert.deepEqual(failures, []);

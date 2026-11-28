@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import SignIn from './SignIn.vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
+import CommandCenter from './CommandCenter.vue';
 import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
@@ -66,8 +67,10 @@ const invitationToken = ref('');
 const bootstrapId = ref('');
 // The CRM module opens three pages; every other module is one page.
 const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'] };
-const sectionOrder = ['overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members'];
+const sectionOrder = ['command', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members'];
+// The Command Center is every workspace's landing page; it needs only the overview permission.
 const sections = computed(() => [
+  ...(current.value?.modules.includes('overview') ? ['command'] : []),
   ...(current.value?.modules ?? []).flatMap((module) => moduleSections[module] ?? [module]),
   ...(current.value?.permissions.includes('members') ? ['members'] : [])
 ].sort((a, b) => sectionOrder.indexOf(a) - sectionOrder.indexOf(b)));
@@ -193,7 +196,7 @@ async function route(moveFocus = false) {
   try {
     const signal = controller.signal;
     if (soft) {
-      section.value = match?.[2] ?? 'overview';
+      section.value = match?.[2] ?? 'command';
       itemId.value = section.value === 'campaigns' ? match?.[3]?.toLowerCase() ?? '' : '';
       loadingSection.value = true;
       const data = await api<Context>(path('context'),'GET',{},signal);
@@ -228,7 +231,7 @@ async function route(moveFocus = false) {
     } else {
       const direct = routePath === '/' && !location.search && memberships.length === 1 ? memberships[0] : undefined;
       if (direct) {
-        lastRoute = `/workspaces/${direct.id}/overview`;
+        lastRoute = `/workspaces/${direct.id}/command`;
         history.replaceState(null,'',lastRoute);
       }
       workspaceId.value = match?.[1] ?? direct?.id ?? '';
@@ -239,7 +242,7 @@ async function route(moveFocus = false) {
         if (signal.aborted) return;
         current.value = data;
         workspaceName.value = data.displayName;
-        section.value = match?.[2] ?? 'overview';
+        section.value = match?.[2] ?? 'command';
         itemId.value = section.value === 'campaigns' ? match?.[3]?.toLowerCase() ?? '' : '';
         if (!sections.value.includes(section.value) || (match?.[3] && !itemId.value)) {
           view.value = 'error';
@@ -311,7 +314,7 @@ async function acceptInvite() {
   await run(async () => {
     const result = await api<{ tenantId: string }>('/api/invitations/accept','POST',{ token: invitation.value });
     invitation.value = ''; dirty.value = false;
-    navigate(`/workspaces/${result.tenantId}/overview`);
+    navigate(`/workspaces/${result.tenantId}/command`);
   });
 }
 
@@ -654,7 +657,7 @@ async function recheckAccess() {
 const filter = ref<'all'|'open'|'pending'|'closed'>('all');
 const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'performance'];
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
-const sectionLabels: Record<string, string> = { calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM' };
+const sectionLabels: Record<string, string> = { command: 'Command Center', calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
 const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer'];
 const roleLabels: Record<string, string> = { quality: 'Quality analyst' };
@@ -843,7 +846,7 @@ onBeforeUnmount(() => {
       <a class="wordmark rail-brand" href="/?choose=1" @click.prevent="navigate('/?choose=1')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
       <div class="switcher">
         <UiSelect variant="switcher" label="Switch workspace" :model-value="current.id" :options="workspaceOptions"
-          @change="(id) => navigate('/workspaces/' + id + '/overview')" />
+          @change="(id) => navigate('/workspaces/' + id + '/command')" />
       </div>
       <nav aria-label="Workspace">
         <a v-for="item in inlineSections.filter((entry) => narrow || !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
@@ -902,7 +905,8 @@ onBeforeUnmount(() => {
           <div>
             <p v-if="detail" class="back"><a :href="'/workspaces/' + current.id + '/campaigns'" @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')">← Campaigns</a></p>
             <h1>{{ detail ? detail.campaign.name : label(section) }}</h1>
-            <p v-if="section === 'overview'" class="subtitle">{{ current.role === 'agent' ? 'Counts include only the conversations assigned to you.' : 'Current workload across every queue in this workspace.' }}</p>
+            <p v-if="section === 'command'" class="subtitle">Live figures for {{ current.role === 'agent' ? 'your work' : 'the workspace' }}, and an assistant that answers from the data your role can see.</p>
+            <p v-else-if="section === 'overview'" class="subtitle">{{ current.role === 'agent' ? 'Counts include only the conversations assigned to you.' : 'Current workload across every queue in this workspace.' }}</p>
             <p v-else-if="section === 'analytics'" class="subtitle">How conversations are distributed by status and queue.</p>
             <p v-else-if="section === 'conversations'" class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned to you' : 'in this workspace' }}</p>
             <p v-else-if="section === 'exports'" class="subtitle">CSV snapshots of conversation totals. Only you can download the reports you request.</p>
@@ -936,6 +940,8 @@ onBeforeUnmount(() => {
         <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
         <div v-if="loadingSection" class="skeleton" role="status"><span class="sr-only">Loading {{ section }}…</span><i></i><i></i><i></i></div>
+
+        <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :subject="person?.subject ?? ''" :sections="sections" @navigate="navigate" />
 
         <template v-else-if="section === 'overview' && !error">
           <dl class="kpis">
@@ -1506,7 +1512,7 @@ onBeforeUnmount(() => {
       <div v-if="person" class="top-actions">
         <div v-if="workspaces.length" class="switcher compact">
           <UiSelect variant="switcher" label="Switch workspace" model-value="" placeholder="Choose workspace" :options="workspaceOptions"
-            @change="(id) => navigate('/workspaces/' + id + '/overview')" />
+            @change="(id) => navigate('/workspaces/' + id + '/command')" />
         </div>
         <span class="muted hide-sm">{{ person.subject }}</span>
         <button class="ghost" type="button" :disabled="busy" @click="logout">Sign out</button>
@@ -1526,7 +1532,7 @@ onBeforeUnmount(() => {
         </div>
         <ul v-if="workspaces.length" class="tiles">
           <li v-for="item in workspaces" :key="item.id">
-            <a class="tile" :class="{ off: !item.available }" :href="'/workspaces/' + item.id + '/overview'" @click.prevent="navigate('/workspaces/' + item.id + '/overview')">
+            <a class="tile" :class="{ off: !item.available }" :href="'/workspaces/' + item.id + '/command'" @click.prevent="navigate('/workspaces/' + item.id + '/command')">
               <span class="chip-mono large" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span>
               <span class="tile-name">{{ item.displayName }}</span>
               <span class="tile-meta">{{ item.available ? title(item.role) : 'Pending or suspended' }}</span>
