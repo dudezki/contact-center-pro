@@ -1,23 +1,24 @@
-// Command Center assistant: a chat about the workspace, answered by Claude with read-only tools.
+// Command Center assistant: a chat about the workspace, answered by the workspace's language model with read-only
+// tools. Claude (the platform default) unless a workspace admin picks another provider in Settings, Integrations.
 //
 // Guardrails live here, on the server, never only in the prompt:
 // - The caller must be an active member of the workspace with the `overview` permission.
-// - Claude is offered only the tools the caller's role and plan allow, and every tool call runs the same
+// - The model is offered only the tools the caller's role and plan allow, and every tool call runs the same
 //   handler as the matching page of the app, as the caller, in its own transaction. Those handlers check the
 //   permission again and set the tenant's row-level security, so a tool can return only what the caller could
 //   already open in the dashboard, and never data from another workspace.
 // - Every tool is read-only. Results leave out contact details (phone numbers, email) and internal ids, and are
 //   capped in size before they are sent to the model.
 // - Requests are size-capped, rate-limited per user, and recorded in the audit log.
-import Anthropic from '@anthropic-ai/sdk';
 import { audit, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
 import { context, type Action } from './policy.ts';
+import { assistantConfig } from './integrations.ts';
+import { ProviderError, startChat, type Prompt, type ToolOutcome, type Turn } from './llm.ts';
 import { calls, performance, quality } from './callcenter.ts';
 import { campaigns } from './campaigns.ts';
 import { contacts, leads, prospecting } from './crm.ts';
 import { conversations, overview } from './workspace.ts';
 
-const MODEL = 'claude-opus-5-5';
 const MAX_TURNS = 20;
 const MAX_CHARS = 4000;
 const MAX_STEPS = 6;
@@ -80,14 +81,6 @@ export function resultText(value: unknown) {
   return text.length > RESULT_CHARS ? text.slice(0, RESULT_CHARS) + '… (truncated)' : text;
 }
 
-let client: Anthropic | undefined;
-const configured = () => Boolean(process.env.ANTHROPIC_API_KEY);
-function anthropic() {
-  // ANTHROPIC_BASE_URL is honored by the SDK, which lets tests run against a local stand-in.
-  client ??= new Anthropic({ timeout: 40_000, maxRetries: 1 });
-  return client;
-}
-
 const recent = new Map<string, number[]>();
 function limit(actor: string) {
   // Per instance: on Vercel each function instance keeps its own window, which still bounds a runaway client.
@@ -99,7 +92,6 @@ function limit(actor: string) {
   if (recent.size > 5000) for (const [key, times] of recent) if (!times.some((time) => now - time < 60_000)) recent.delete(key);
 }
 
-type Turn = { role: 'user' | 'assistant'; content: string };
 function history(body: Record<string, unknown>): Turn[] {
   const turns = body.messages;
   if (!Array.isArray(turns) || !turns.length || turns.length > MAX_TURNS) return reject(400, 'invalid_messages');
@@ -117,13 +109,15 @@ async function workspaceFor(tenant: string, actor: Actor) {
 
 export async function assistantStatus(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'overview');
+  const provider = await assistantConfig(db, tenant, false);
   return {
-    available: configured(),
+    available: Boolean(provider),
+    provider: provider ? { label: provider.label, model: provider.model, source: provider.source } : null,
     sources: tools.filter((tool) => workspace.permissions.includes(tool.action)).map((tool) => tool.label),
   };
 }
 
-function systemPrompt(workspace: Awaited<ReturnType<typeof context>>, actor: Actor, sources: Tool[]) {
+function systemPrompt(workspace: Awaited<ReturnType<typeof context>>, actor: Actor, sources: Tool[]): Prompt {
   const stable = `You are the Command Center assistant inside a contact center dashboard. You help the signed-in person understand what is happening in their workspace: conversations and queues, the live call floor, campaigns, CRM contacts and leads, quality scorecards and team performance.
 
 How to work:
@@ -136,77 +130,59 @@ How to work:
   const person = `Signed-in person: ${actor.subject}, role "${workspace.role}" in the workspace "${workspace.displayName}" (${workspace.plan} plan).
 ${workspace.role === 'agent' ? 'As an agent, their data covers only the conversations, calls and scorecards assigned to them.\n' : ''}Data sources available to them: ${sources.map((tool) => tool.label).join(', ')}.
 Current time: ${new Date().toISOString().slice(0, 16)}Z.`;
-  return [{ type: 'text' as const, text: stable, cache_control: { type: 'ephemeral' as const } }, { type: 'text' as const, text: person }];
+  return { stable, person };
 }
 
 export async function ask(tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
   const turns = history(body);
   const workspace = await workspaceFor(tenant, actor);
-  if (!configured()) reject(503, 'assistant_unavailable');
+  // The workspace's own provider when an admin has chosen one, otherwise the platform's Anthropic key.
+  const provider = await transaction((db) => assistantConfig(db, tenant));
+  if (!provider) return reject(503, 'assistant_unavailable');
   limit(actor.id);
   await transaction((db) => audit(db, actor.id, tenant, 'assistant.ask', correlation));
 
   const allowed = tools.filter((tool) => workspace.permissions.includes(tool.action));
-  const definitions: Anthropic.Beta.BetaTool[] = allowed.map((tool) => ({
-    name: tool.name, description: tool.description, strict: true,
-    input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
-  }));
-  const messages: Anthropic.Beta.BetaMessageParam[] = turns.map((turn) => ({ role: turn.role, content: turn.content }));
+  const chat = startChat(provider, systemPrompt(workspace, actor, allowed), allowed, turns);
   const used = new Set<string>();
   const started = Date.now();
 
   for (let step = 0; step < MAX_STEPS; step++) {
     const lastStep = step === MAX_STEPS - 1 || Date.now() - started > DEADLINE_MS - 15_000;
-    let response: Anthropic.Beta.BetaMessage;
+    let next;
     try {
-      response = await anthropic().beta.messages.create({
-        model: MODEL,
-        max_tokens: 8000,
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
-        thinking: { type: 'adaptive' },
-        output_config: { effort: 'low' },
-        system: systemPrompt(workspace, actor, allowed),
-        tools: definitions,
-        tool_choice: lastStep ? { type: 'none' } : { type: 'auto' },
-        messages,
-      });
+      next = await chat.next(lastStep);
     } catch (error) {
-      console.error('assistant_failed', correlation, error instanceof Anthropic.APIError ? error.status ?? 'connection' : 'internal');
-      if (error instanceof Anthropic.RateLimitError) reject(429, 'assistant_busy');
-      if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) reject(503, 'assistant_misconfigured');
+      if (!(error instanceof ProviderError)) throw error;
+      console.error('assistant_failed', correlation, provider.provider, provider.source, error.kind, error.status ?? '');
+      if (error.kind === 'rate') reject(429, 'assistant_busy');
+      if (error.kind === 'auth' || error.kind === 'model') reject(503, 'assistant_misconfigured');
       return reject(502, 'assistant_failed');
     }
-
-    const text = response.content.flatMap((block) => block.type === 'text' ? [block.text] : []).join('').trim();
-    if (response.stop_reason === 'refusal') {
+    if (next.kind === 'refusal') {
       return { reply: 'I can’t help with that request. Try asking about your workspace’s queues, calls, campaigns, leads or team.', sources: [...used] };
     }
-    if (response.stop_reason !== 'tool_use') {
-      return { reply: text || 'I don’t have an answer for that. Try rephrasing the question.', sources: [...used] };
+    if (next.kind === 'answer') {
+      return { reply: next.text || 'I don’t have an answer for that. Try rephrasing the question.', sources: [...used] };
     }
-
-    // Keep the assistant turn exactly as returned (thinking blocks included) for the next step.
-    messages.push({ role: 'assistant', content: response.content });
-    const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
-    for (const block of response.content) {
-      if (block.type !== 'tool_use') continue;
-      const tool = allowed.find((item) => item.name === block.name);
+    const results: ToolOutcome[] = [];
+    for (const call of next.calls) {
+      const tool = allowed.find((item) => item.name === call.name);
       if (!tool) {
-        results.push({ type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'This tool is not available to this person.' });
+        results.push({ id: call.id, isError: true, content: 'This tool is not available to this person.' });
         continue;
       }
       try {
         const value = await transaction((db) => tool.run(db, tenant, actor));
         used.add(tool.label);
-        results.push({ type: 'tool_result', tool_use_id: block.id, content: resultText(value) });
+        results.push({ id: call.id, isError: false, content: resultText(value) });
       } catch (error) {
         if (!(error instanceof HttpError)) throw error;
-        results.push({ type: 'tool_result', tool_use_id: block.id, is_error: true,
+        results.push({ id: call.id, isError: true,
           content: error.status === 403 ? 'Access denied for this person\'s role or plan.' : `The data could not be read (${error.code}).` });
       }
     }
-    messages.push({ role: 'user', content: results });
+    chat.results(results);
   }
   return { reply: 'That took too many steps to answer. Try a narrower question.', sources: [...used] };
 }

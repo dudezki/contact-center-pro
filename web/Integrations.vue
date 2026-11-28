@@ -1,0 +1,239 @@
+<script setup lang="ts">
+// Settings, Integrations: which language model answers in the Command Center, and the data providers that
+// contact enrichment may use. Admins only; the server checks that on every request (server/integrations.ts and
+// the enrichment module). API keys are write-only: they go to the server once and only their last four
+// characters ever come back.
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import Icon from './Icon.vue';
+import QuickView from './QuickView.vue';
+import UiSelect, { type SelectOption } from './UiSelect.vue';
+import { api, ApiError, type DataSource, type DataSourcesView, type IntegrationsView, type LlmIntegration } from './api';
+import { ago } from './labels';
+
+const props = defineProps<{ tenant: string }>();
+const emit = defineEmits<{ drawer: [open: boolean] }>();
+
+const base = `/api/tenants/${props.tenant}`;
+const view = ref<IntegrationsView>();
+const sources = ref<DataSourcesView | null>();
+const problem = ref('');
+const notice = ref('');
+const busy = ref(false);
+const controller = new AbortController();
+const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
+
+async function load() {
+  problem.value = '';
+  try {
+    const [llm, data] = await Promise.all([
+      api<IntegrationsView>(`${base}/integrations`, 'GET', {}, controller.signal),
+      // The enrichment module may not be deployed yet; the section then says so instead of failing the page.
+      api<DataSourcesView>(`${base}/enrichment/sources`, 'GET', {}, controller.signal)
+        .catch((reason) => { if (reason instanceof ApiError && reason.status === 404) return null; throw reason; }),
+    ]);
+    view.value = llm; sources.value = data;
+  } catch (reason) {
+    if (!controller.signal.aborted) problem.value = describe(reason);
+  }
+}
+
+// ---- Command Center provider ----
+const keyLabel = (item: { hasKey: boolean; keyHint: string | null }) => item.hasKey ? `•••• ${item.keyHint}` : '–';
+const usePlatform = computed(() => view.value?.active === 'platform');
+
+async function choose(provider: string) {
+  busy.value = true; notice.value = ''; problem.value = '';
+  try {
+    view.value = await api<IntegrationsView>(`${base}/integrations/assistant`, 'PUT', { provider });
+    notice.value = provider === 'platform' ? 'The assistant now uses the platform default.'
+      : `The assistant now uses ${view.value.providers.find((item) => item.provider === provider)?.label}.`;
+  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+}
+
+type Drawer =
+  | { kind: 'llm'; item: LlmIntegration; model: string; endpoint: string; apiKey: string; clearKey: boolean; use: boolean }
+  | { kind: 'data'; item: DataSource; enabled: boolean; mode: 'sandbox' | 'live'; apiKey: string; clearKey: boolean };
+const drawer = ref<Drawer>();
+const drawerProblem = ref('');
+const testResult = ref<{ ok: boolean; text: string }>();
+const dirty = ref(false);
+watch(drawer, (value, previous) => { if (!!value !== !!previous) emit('drawer', !!value); });
+
+function configure(item: LlmIntegration) {
+  drawerProblem.value = ''; testResult.value = undefined; dirty.value = false;
+  drawer.value = { kind: 'llm', item, model: item.model ?? item.suggestedModel, endpoint: item.endpoint ?? '', apiKey: '', clearKey: false,
+    use: item.active || (!item.configured && view.value?.active === 'platform' && !view.value.platform.available) };
+}
+function configureSource(item: DataSource) {
+  drawerProblem.value = ''; testResult.value = undefined; dirty.value = false;
+  drawer.value = { kind: 'data', item, enabled: item.enabled, mode: item.mode, apiKey: '', clearKey: false };
+}
+function close() {
+  if (dirty.value && !window.confirm('Discard unsaved changes?')) return;
+  drawer.value = undefined;
+}
+
+async function save() {
+  const form = drawer.value;
+  if (!form) return;
+  busy.value = true; drawerProblem.value = ''; testResult.value = undefined;
+  try {
+    if (form.kind === 'llm') {
+      const body: Record<string, unknown> = { model: form.model.trim() };
+      if (form.item.customEndpoint) body.endpoint = form.endpoint.trim();
+      if (form.apiKey) body.apiKey = form.apiKey;
+      else if (form.clearKey) body.apiKey = '';
+      let next = await api<IntegrationsView>(`${base}/integrations/${form.item.provider}`, 'PUT', body);
+      if (form.use && !form.item.active) next = await api<IntegrationsView>(`${base}/integrations/assistant`, 'PUT', { provider: form.item.provider });
+      view.value = next;
+      const item = next.providers.find((entry) => entry.provider === form.item.provider)!;
+      drawer.value = { ...form, item, apiKey: '', clearKey: false, use: item.active };
+      notice.value = `${item.label} saved.`;
+    } else {
+      const body: Record<string, unknown> = { enabled: form.enabled, mode: form.mode };
+      if (form.apiKey) body.apiKey = form.apiKey;
+      else if (form.clearKey) body.apiKey = '';
+      await api(`${base}/enrichment/sources/${form.item.provider}`, 'PUT', body);
+      sources.value = await api<DataSourcesView>(`${base}/enrichment/sources`);
+      const item = sources.value.sources.find((entry) => entry.provider === form.item.provider)!;
+      drawer.value = { ...form, item, apiKey: '', clearKey: false };
+      notice.value = `${item.label} saved.`;
+    }
+    dirty.value = false;
+  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+}
+
+const problems: Record<string, string> = {
+  auth: 'The provider rejected the API key.',
+  model: 'The provider does not offer that model to this key.',
+  rate: 'The provider is rate limiting this key. Try again in a minute.',
+  unreachable: 'The provider could not be reached.',
+  failed: 'The provider returned an error.',
+};
+async function test() {
+  const form = drawer.value;
+  if (form?.kind !== 'llm') return;
+  busy.value = true; drawerProblem.value = ''; testResult.value = undefined;
+  try {
+    const result = await api<{ ok: boolean; problem: string | null }>(`${base}/integrations/${form.item.provider}/test`, 'POST', {});
+    testResult.value = result.ok ? { ok: true, text: `Connected. ${form.item.label} answered with ${form.item.model}.` }
+      : { ok: false, text: problems[result.problem ?? ''] ?? 'The test did not get an answer.' };
+  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+}
+
+async function remove() {
+  const form = drawer.value;
+  if (form?.kind !== 'llm' || !window.confirm(`Remove ${form.item.label} and its saved key from this workspace?`)) return;
+  busy.value = true; drawerProblem.value = '';
+  try {
+    view.value = await api<IntegrationsView>(`${base}/integrations/${form.item.provider}`, 'DELETE', {});
+    notice.value = `${form.item.label} removed.${form.item.active ? ' The assistant now uses the platform default.' : ''}`;
+    dirty.value = false; drawer.value = undefined;
+  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+}
+
+const modelOptions = computed<SelectOption[]>(() => drawer.value?.kind === 'llm'
+  ? (drawer.value.item.models ?? []).map((value) => ({ value, label: value })) : []);
+const modeOptions: SelectOption[] = [
+  { value: 'sandbox', label: 'Sandbox', detail: 'sample data, no provider credits' },
+  { value: 'live', label: 'Live', detail: 'calls the provider with this key' },
+];
+
+onMounted(load);
+onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', false); });
+</script>
+
+<template>
+  <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" type="button" @click="load">Retry</button></p>
+  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+  <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading integrations…</span><i></i><i></i><i></i></div>
+
+  <template v-if="view">
+    <p v-if="!view.secretStorage" class="notice warn" role="status">This server cannot store API keys yet. Set <code>INTEGRATIONS_SECRET</code> in its environment and redeploy, then add keys here.</p>
+
+    <div class="block-head"><h2 id="llm-title"><Icon name="command" class="head-icon" />Command Center assistant</h2><span>the language model that answers questions</span></div>
+    <div class="table-wrap bleed"><table v-cards class="inbox integrations" aria-labelledby="llm-title">
+      <thead><tr><th scope="col">Provider</th><th scope="col">Model</th><th scope="col" class="hide-sm">API key</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="subject">Platform default</span><span class="meta"><span>{{ view.platform.label }}, managed by the platform</span></span></td>
+          <td><span class="mono">{{ view.platform.model }}</span></td>
+          <td class="hide-sm muted">Platform key</td>
+          <td><span v-if="usePlatform && view.platform.available" class="status is-closed">In use</span>
+            <span v-else-if="usePlatform" class="status is-open">Not set up</span>
+            <span v-else-if="view.platform.available" class="status muted-status">Available</span>
+            <span v-else class="status muted-status">Not set up</span></td>
+          <td class="view-col"><button v-if="!usePlatform" class="ghost small" type="button" :disabled="busy" @click="choose('platform')">Use</button></td>
+        </tr>
+        <tr v-for="item in view.providers" :key="item.provider">
+          <td><span class="subject">{{ item.label }}</span><span class="meta"><span v-if="item.configured && item.updatedAt">Saved {{ ago(item.updatedAt) }}<template v-if="item.updatedBy"> by {{ item.updatedBy }}</template></span><span v-else>Not connected</span><span v-if="item.endpoint" class="hide-sm">{{ item.endpoint }}</span></span></td>
+          <td><span class="mono">{{ item.model ?? '–' }}</span></td>
+          <td class="hide-sm"><span class="mono">{{ keyLabel(item) }}</span></td>
+          <td><span v-if="item.active" class="status is-closed">In use</span>
+            <span v-else-if="item.configured" class="status muted-status">Ready</span>
+            <span v-else class="muted">–</span></td>
+          <td class="view-col"><span class="view-actions">
+            <button v-if="item.configured && !item.active" class="ghost small" type="button" :disabled="busy" @click="choose(item.provider)">Use</button>
+            <button class="view-button" type="button" :aria-label="(item.configured ? 'Edit ' : 'Set up ') + item.label" :data-tip="item.configured ? 'Edit' : 'Set up'" @click="configure(item)"><Icon :name="item.configured ? 'edit' : 'plus'" /></button>
+          </span></td>
+        </tr>
+      </tbody>
+    </table></div>
+    <p class="hint section-note">The assistant gets the same read-only data whichever provider answers. Questions and the figures it reads are sent to the provider you choose.</p>
+
+    <div class="block-head section-gap"><h2 id="data-title"><Icon name="contacts" class="head-icon" />Data providers</h2><span>sources contact enrichment can use</span></div>
+    <p v-if="sources === null" class="empty">Contact enrichment is not available on this deployment yet.</p>
+    <div v-else-if="sources" class="table-wrap bleed"><table v-cards class="inbox integrations" aria-labelledby="data-title">
+      <thead><tr><th scope="col">Provider</th><th scope="col">Mode</th><th scope="col" class="hide-sm">API key</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody><tr v-for="item in sources.sources" :key="item.provider">
+        <td><span class="subject">{{ item.label }}</span><span class="meta"><span>{{ item.kind === 'native' ? 'Built in: this workspace’s own contact center data' : 'External provider' }}</span></span></td>
+        <td>{{ item.kind === 'native' ? '–' : item.mode === 'live' ? 'Live' : 'Sandbox' }}</td>
+        <td class="hide-sm"><span class="mono">{{ item.kind === 'native' ? 'Not needed' : keyLabel(item) }}</span></td>
+        <td><span v-if="item.enabled" class="status is-closed">On</span><span v-else class="status muted-status">Off</span></td>
+        <td class="view-col"><button v-if="item.kind !== 'native' && sources.canConfigure" class="view-button" type="button" :aria-label="'Edit ' + item.label" data-tip="Edit" @click="configureSource(item)"><Icon name="edit" /></button></td>
+      </tr></tbody>
+    </table></div>
+  </template>
+
+  <Teleport to="body">
+    <Transition name="slide">
+      <div v-if="drawer" class="panel-layer">
+        <QuickView :title="drawer.item.label" :problem="drawerProblem" @close="close">
+          <template #eyebrow>{{ drawer.kind === 'llm' ? 'Command Center provider' : 'Data provider' }}</template>
+          <form id="integration-form" class="side-form" @input="dirty = true" @submit.prevent="save">
+            <template v-if="drawer.kind === 'llm'">
+              <label v-if="drawer.item.models">Model<UiSelect v-model="drawer.model" label="Model" :options="modelOptions" @change="dirty = true" /></label>
+              <label v-else>Model<input v-model="drawer.model" required maxlength="100" spellcheck="false" autocomplete="off" :placeholder="drawer.item.suggestedModel">
+                <span class="hint">As {{ drawer.item.label }} spells it, for example {{ drawer.item.suggestedModel }}.</span></label>
+              <label v-if="drawer.item.customEndpoint">Server address<input v-model="drawer.endpoint" required type="url" maxlength="300" spellcheck="false" autocomplete="off" placeholder="https://ollama.example.com">
+                <span class="hint">Your Ollama server, reachable over HTTPS from the internet.</span></label>
+              <label><span>API key <span v-if="!drawer.item.keyRequired" class="hint">optional</span></span>
+                <input v-model="drawer.apiKey" type="password" maxlength="500" spellcheck="false" autocomplete="off" :required="drawer.item.keyRequired && !drawer.item.hasKey"
+                  :placeholder="drawer.item.hasKey ? `Saved, ends in ${drawer.item.keyHint}` : 'Paste the key'">
+                <span class="hint">{{ drawer.item.hasKey ? 'Leave empty to keep the saved key.' : 'Stored encrypted. It is never shown again.' }}</span></label>
+              <label v-if="drawer.item.hasKey && !drawer.item.keyRequired" class="check"><input v-model="drawer.clearKey" type="checkbox" :disabled="!!drawer.apiKey"> Remove the saved key</label>
+              <label v-if="!drawer.item.active" class="check"><input v-model="drawer.use" type="checkbox"> Use for the Command Center assistant</label>
+              <p v-else class="hint">The Command Center assistant uses this provider.</p>
+              <p v-if="testResult" class="test-result" :class="testResult.ok ? 'ok' : 'bad'" role="status">{{ testResult.text }}</p>
+            </template>
+            <template v-else>
+              <label class="check"><input v-model="drawer.enabled" type="checkbox"> Available for enrichment</label>
+              <label>Mode<UiSelect v-model="drawer.mode" label="Mode" :options="modeOptions" @change="dirty = true" /></label>
+              <label><span>API key <span v-if="drawer.mode === 'sandbox'" class="hint">needed for live mode</span></span>
+                <input v-model="drawer.apiKey" type="password" maxlength="500" spellcheck="false" autocomplete="off"
+                  :placeholder="drawer.item.hasKey ? `Saved, ends in ${drawer.item.keyHint}` : 'Paste the key'">
+                <span class="hint">{{ drawer.item.hasKey ? 'Leave empty to keep the saved key.' : 'Stored encrypted for this workspace only. It is never shown again.' }}</span></label>
+              <label v-if="drawer.item.hasKey" class="check"><input v-model="drawer.clearKey" type="checkbox" :disabled="!!drawer.apiKey"> Remove the saved key</label>
+            </template>
+          </form>
+          <template #footer>
+            <button v-if="drawer.kind === 'llm' && drawer.item.configured" class="ghost danger-text" type="button" :disabled="busy" @click="remove">Remove</button>
+            <span class="foot-spacer"></span>
+            <button v-if="drawer.kind === 'llm' && drawer.item.configured" class="ghost" type="button" :disabled="busy || dirty" :title="dirty ? 'Save first, then test' : undefined" @click="test">Test connection</button>
+            <button class="primary" type="submit" form="integration-form" :disabled="busy">Save</button>
+          </template>
+        </QuickView>
+      </div>
+    </Transition>
+  </Teleport>
+</template>

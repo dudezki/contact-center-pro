@@ -56,7 +56,9 @@ On Vercel there are no background timers. The export worker runs at most once a 
 
 After sign-in, each workspace opens on the Command Center: a few live figures and a chat with an assistant that answers questions about the workspace using Claude (`claude-opus-5-5`, through the official `@anthropic-ai/sdk`).
 
-To turn it on, set `ANTHROPIC_API_KEY` in the server environment (on Vercel: Project, Settings, Environment Variables, then redeploy). Without it the page still loads and the chat says the assistant is not set up. Never put the key in the repository or the browser.
+To turn it on for every workspace, set `ANTHROPIC_API_KEY` in the server environment (on Vercel: Project, Settings, Environment Variables, then redeploy). This is the platform default. A workspace admin can instead pick the workspace's own provider under **Settings, Integrations**: Anthropic (Claude Opus 5.5, Sonnet 5.5 or Haiku 5.5), OpenAI, Google AI, or a self-hosted Ollama server (public HTTPS only). Without either, the page still loads and the chat says the assistant is not set up. Never put a key in the repository or the browser. See docs/10-tenant-settings.md.
+
+Workspace keys are encrypted with AES-256-GCM using `INTEGRATIONS_SECRET` (any long random string). On Vercel, when it is unset, a key derived from the database owner password is used. Changing either makes saved keys unreadable, and admins enter them again.
 
 Guardrails are enforced in `server/assistant.ts`, not by the prompt:
 
@@ -65,7 +67,7 @@ Guardrails are enforced in `server/assistant.ts`, not by the prompt:
 - All tools are read-only. Results sent to Claude leave out phone numbers, email addresses and internal ids, and are size-capped.
 - Requests are limited to 20 turns of 4,000 characters, 10 questions a minute per user (per function instance on Vercel), and each question is recorded in the audit log as `assistant.ask`.
 
-The check script points the assistant at a local stand-in for the Claude API (`tests/mock-anthropic.ts`), so checks never call the real API.
+The check script points the assistant at a local stand-in for the Claude API and the OpenAI-compatible endpoints (`tests/mock-anthropic.ts`), so checks never call a real provider.
 
 ## Walkthrough
 

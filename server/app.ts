@@ -12,6 +12,8 @@ import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createC
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
 import { ask, assistantStatus } from './assistant.ts';
+import { chooseAssistant, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
+import { probe, ProviderError } from './llm.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
@@ -78,6 +80,26 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       }
       throw error;
     });
+  }
+
+  const testPath = /^\/api\/tenants\/([^/]+)\/integrations\/([a-z]+)\/test$/.exec(path);
+  if (testPath && method === 'POST') {
+    // A connection test calls the provider, so like the assistant it holds no transaction while it waits.
+    const actor = await transaction((db) => authenticate(db, session));
+    const tenant = uuid(testPath[1]);
+    const config = await transaction((db) => savedConfig(db, tenant, actor, testPath[2], correlation)).catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
+    try {
+      return { ok: await probe(config), problem: null };
+    } catch (error) {
+      if (!(error instanceof ProviderError)) throw error;
+      return { ok: false, problem: error.kind };
+    }
   }
 
   let actorId: string | undefined;
@@ -179,6 +201,12 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'POST') return evaluate(db, tenant, actor, body, correlation);
       }
       if (module === 'performance' && method === 'GET' && !suffix) return child ? agentDetail(db, tenant, actor, uuid(child)) : performance(db, tenant, actor);
+      if (module === 'integrations' && !suffix) {
+        if (method === 'GET' && !child) return integrations(db, tenant, actor);
+        if (method === 'PUT' && child === 'assistant') return chooseAssistant(db, tenant, actor, body, correlation);
+        if (method === 'PUT' && child) return saveIntegration(db, tenant, actor, child, body, correlation);
+        if (method === 'DELETE' && child) return removeIntegration(db, tenant, actor, child, correlation);
+      }
       if (module === 'settings' && method === 'PATCH' && !child) return updateSettings(db, actor, tenant, body, correlation);
       if (module === 'members' && !suffix) {
         if (method === 'GET' && !child) {

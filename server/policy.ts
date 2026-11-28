@@ -9,7 +9,7 @@ export const uuid = (value: unknown): string => {
 
 // Each role lists the actions it may take. An action also needs its module in the tenant's plan.
 const roles = {
-  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance'],
+  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'settings'],
   manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance'],
   supervisor: ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality'],
   quality: ['overview', 'conversations', 'calls', 'quality', 'evaluate'],
@@ -24,7 +24,7 @@ export const canExport = (role: unknown) => isRole(role) && (roles[role] as read
 
 const requiredModule: Record<Action, string | null> = {
   overview: 'overview', conversations: 'conversations', update: 'conversations', assign: 'conversations',
-  analytics: 'analytics', exports: 'exports', members: null,
+  analytics: 'analytics', exports: 'exports', members: null, settings: null,
   calls: 'calls', presence: 'calls', barge: 'calls', campaigns: 'campaigns', campaign_manage: 'campaigns', crm: 'crm', crm_manage: 'crm', quality: 'quality', evaluate: 'quality', performance: 'performance'
 };
 

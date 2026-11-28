@@ -193,7 +193,7 @@ export async function platformGrants(db: Client, actor: Actor, body: Input | nul
 }
 
 export async function updateSettings(db: Client, actor: Actor, tenant: string, body: Input, correlation: string) {
-  await context(db, tenant, actor.id, 'members');
+  await context(db, tenant, actor.id, 'settings');
   const name = requiredText(body.name, 100);
   await db.query('UPDATE dashboard.tenants SET display_name=$2 WHERE id=$1', [tenant,name]);
   await audit(db, actor.id, tenant, 'tenant.settings.update', correlation);
