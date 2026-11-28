@@ -208,8 +208,8 @@ try {
       const contact = renewalContacts[index];
       const live = call.status === 'active' || call.status === 'ringing';
       const missed = !live && index % 5 === 4;
-      await db.query(`UPDATE dashboard.calls SET campaign_id=$3, customer=$4,
-          answered_at=CASE WHEN $5 THEN NULL ELSE answered_at END WHERE tenant_id=$1 AND id=$2`, [ns,call.id,renewals,contact.phone,missed]);
+      await db.query(`UPDATE dashboard.calls SET campaign_id=$3, customer=$4, person_id=$6,
+          answered_at=CASE WHEN $5 THEN NULL ELSE answered_at END WHERE tenant_id=$1 AND id=$2`, [ns,call.id,renewals,contact.phone,missed,contact.person_id]);
       await db.query(`UPDATE dashboard.campaign_contacts SET status=$3, attempts=$4, call_id=$5 WHERE tenant_id=$1 AND id=$2`,
         [ns,contact.id,live ? 'dialing' : missed ? 'no_answer' : 'connected',missed ? 2 : 1,call.id]);
       if (!live && !missed) {
@@ -223,6 +223,29 @@ try {
       await db.query(`INSERT INTO dashboard.leads (tenant_id,person_id,status,source,owner_id,created_at,updated_at)
         VALUES ($1,$2,$3,$4,$5,now()-make_interval(hours=>$6::int),now()-make_interval(hours=>$6::int))`,
         [ns,person.id,index < 3 ? 'new' : 'qualified',index === 4 ? 'manual' : 'prospecting',users['ns-manager'],2 + index * 5]);
+    }
+    // Contact activity: some conversations and inbound calls were with known contacts, and managers left notes.
+    const { rows: known } = await db.query(`SELECT id, ${maskSql('phone')} AS phone FROM dashboard.people
+      WHERE tenant_id=$1 ORDER BY full_name LIMIT 16`, [ns]);
+    const { rows: talks } = await db.query(`SELECT id FROM dashboard.conversations WHERE tenant_id=$1 ORDER BY opened_at DESC`, [ns]);
+    for (const [index,talk] of talks.entries()) {
+      await db.query('UPDATE dashboard.conversations SET person_id=$3 WHERE tenant_id=$1 AND id=$2', [ns,talk.id,known[(index * 3) % known.length].id]);
+    }
+    const { rows: inbound } = await db.query(`SELECT id FROM dashboard.calls WHERE tenant_id=$1 AND direction='inbound'
+      AND status='ended' AND person_id IS NULL ORDER BY created_at DESC LIMIT 32`, [ns]);
+    for (const [index,call] of inbound.entries()) {
+      const person = known[index % known.length];
+      await db.query('UPDATE dashboard.calls SET person_id=$3, customer=$4 WHERE tenant_id=$1 AND id=$2', [ns,call.id,person.id,person.phone]);
+    }
+    const remarks2 = ['Prefers a call after 2 PM. Asked us not to email invoices.','Interested in the business plan once their contract ends in March.',
+      'Disputed last month\'s late fee; refund approved, follow up to confirm it posted.','Wants a quote for three more lines. Decision maker is the owner.',
+      'Moved offices; confirm the new billing address on the next call.'];
+    for (const [index,person] of known.slice(0, 10).entries()) {
+      for (let n = 0; n <= index % 2; n++) {
+        await db.query(`INSERT INTO dashboard.contact_notes (tenant_id,person_id,author_id,body,created_at)
+          VALUES ($1,$2,$3,$4,now()-make_interval(hours=>$5::int))`,
+          [ns,person.id,users[(index + n) % 2 ? 'ns-admin' : 'ns-manager'],remarks2[(index + n * 2) % remarks2.length],3 + index * 7 + n * 30]);
+      }
     }
   }
   await db.query('COMMIT');

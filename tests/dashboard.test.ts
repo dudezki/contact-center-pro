@@ -392,6 +392,21 @@ test('call center modules, roles and isolation', async () => {
   }
   assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { phone: '+1 303 555 0177' })).status, 409, 'phone of another contact');
   assert.equal((await call(N + '/contacts/' + sam.id, quality, 'PATCH', { company: 'Nope' })).status, 403, 'quality analysts have no CRM');
+  // Contact notes and the activity timeline: CRM roles add plain-text notes; the timeline is newest first.
+  const noted = await call(N + '/contacts/' + sam.id + '/notes', manager, 'POST', { body: '  Prefers <b>mornings</b>.\r\nCall the office line.  ' });
+  assert.equal(noted.status, 200);
+  const samActivity = (await call(N + '/contacts/sam-ortiz', manager)).data.activity;
+  assert.equal(samActivity[0].kind, 'note');
+  assert.equal(samActivity[0].body, 'Prefers <b>mornings</b>.\nCall the office line.', 'kept as plain text, trimmed, newlines normalized');
+  assert.equal(samActivity[0].by, 'ns-manager');
+  assert.ok(samActivity.some((item: { kind: string }) => item.kind === 'created'));
+  for (let i = 1; i < samActivity.length; i++) assert.ok(new Date(samActivity[i - 1].at) >= new Date(samActivity[i].at), 'newest first');
+  for (const bad of [{}, { body: '   ' }, { body: 'x'.repeat(2001) }, { body: 42 }]) {
+    assert.equal((await call(N + '/contacts/' + sam.id + '/notes', manager, 'POST', bad)).status, 400, JSON.stringify(bad).slice(0, 40));
+  }
+  assert.equal((await call(N + '/contacts/' + sam.id + '/notes', quality, 'POST', { body: 'Nope' })).status, 403, 'notes need the CRM');
+  assert.equal((await call(N + '/contacts/' + sam.id + '/notes', agent, 'POST', { body: 'Nope' })).status, 403);
+  assert.ok([403, 404].includes((await call(B + '/contacts/' + sam.id + '/notes', jordan, 'POST', { body: 'Nope' })).status), 'another workspace cannot note the contact');
   const openLeadRow = leadRows.find((item: { status: string }) => item.status === 'new');
   assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', { ownerId: adminId })).status, 200);
   assert.equal((await call(N + '/leads/rhea-calder-2', manager)).data.lead.owner, 'ns-admin');

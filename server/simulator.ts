@@ -126,17 +126,17 @@ async function campaignsTick(db: Client, tenant: string, take: Take, staffing: M
       const human = campaign.agent_mode !== 'ai' ? take(['human'], staffing.get(campaign.id)) : undefined;
       if (!human && campaign.agent_mode === 'human') break;
       const agent = human ?? { kind: 'ai' as const, id: campaign.ai_agent_id as string };
-      const { rows: [contact] } = await db.query(`SELECT k.id, ${maskSql('p.phone')} AS phone FROM dashboard.campaign_contacts k
+      const { rows: [contact] } = await db.query(`SELECT k.id, k.person_id, ${maskSql('p.phone')} AS phone FROM dashboard.campaign_contacts k
         JOIN dashboard.people p ON (p.tenant_id, p.id) = (k.tenant_id, k.person_id)
         WHERE k.tenant_id = $1 AND k.campaign_id = $2 AND k.status = 'pending' AND NOT p.do_not_call
         ORDER BY k.attempts, k.id LIMIT 1 FOR UPDATE OF k SKIP LOCKED`,
         [tenant, campaign.id]);
       if (!contact) break;
       const { rows: [call] } = await db.query(`INSERT INTO dashboard.calls
-          (tenant_id, queue_id, direction, status, agent_kind, human_id, ai_agent_id, customer, campaign_id)
-        VALUES ($1, $2, 'outbound', 'ringing', $3, $4, $5, $6, $7) RETURNING id`,
+          (tenant_id, queue_id, direction, status, agent_kind, human_id, ai_agent_id, customer, campaign_id, person_id)
+        VALUES ($1, $2, 'outbound', 'ringing', $3, $4, $5, $6, $7, $8) RETURNING id`,
         [tenant, campaign.queue_id, agent.kind, agent.kind === 'human' ? agent.id : null, agent.kind === 'ai' ? agent.id : null,
-         contact.phone, campaign.id]);
+         contact.phone, campaign.id, contact.person_id]);
       await db.query(`UPDATE dashboard.campaign_contacts SET status = 'dialing', call_id = $3, attempts = attempts + 1, updated_at = now()
         WHERE tenant_id = $1 AND id = $2`, [tenant, contact.id, call.id]);
     }

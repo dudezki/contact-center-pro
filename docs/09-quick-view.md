@@ -38,7 +38,7 @@ A slug is not an access check. Every detail endpoint authorizes the caller first
 
 | Method and path | Permission | Notes |
 | --- | --- | --- |
-| `GET contacts/:slug` | `crm` | Full phone, as on the Contacts list |
+| `GET contacts/:slug` | `crm` | Full phone, as on the Contacts list. Includes the `activity` timeline |
 | `GET leads/:slug` | `crm` | Masked phone. Returns `owners` for managers |
 | `GET campaigns/:slug` | `campaigns` | Agents see only the campaigns they work |
 | `GET members/:slug` | `members` | Admins |
@@ -47,6 +47,7 @@ A slug is not an access check. Every detail endpoint authorizes the caller first
 | `GET prospecting/:id` | `crm` | |
 | `GET performance/:userId` | `performance` | Active agents only |
 | `PATCH contacts/:id` | `crm_manage` | Optional `name`, `phone`, `email`, `company`, `title`, `segment` and `doNotCall`. Each is validated like a new contact. A phone number that belongs to another contact returns 409 |
+| `POST contacts/:id/notes` | `crm` | Plain-text `body`, 1 to 2,000 characters. Notes are never edited or deleted. Each one is audited as `person.note` |
 | `PATCH leads/:id` | `crm_manage` | Optional `status` and `ownerId`. The owner must be an active admin, manager or supervisor. Closed leads return 409 |
 
 Quick edit for conversations and members uses the existing `PATCH conversations/:id` and `PATCH members/:id`. The form sends only the fields that changed.
@@ -68,3 +69,19 @@ At 640 px wide and below, every data table shows each row as a card, so no table
 - The first cell is the card's title. The magnifier and pencil sit at its top right, and a selection checkbox at its top left.
 - Other cells show their column name above the value, two to a line. A cell holding only a control, such as a status dropdown or the Barge button, takes the full width.
 - Columns already hidden on small screens (`hide-sm`) stay hidden, and empty cells take no space.
+
+## Contact record page
+
+The contact page is a three-column record:
+
+- **About (left).** Phone, email, company, job title, segment, owner, calling preference, source, last contact and created date.
+- **Activity (center).** A note box and a timeline, newest first, with filters for notes, calls, conversations, and leads and campaigns. Calls and conversations open in the drawer, and leads and campaigns open their pages.
+- **Related (right).** Leads, campaigns and prospect lists.
+
+Below 1240 px, the related records move under About. On phones the three sections stack.
+
+`db/migrations/010_contact_activity.sql` adds `contact_notes` and a nullable `person_id` on `calls` and `conversations`. The migration fills in `calls.person_id` for campaign calls that already name their contact, and the dialer now sets it on new calls. Each kind of activity appears only for roles that can read it on its own page.
+
+## Sticky table headers
+
+In the content area, a table's header row sticks under the top bar while the page scrolls. A wrapper becomes a sideways scroller only when its table is wider than the page. `web/cards.ts` measures this and adds the `scrolls` class, and those tables keep a header that does not stick. On laptop widths (1180 px and below), the Contacts table hides its Segment and Owner columns so that it still fits.

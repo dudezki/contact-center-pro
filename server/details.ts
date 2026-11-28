@@ -2,7 +2,7 @@
 // slide-out drawers for summarized rows (conversations, calls, prospect lists, agents) looked up by id.
 // Each handler authorizes like the list it opens from: policy.context checks role, plan and membership first,
 // then tenant rows are read under the tenant-scoped role, so row-level security bounds every query.
-import { enterTenant, reject, type Actor, type Client } from './db.ts';
+import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { crmRoles, maskSql } from './crm.ts';
 import { context } from './policy.ts';
 
@@ -41,13 +41,106 @@ export async function contactProfile(db: Client, tenant: string, actor: Actor, s
     JOIN dashboard.prospect_lists l ON (l.tenant_id, l.id) = (m.tenant_id, m.list_id)
     WHERE m.tenant_id = $1 AND m.person_id = $2 ORDER BY l.created_at DESC`, [tenant, person.id]);
   const { ownerId, ...rest } = person;
+  const can = (permission: string) => workspace.permissions.includes(permission as never);
   return {
-    canManage: workspace.permissions.includes('crm_manage'),
+    canManage: can('crm_manage'),
+    canNote: true,
     person: { ...rest, owner: nameOf(members, ownerId) },
     leads: leads.map(({ ownerId: owner, ...row }) => ({ ...row, owner: nameOf(members, owner) })),
-    campaigns: workspace.permissions.includes('campaigns') ? campaigns : [],
-    lists
+    campaigns: can('campaigns') ? campaigns : [],
+    lists,
+    activity: await contactActivity(db, tenant, person, leads, can('campaigns') ? campaigns : [], members, {
+      calls: can('calls'), conversations: can('conversations'), quality: can('quality'), campaigns: can('campaigns'),
+      agentOnly: workspace.role === 'agent' ? actor.id : null
+    })
   };
+}
+
+type Activity = { kind: 'note' | 'call' | 'conversation' | 'campaign' | 'lead' | 'created'; id: string; at: string; title: string;
+  detail: string | null; by: string | null; status: string | null; body?: string; score?: number | null;
+  call?: { direction: string; agentKind: string | null; talkSeconds: number | null }; slug?: string | null };
+const minutes = (seconds: number | null) => seconds === null ? null : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+
+// One timeline for a contact, newest first: notes, calls and conversations with them, campaign touches without a
+// call, and lead changes. Each kind appears only for roles that may read it on its own page, and agents (who do not
+// hold the CRM permission today) would see only their own calls and conversations.
+async function contactActivity(db: Client, tenant: string, person: { id: string; createdAt: string; source: string },
+  leads: { id: string; slug: string; status: string; source: string; campaign: string | null; ownerId: string | null; createdAt: string; updatedAt: string }[],
+  campaigns: { name: string; slug: string; status: string; attempts: number; updatedAt: string }[], members: Map<string, Member>,
+  scope: { calls: boolean; conversations: boolean; quality: boolean; campaigns: boolean; agentOnly: string | null }) {
+  const items: Activity[] = [];
+  const { rows: notes } = await db.query(`SELECT id, body, author_id AS "authorId", created_at AS at FROM dashboard.contact_notes
+    WHERE tenant_id = $1 AND person_id = $2 ORDER BY created_at DESC LIMIT 100`, [tenant, person.id]);
+  for (const note of notes) items.push({ kind: 'note', id: note.id, at: note.at, title: 'Note', detail: null, by: nameOf(members, note.authorId), status: null, body: note.body });
+  if (scope.calls) {
+    const { rows: calls } = await db.query(`SELECT c.id, c.direction, c.status, c.agent_kind AS "agentKind", c.human_id, a.name AS bot,
+        q.name AS queue, cp.name AS campaign, c.created_at AS at,
+        extract(epoch FROM coalesce(c.ended_at, now()) - c.answered_at)::int AS "talkSeconds"
+      FROM dashboard.calls c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
+      LEFT JOIN dashboard.ai_agents a ON (a.tenant_id, a.id) = (c.tenant_id, c.ai_agent_id)
+      LEFT JOIN dashboard.campaigns cp ON (cp.tenant_id, cp.id) = (c.tenant_id, c.campaign_id)
+      WHERE c.tenant_id = $1 AND c.person_id = $2 AND ($3::uuid IS NULL OR c.human_id = $3)
+      ORDER BY c.created_at DESC LIMIT 100`, [tenant, person.id, scope.agentOnly]);
+    for (const call of calls) {
+      const agent = call.agentKind === 'ai' ? call.bot : nameOf(members, call.human_id);
+      const talk = call.talkSeconds === null ? null : minutes(call.talkSeconds);
+      const detail = call.status === 'abandoned' ? `Hung up waiting in ${call.queue}`
+        : talk === null ? (call.status === 'ended' ? 'Not answered' : `${call.queue} · ringing`)
+        : `${call.status === 'ended' ? 'Talked' : 'On the call'} ${talk} with ${agent ?? 'an agent'} · ${call.queue}`;
+      items.push({ kind: 'call', id: call.id, at: call.at, title: `${call.direction === 'inbound' ? 'Inbound' : 'Outbound'} call${call.campaign ? ' · ' + call.campaign : ''}`,
+        detail, by: agent, status: call.status, call: { direction: call.direction, agentKind: call.agentKind, talkSeconds: call.talkSeconds } });
+    }
+  }
+  if (scope.conversations) {
+    const { rows: talks } = await db.query(`SELECT c.id, c.subject, c.status, c.channel, q.name AS queue, c.assigned_user_id AS "assignedUserId",
+        c.opened_at AS at, ${scope.quality ? scoreSql : 'NULL::int'} AS score
+      FROM dashboard.conversations c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
+      LEFT JOIN dashboard.evaluations e ON (e.tenant_id, e.conversation_id) = (c.tenant_id, c.id)
+      WHERE c.tenant_id = $1 AND c.person_id = $2 AND ($3::uuid IS NULL OR c.assigned_user_id = $3)
+      ORDER BY c.opened_at DESC LIMIT 100`, [tenant, person.id, scope.agentOnly]);
+    const channels: Record<string, string> = { voice: 'Voice', chat: 'Chat', email: 'Email' };
+    for (const talk of talks) {
+      const assignee = nameOf(members, talk.assignedUserId);
+      items.push({ kind: 'conversation', id: talk.id, at: talk.at, title: talk.subject, by: assignee, status: talk.status, score: talk.score,
+        detail: [channels[talk.channel] ?? talk.channel, talk.queue, assignee ? 'with ' + assignee : 'unassigned'].join(' · ') });
+    }
+  }
+  if (scope.campaigns) {
+    const touched: Record<string, string> = { pending: 'Waiting to be dialed', dialing: 'Being dialed now', connected: 'Reached',
+      no_answer: 'No answer', skipped: 'Skipped: do not call' };
+    for (const touch of campaigns) {
+      items.push({ kind: 'campaign', id: touch.slug, slug: touch.slug, at: touch.updatedAt, title: touch.name, by: null, status: touch.status,
+        detail: `${touched[touch.status] ?? touch.status}${touch.attempts ? ` · ${touch.attempts} ${touch.attempts === 1 ? 'attempt' : 'attempts'}` : ''}` });
+    }
+  }
+  const sources: Record<string, string> = { outbound_campaign: 'an outbound campaign', inbound_call: 'an inbound call', prospecting: 'prospecting', manual: 'by hand' };
+  for (const lead of leads) {
+    items.push({ kind: 'lead', id: lead.id + ':open', slug: lead.slug, at: lead.createdAt, title: 'Lead opened', status: 'new', by: nameOf(members, lead.ownerId),
+      detail: `From ${sources[lead.source] ?? lead.source}${lead.campaign ? ' · ' + lead.campaign : ''}` });
+    if (lead.status !== 'new' && new Date(lead.updatedAt).getTime() > new Date(lead.createdAt).getTime()) {
+      items.push({ kind: 'lead', id: lead.id + ':status', slug: lead.slug, at: lead.updatedAt, title: 'Lead updated', status: lead.status, by: null, detail: null });
+    }
+  }
+  const origins: Record<string, string> = { manual: 'Added by hand', import: 'Imported', inbound_call: 'Added from an inbound call', referral: 'Added from a referral' };
+  items.push({ kind: 'created', id: person.id, at: person.createdAt, title: 'Contact created', detail: origins[person.source] ?? null, by: null, status: null });
+  return items.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime()).slice(0, 200);
+}
+
+// A note on a contact. Anyone who can open the contact (the CRM permission) can add one; notes are plain text,
+// kept as written and never edited, and each one is audited.
+export async function addContactNote(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+  await context(db, tenant, actor.id, 'crm');
+  if (typeof body.body !== 'string') reject(400, 'invalid_note');
+  const text = (body.body as string).replace(/\r\n?/g, '\n').trim();
+  if (!text || text.length > 2000) reject(400, 'invalid_note');
+  await enterTenant(db, tenant);
+  const { rows: [person] } = await db.query('SELECT id FROM dashboard.people WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+  if (!person) reject(404, 'person_not_found');
+  const { rows: [note] } = await db.query(`INSERT INTO dashboard.contact_notes (tenant_id, person_id, author_id, body)
+    VALUES ($1, $2, $3, $4) RETURNING id, created_at AS at`, [tenant, id, actor.id, text]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'person.note', correlation, id);
+  return { id: note.id as string, at: note.at as string };
 }
 
 // A lead's page: its status and origin, the person behind it (masked phone, as on the Leads list) and their other leads.

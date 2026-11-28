@@ -1253,13 +1253,13 @@ onBeforeUnmount(() => {
             <button class="ghost small" type="button" @click="contactPick = []">Clear</button>
           </div>
           <div v-if="shownPeople.length" class="table-wrap bleed"><table v-cards class="inbox">
-            <thead><tr><th v-if="addableCampaigns.length" scope="col" class="check-col"><span class="sr-only">Select</span></th><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm">Segment</th><th scope="col" class="hide-sm">Owner</th><th scope="col">Lead</th><th scope="col" class="status-col">Calling</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
+            <thead><tr><th v-if="addableCampaigns.length" scope="col" class="check-col"><span class="sr-only">Select</span></th><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm hide-md">Segment</th><th scope="col" class="hide-sm hide-md">Owner</th><th scope="col">Lead</th><th scope="col" class="status-col">Calling</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in shownPeople" :key="item.id" :class="{ inactive: item.doNotCall }">
               <td v-if="addableCampaigns.length" class="check-col"><input v-model="contactPick" type="checkbox" :value="item.id" :disabled="item.doNotCall" :aria-label="'Select ' + item.name"></td>
               <td><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span><span v-if="item.title" class="hide-sm">{{ item.title }}</span><span v-if="item.email" class="hide-sm">{{ item.email }}</span></span></td>
               <td class="mono hide-sm nowrap">{{ item.phone }}</td>
-              <td class="hide-sm"><span class="queue-tag">{{ segmentLabels[item.segment] }}</span></td>
-              <td class="hide-sm muted">{{ item.owner ?? '–' }}</td>
+              <td class="hide-sm hide-md"><span class="queue-tag">{{ segmentLabels[item.segment] }}</span></td>
+              <td class="hide-sm hide-md muted">{{ item.owner ?? '–' }}</td>
               <td><span v-if="item.leadStatus" class="status" :class="'lead-' + item.leadStatus">{{ leadLabels[item.leadStatus] }}</span>
                 <button v-else-if="crmCanManage && !item.doNotCall" class="ghost small" type="button" :disabled="busy" @click="makeLead(item)">Make lead</button>
                 <span v-else class="muted">–</span></td>

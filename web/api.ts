@@ -63,6 +63,13 @@ export type ContactProfile = {
   leads: { id: string; slug: string; status: LeadStatus; source: string; campaign: string | null; owner: string | null; createdAt: string; updatedAt: string }[];
   campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; campaignStatus: Campaign['status']; status: string; attempts: number; updatedAt: string }[];
   lists: { id: string; name: string }[];
+  canNote: boolean;
+  activity: ContactActivity[];
+};
+export type ContactActivity = {
+  kind: 'note' | 'call' | 'conversation' | 'campaign' | 'lead' | 'created'; id: string; at: string; title: string;
+  detail: string | null; by: string | null; status: string | null; body?: string; score?: number | null;
+  call?: { direction: 'inbound' | 'outbound'; agentKind: 'human' | 'ai' | null; talkSeconds: number | null }; slug?: string | null;
 };
 export type LeadProfile = {
   canManage: boolean;
@@ -120,6 +127,7 @@ const messages: Record<string,string> = {
   invalid_phone: 'Enter a phone number of at least 7 digits, using digits, spaces, brackets or dashes.',
   invalid_email: 'Enter a valid email address or leave it empty.',
   invalid_contact: 'Check the contact details and try again.',
+  invalid_note: 'Write a note of up to 2,000 characters.',
   invalid_segment: 'Choose a segment.',
   invalid_people: 'Choose between 1 and 300 people for the list.',
   person_exists: 'A contact with this phone number already exists.',

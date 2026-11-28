@@ -145,22 +145,36 @@ try {
   assert.equal(await viewCall.evaluate((element) => document.activeElement === element), true);
   await manager.getByRole('link', { name: 'Contacts' }).click();
   await manager.getByRole('heading', { name: 'Contacts' }).waitFor();
+  // Table headers stick under the top bar while the page scrolls.
+  await manager.locator('.stage').evaluate((element) => element.scrollTo(0, 1200));
+  await manager.waitForTimeout(400); // let the page transition finish moving the content
+  const [headerTop, barBottom] = await manager.evaluate(() => [document.querySelector('.content table thead th')!.getBoundingClientRect().top,
+    document.querySelector('.stage-head')!.getBoundingClientRect().bottom]);
+  assert.ok(Math.abs(headerTop - barBottom) <= 1, `table header at ${headerTop}, top bar ends at ${barBottom}`);
+  // On desktop a table stays a table: its header cells line up with the cells below them.
+  assert.deepEqual(await manager.evaluate(() => { const table = document.querySelector<HTMLTableElement>('.content table')!;
+    return [getComputedStyle(table).display, Math.round(table.tHead!.rows[0]!.cells[1]!.getBoundingClientRect().x) === Math.round(table.tBodies[0]!.rows[0]!.cells[1]!.getBoundingClientRect().x)]; }), ['table', true]);
   await manager.getByRole('link', { name: /^Open contact / }).first().click();
   await manager.getByRole('heading', { name: 'Leads' }).waitFor();
   assert.match(new URL(manager.url()).pathname, /\/contacts\/[a-z0-9]+(?:-[a-z0-9]+)*$/);
   const contactName = await manager.getByRole('heading', { level: 1 }).textContent();
   await manager.reload();
   await manager.getByRole('heading', { level: 1, name: contactName ?? '' }).waitFor();
+  // The record page: add a note and it appears at the top of the activity timeline.
+  await manager.getByRole('heading', { name: 'Activity' }).waitFor();
+  await manager.getByLabel('Add a note').fill('Browser check note');
+  await manager.getByRole('button', { name: 'Save note' }).click();
+  await manager.locator('.timeline > li').first().getByText('Browser check note').waitFor();
   await manager.getByRole('button', { name: 'Edit' }).click();
   const editDrawer = manager.getByRole('dialog', { name: contactName ?? '' });
   await editDrawer.getByLabel('Company').fill('Quick edit check');
   await editDrawer.getByRole('button', { name: 'Save changes' }).click();
   await editDrawer.waitFor({ state: 'hidden' });
-  await manager.getByText('Quick edit check').waitFor();
+  await manager.locator('.record-props').getByText('Quick edit check').waitFor();
   await managerContext.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, and sign-out.');
 } finally {
   await browser.close();
 }
