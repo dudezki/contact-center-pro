@@ -6,27 +6,30 @@ const password = defineModel<string>('password', { required: true });
 defineProps<{ busy: boolean; error: string }>();
 const emit = defineEmits<{ submit: [] }>();
 
-type Account = { user: string; detail: string; scope: string };
+// Each option shows a photo when one exists, otherwise initials, with the name and position · tenant.
+type Account = { user: string; position: string; tenant: string; avatar?: string };
 const groups: { label: string; accounts: Account[] }[] = [
   { label: 'Workspace operators', accounts: [
-    { user: 'jordan', detail: 'Agent in Atlas, Supervisor in Beacon', scope: '2 workspaces' },
-    { user: 'atlas-agent', detail: 'Agent, assigned conversations only', scope: 'Atlas' },
-    { user: 'atlas-admin', detail: 'Administrator on the Starter plan', scope: 'Atlas' },
-    { user: 'beacon-admin', detail: 'Administrator on the Enterprise plan', scope: 'Beacon' },
-    { user: 'invitee', detail: 'No memberships until an invitation is accepted', scope: 'None' }
+    { user: 'jordan', position: 'Agent, supervisor', tenant: 'Atlas Support, Beacon CX' },
+    { user: 'atlas-agent', position: 'Agent', tenant: 'Atlas Support' },
+    { user: 'atlas-admin', position: 'Administrator', tenant: 'Atlas Support' },
+    { user: 'beacon-admin', position: 'Administrator', tenant: 'Beacon CX' },
+    { user: 'invitee', position: 'Invitee', tenant: 'No workspace yet' }
   ] },
   { label: 'Northstar call center', accounts: [
-    { user: 'ns-manager', detail: 'Manager: call dashboard, quality and team performance', scope: 'Northstar' },
-    { user: 'ns-quality', detail: 'Quality analyst who scores closed calls', scope: 'Northstar' },
-    { user: 'ns-agent', detail: 'Agent who takes calls and sets their status', scope: 'Northstar' },
-    { user: 'ns-admin', detail: 'Administrator of the call center workspace', scope: 'Northstar' }
+    { user: 'ns-manager', position: 'Manager', tenant: 'Northstar' },
+    { user: 'ns-quality', position: 'Quality analyst', tenant: 'Northstar' },
+    { user: 'ns-agent', position: 'Call agent', tenant: 'Northstar' },
+    { user: 'ns-admin', position: 'Administrator', tenant: 'Northstar' }
   ] },
   { label: 'Platform staff', accounts: [
-    { user: 'provisioner', detail: 'Creates workspaces, no tenant access', scope: 'Platform' },
-    { user: 'subscription-admin', detail: 'Assigns plans, suspends and restores', scope: 'Platform' },
-    { user: 'platform-admin', detail: 'Manages platform grants', scope: 'Platform' }
+    { user: 'provisioner', position: 'Provisioner', tenant: 'Platform' },
+    { user: 'subscription-admin', position: 'Subscription admin', tenant: 'Platform' },
+    { user: 'platform-admin', position: 'Platform admin', tenant: 'Platform' }
   ] }
 ];
+const initials = (name: string) => name.split(/[-.\s]+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join('');
+const tone = (name: string) => [...name].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
 const accounts = groups.flatMap((group) => group.accounts);
 
 const open = ref(false);
@@ -155,9 +158,10 @@ const index = (account: Account) => accounts.indexOf(account);
                 <div v-for="account in group.accounts" :key="account.user" :ref="(element) => { if (element) options[index(account)] = element as HTMLElement; }"
                   role="option" tabindex="-1" class="picker-option" :aria-selected="user.trim().toLowerCase() === account.user"
                   @click="choose(account)" @focus="active = index(account)">
+                  <img v-if="account.avatar" class="picker-avatar" :src="account.avatar" alt="">
+                  <span v-else class="picker-avatar" :class="'tone-' + tone(account.user)" aria-hidden="true">{{ initials(account.user) }}</span>
                   <span class="picker-user">{{ account.user }}</span>
-                  <span class="picker-scope">{{ account.scope }}</span>
-                  <span class="picker-detail">{{ account.detail }}</span>
+                  <span class="picker-detail">{{ account.position }} · {{ account.tenant }}</span>
                 </div>
               </template>
             </div>
