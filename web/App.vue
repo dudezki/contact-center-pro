@@ -19,6 +19,8 @@ import Integrations from './Integrations.vue';
 import NotificationBell from './NotificationBell.vue';
 import { channel, connect, disconnect, isLive, listen, live, onResume, projectFloor, reauthorize, shareFloor, startPulse, stopPulse } from './realtime';
 import { follow, unfollow } from './notifications';
+import Messages from './Messages.vue';
+import { dms, followDms, unfollowDms } from './dms';
 import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
@@ -116,10 +118,12 @@ const invitationToken = ref('');
 const bootstrapId = ref('');
 // The CRM module opens three pages; every other module is one page.
 const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'] };
-const sectionOrder = ['command', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members', 'general', 'integrations'];
+const sectionOrder = ['command', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members', 'general', 'integrations'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 const sections = computed(() => [
   ...(current.value?.modules.includes('overview') ? ['command'] : []),
+  // Every member can message the people in their workspace.
+  ...(current.value ? ['messages'] : []),
   ...(current.value?.modules ?? []).flatMap((module) => moduleSections[module] ?? [module]),
   ...(current.value?.permissions.includes('members') ? ['members'] : []),
   // Tenant admins configure their own workspace under Settings.
@@ -128,7 +132,7 @@ const sections = computed(() => [
 // Records with a full profile open their own page at /workspaces/:workspace/:section/:slug, for example
 // /contacts/ana-cruz. Campaigns render here; contacts, leads and members have their own page components.
 const itemId = ref('');
-const detailSections = ['campaigns', 'contacts', 'leads', 'members'];
+const detailSections = ['campaigns', 'contacts', 'leads', 'members', 'messages'];
 const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members'].includes(section.value));
 const crumb = ref('');
 const settingsDrawer = ref(false);
@@ -822,16 +826,17 @@ function applyFloor(next: CallFloor & { stale?: boolean }) {
 function stopLive() {
   liveStops.forEach((stop) => stop()); liveStops = []; liveKey = '';
   window.clearTimeout(reloadTimer); reloadTimer = undefined;
-  unfollow(); disconnect();
+  unfollow(); unfollowDms(); disconnect();
 }
 function startLive(workspace: Context, me: Identity) {
   const key = [workspace.id, me.id, workspace.role, workspace.permissions.join()].join('|');
   if (key === liveKey) return;
   liveStops.forEach((stop) => stop()); liveStops = [];
-  if (live.tenant !== workspace.id || live.user !== me.id) { unfollow(); void connect(workspace.id, me.id); }
+  if (live.tenant !== workspace.id || live.user !== me.id) { unfollow(); unfollowDms(); void connect(workspace.id, me.id); }
   else void reauthorize();
   liveKey = key;
   follow(workspace.id);
+  followDms(workspace.id, me.id);
   liveStops.push(
     listen(channel.all(), 'context', () => { void reauthorize(); void recheckAccess(); }),
     listen(channel.all(), 'campaigns', () => liveReload(['campaigns'])),
@@ -1117,7 +1122,7 @@ onBeforeUnmount(() => {
       </nav>
       <nav v-else aria-label="Workspace">
         <a v-for="item in sections.filter((entry) => !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
-          @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
+          @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}<span v-if="item === 'messages' && dms.unread" class="nav-count" :aria-label="dms.unread + ' unread'">{{ dms.unread > 99 ? '99+' : dms.unread }}</span></a>
         <template v-for="group in visibleGroups" :key="group.key">
         <a v-if="group.key === 'operations' && sections.includes('campaigns')" class="nav-campaigns" :href="'/workspaces/' + current.id + '/campaigns'" :aria-current="section === 'campaigns' ? 'page' : undefined"
           @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')"><Icon name="campaigns" />Campaigns</a>
@@ -1168,7 +1173,8 @@ onBeforeUnmount(() => {
           <div>
             <p v-if="detail" class="back"><a :href="'/workspaces/' + current.id + '/campaigns'" @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')">← Campaigns</a></p>
             <h1>{{ detail ? detail.campaign.name : label(section) }}</h1>
-            <p v-if="section === 'command'" class="subtitle">Live figures for {{ current.role === 'agent' ? 'your work' : 'the workspace' }}, and an assistant that answers from the data your role can see.</p>
+            <p v-if="section === 'messages'" class="subtitle">Direct messages with the people in this workspace. Only the two of you can read them.</p>
+            <p v-else-if="section === 'command'" class="subtitle">Live figures for {{ current.role === 'agent' ? 'your work' : 'the workspace' }}, and an assistant that answers from the data your role can see.</p>
             <p v-else-if="section === 'overview'" class="subtitle">{{ current.role === 'agent' ? 'Counts include only the conversations assigned to you.' : 'Current workload across every queue in this workspace.' }}</p>
             <p v-else-if="section === 'analytics'" class="subtitle">How conversations are distributed by status and queue.</p>
             <p v-else-if="section === 'conversations'" class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned to you' : 'in this workspace' }}</p>
@@ -1206,6 +1212,7 @@ onBeforeUnmount(() => {
 
         <div v-if="loadingSection" class="skeleton" role="status"><span class="sr-only">Loading {{ section }}…</span><i></i><i></i><i></i></div>
 
+        <Messages v-else-if="section === 'messages'" :tenant="current.id" :slug="itemId" @navigate="navigate" />
         <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :subject="person?.subject ?? ''" :sections="sections" @navigate="navigate" />
 
         <ContactPage v-else-if="profile && section === 'contacts'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @quick="openQuick" @edit="openEdit" @enrich="openEnrich" @title="(name) => crumb = name" />
