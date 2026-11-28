@@ -1214,3 +1214,46 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .pop-enter-active, .pop-leave-active { transition: opacity .12s ease-out, transform .12s ease-out; }
 .pop-enter-from, .pop-leave-to { opacity: 0; transform: translateY(-4px); }
 @media (max-width: 900px) { .bell-panel { position: fixed; top: calc(var(--stage-head) + 4px); right: 12px; left: 12px; width: auto; } }
+
+/* Direct messages (web/Messages.vue): chats on the left, the open chat on the right; one at a time on phones. */
+.nav-count { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--signal); color: var(--on-signal); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+.dm { display: grid; grid-template-columns: 300px minmax(0, 1fr); height: calc(100dvh - var(--stage-head) - 170px); min-height: 420px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.dm-list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.dm-start { padding: 12px var(--gutter) 12px var(--gutter); border-bottom: 1px solid var(--line); }
+.dm-list ul { margin: 0; padding: 0; list-style: none; overflow-y: auto; }
+.dm-row { display: flex; align-items: center; gap: 10px; padding: 10px 14px 10px var(--gutter); color: inherit; text-decoration: none; border-bottom: 1px solid var(--line); }
+.dm-row:hover { background: var(--hover); }
+.dm-row[aria-current] { background: var(--sunk); box-shadow: inset 3px 0 0 var(--ink); }
+.dm-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.dm-row-text { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.dm-row-top { display: flex; justify-content: space-between; gap: 8px; }
+.dm-name { font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-row time { flex: none; font-size: 11.5px; color: var(--muted); }
+.dm-preview { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-unread { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--signal); color: var(--on-signal); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+.dm-empty { margin: 0; padding: 18px var(--gutter); color: var(--muted); font-size: 13px; }
+.dm-chat { display: flex; flex-direction: column; min-height: 0; }
+.dm-pick { margin: auto; text-align: center; }
+.dm-head { display: flex; align-items: center; gap: 10px; padding: 10px var(--gutter); border-bottom: 1px solid var(--line); }
+.dm-head h2 { margin: 0; font-size: 14px; }
+.dm-head p { margin: 0; font-size: 12px; color: var(--muted); }
+.dm-back { display: none; color: inherit; }
+.dm-back .icon { width: 18px; height: 18px; }
+.dm-log { flex: 1; margin: 0; padding: 16px var(--gutter); list-style: none; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.dm-log li { display: grid; gap: 3px; max-width: min(560px, 80%); }
+.dm-log li.mine { align-self: flex-end; justify-items: end; }
+.dm-bubble { margin: 0; padding: 8px 12px; border-radius: 12px; background: var(--sunk); border: 1px solid var(--line); font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dm-log li.mine .dm-bubble { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
+.dm-log time { font-size: 11px; color: var(--muted); }
+.dm-chat .skeleton, .dm-chat .alert { margin: 16px var(--gutter); }
+.dm-chat > .dm-empty:not(.dm-pick) { flex: 1; }
+.dm-compose { display: flex; gap: 8px; align-items: flex-end; padding: 10px var(--gutter); border-top: 1px solid var(--line); }
+.dm-compose textarea { flex: 1; min-height: 38px; max-height: 140px; resize: vertical; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: inherit; font-size: 13.5px; }
+.dm-compose textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+@media (max-width: 900px) {
+  .dm { grid-template-columns: 1fr; height: calc(100dvh - var(--stage-head) - 140px); }
+  .dm-list { border-right: 0; }
+  .dm.dm-chatting .dm-list, .dm:not(.dm-chatting) .dm-chat { display: none; }
+  .dm-back { display: inline-flex; }
+  .dm-start, .dm-row, .dm-empty, .dm-head, .dm-log, .dm-compose { padding-inline: 16px; }
+}
