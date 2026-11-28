@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import SignIn from './SignIn.vue';
 import Icon from './Icon.vue';
+import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
@@ -174,20 +175,39 @@ async function loadSection(controller: AbortController) {
 
 async function route(moveFocus = false) {
   const previous = view.value;
+  const routePath = location.pathname;
+  const match = /^\/workspaces\/([a-f\d-]{36})(?:\/([a-z]+)(?:\/([a-f\d-]{36}))?)?$/i.exec(routePath);
+  // Moving between pages of the open workspace keeps the shell (sidebar and top bar) mounted; only the
+  // content area changes. The workspace context is still re-read, so plan and role changes apply.
+  const soft = previous === 'workspace' && !!current.value && match?.[1]?.toLowerCase() === current.value.id && !location.search;
   pending.value?.abort();
   const controller = new AbortController();
   pending.value = controller;
-  current.value = undefined;
+  if (!soft) current.value = undefined;
   loadingSection.value = false;
   error.value = ''; notice.value = ''; resetContent();
-  view.value = 'loading';
+  if (!soft) view.value = 'loading';
   dirty.value = false;
   lastRoute = location.pathname + location.search;
   catalog.value = []; grants.value = [];
-  const routePath = location.pathname;
-  const match = /^\/workspaces\/([a-f\d-]{36})(?:\/([a-z]+)(?:\/([a-f\d-]{36}))?)?$/i.exec(routePath);
   try {
     const signal = controller.signal;
+    if (soft) {
+      section.value = match?.[2] ?? 'overview';
+      itemId.value = section.value === 'campaigns' ? match?.[3]?.toLowerCase() ?? '' : '';
+      loadingSection.value = true;
+      const data = await api<Context>(path('context'),'GET',{},signal);
+      if (signal.aborted) return;
+      current.value = data;
+      workspaceName.value = data.displayName;
+      if (!sections.value.includes(section.value) || (match?.[3] && !itemId.value)) {
+        view.value = 'error';
+        error.value = 'Your role or plan does not allow this page.';
+        return;
+      }
+      await loadSection(controller);
+      return;
+    }
     const [identity, memberships] = await Promise.all([
       api<Identity>('/api/me','GET',{},signal), api<Workspace[]>('/api/me/tenants','GET',{},signal)
     ]);
@@ -295,22 +315,17 @@ async function acceptInvite() {
   });
 }
 
-async function saveStatus(event: Event, record: Conversation) {
-  const select = event.target as HTMLSelectElement;
+async function saveStatus(status: string, record: Conversation) {
   const controller = pending.value;
-  const status = select.value;
-  select.value = record.status;
   await run(async () => {
     const result = await api<Conversation>(path('conversations/' + record.id),'PATCH',{ status });
     if (controller === pending.value) { record.status = result.status; notice.value = 'Conversation updated.'; }
   });
 }
 
-async function saveAssignment(event: Event, record: Conversation) {
-  const select = event.target as HTMLSelectElement;
+async function saveAssignment(value: string, record: Conversation) {
   const controller = pending.value;
-  const assignedUserId = select.value || null;
-  select.value = record.assignedUserId ?? '';
+  const assignedUserId = value || null;
   await run(async () => {
     const result = await api<Conversation>(path('conversations/' + record.id),'PATCH',{ assignedUserId });
     if (controller === pending.value) { record.assignedUserId = result.assignedUserId; notice.value = 'Assignment updated.'; }
@@ -492,8 +507,8 @@ const createContact = () => crmAction(async () => {
   creating.value = false; dirty.value = false; contactForm.value = blankContact();
   return `${form.name} added to contacts.`;
 });
-const setCallable = (person: Person, event: Event) => crmAction(async () => {
-  const doNotCall = (event.target as HTMLSelectElement).value === 'dnc';
+const setCallable = (person: Person, value: string) => crmAction(async () => {
+  const doNotCall = value === 'dnc';
   await api(path('contacts/' + person.id), 'PATCH', { doNotCall });
   return doNotCall ? `${person.name} is marked do not call and leaves every campaign that has not reached them.` : `${person.name} can be called again.`;
 });
@@ -511,10 +526,8 @@ const generateLeads = (list: ProspectList) => crmAction(async () => {
   const result = await api<{ created: number }>(path('prospecting/' + list.id + '/leads'), 'POST');
   return result.created ? `${result.created} new ${result.created === 1 ? 'lead' : 'leads'} from ${list.name}.` : `Everyone callable on ${list.name} already has an open lead.`;
 });
-const setLeadStatus = (lead: Lead, event: Event) => crmAction(async () => {
-  const select = event.target as HTMLSelectElement;
-  const status = select.value as LeadStatus;
-  select.value = lead.status;
+const setLeadStatus = (lead: Lead, value: string) => crmAction(async () => {
+  const status = value as LeadStatus;
   await api(path('leads/' + lead.id), 'PATCH', { status });
   return `${lead.name} moved to ${leadLabels[status].toLowerCase()}.`;
 });
@@ -591,10 +604,8 @@ async function createCampaign() {
     }
   });
 }
-async function setCampaignStatus(item: Campaign, event: Event) {
-  const select = event.target as HTMLSelectElement;
-  const status = select.value as Campaign['status'];
-  select.value = item.status;
+async function setCampaignStatus(item: Campaign, value: string) {
+  const status = value as Campaign['status'];
   if (status === item.status) return;
   const controller = pending.value;
   await run(async () => {
@@ -714,6 +725,25 @@ const donut = computed(() => {
 const activeSeats = computed(() => members.value.filter((member) => member.active).length);
 const monogram = (name: string) => name.split(/\s+/).filter(Boolean).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
 const tone = (id: string) => [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
+// Options for the app's custom selects (UiSelect): icons, avatars, status dots and secondary text.
+const workspaceOptions = computed<SelectOption[]>(() => workspaces.value.map((item) => ({
+  value: item.id, label: item.displayName, detail: roleLabel(item.role), avatar: item.displayName, tone: tone(item.id) })));
+const conversationStatusOptions: SelectOption[] = ['open', 'pending', 'closed'].map((status) => ({ value: status, label: title(status), dot: 'ink-' + status }));
+const assigneeOptions = computed<SelectOption[]>(() => [{ value: '', label: 'Unassigned', icon: 'human' },
+  ...members.value.map((member) => ({ value: member.id, label: member.subject, detail: roleLabel(member.role), avatar: member.subject }))]);
+const roleSelectOptions: SelectOption[] = roleOptions.map((role) => ({ value: role, label: roleLabel(role) }));
+const callableOptions: SelectOption[] = [{ value: 'ok', label: 'Callable', dot: 'ink-closed' }, { value: 'dnc', label: 'Do not call', dot: 'ink-open' }];
+const leadStatusOptions = computed<SelectOption[]>(() => Object.entries(leadLabels).map(([key, text]) => ({ value: key, label: text, dot: 'lead-' + key })));
+const segmentOptions = computed<SelectOption[]>(() => Object.entries(segmentLabels).map(([key, text]) => ({ value: key, label: text })));
+const campaignStatusOptions = (item: Campaign): SelectOption[] => [item.status, ...nextStatus[item.status]]
+  .map((status) => ({ value: status, label: campaignStatus[status], dot: 'camp-' + status }));
+const people_ = (items: { id: string; name: string }[]): SelectOption[] => items.map((item) => ({ value: item.id, label: item.name, avatar: item.name }));
+const planOptions: SelectOption[] = ['starter', 'professional', 'enterprise'].map((plan) => ({ value: plan, label: title(plan) }));
+const subscriptionStatusOptions: SelectOption[] = [{ value: 'active', label: 'Active', dot: 'ink-closed' }, { value: 'suspended', label: 'Suspended', dot: 'ink-open' }];
+const grantOptions: SelectOption[] = [
+  { value: 'provisioner', label: 'Tenant Provisioner', detail: 'Creates workspaces and their first invitation' },
+  { value: 'subscription_admin', label: 'Subscription Administrator', detail: 'Assigns plans and suspends workspaces' },
+  { value: 'platform_admin', label: 'Platform Administrator', detail: 'Grants these platform roles' }];
 const assigneeName = (id: string | null) => members.value.find((member) => member.id === id)?.subject ?? 'Unassigned';
 function ago(value: string) {
   const minutes = Math.round((Date.now() - Date.parse(value)) / 60_000);
@@ -811,14 +841,10 @@ onBeforeUnmount(() => {
   <div v-else-if="view === 'workspace' && current" class="shell">
     <aside class="rail">
       <a class="wordmark rail-brand" href="/?choose=1" @click.prevent="navigate('/?choose=1')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
-      <label class="switcher">
-        <span class="chip-mono" :class="'tone-' + tone(current.id)" aria-hidden="true">{{ monogram(current.displayName) }}</span>
-        <span class="sr-only">Switch workspace</span>
-        <select :value="current.id" @change="navigate('/workspaces/' + ($event.target as HTMLSelectElement).value + '/overview')">
-          <option v-for="item in workspaces" :key="item.id" :value="item.id">{{ item.displayName }}</option>
-        </select>
-        <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
-      </label>
+      <div class="switcher">
+        <UiSelect variant="switcher" label="Switch workspace" :model-value="current.id" :options="workspaceOptions"
+          @change="(id) => navigate('/workspaces/' + id + '/overview')" />
+      </div>
       <nav aria-label="Workspace">
         <a v-for="item in inlineSections.filter((entry) => narrow || !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
           @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}</a>
@@ -870,6 +896,8 @@ onBeforeUnmount(() => {
       </header>
 
       <main id="main" ref="main" tabindex="-1" class="content">
+        <Transition name="page" mode="out-in">
+        <div :key="section + '/' + itemId" class="page">
         <div class="page-head">
           <div>
             <p v-if="detail" class="back"><a :href="'/workspaces/' + current.id + '/campaigns'" @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')">← Campaigns</a></p>
@@ -982,16 +1010,11 @@ onBeforeUnmount(() => {
               <td><span class="queue-tag">{{ record.queue }}</span></td>
               <td class="hide-sm muted"><time :datetime="record.openedAt" :title="stamp(record.openedAt)">{{ ago(record.openedAt) }}</time></td>
               <td v-if="current.permissions.includes('update')" class="cell-select with-dot" :class="'ink-' + record.status">
-                <select :aria-label="'Status for ' + record.id.slice(0,8)" :value="record.status" :disabled="busy" @change="saveStatus($event,record)">
-                  <option v-for="status in ['open','pending','closed']" :key="status" :value="status">{{ title(status) }}</option>
-                </select>
+                <UiSelect variant="cell" :label="'Status for ' + record.id.slice(0,8)" :model-value="record.status" :options="conversationStatusOptions" :disabled="busy" @change="(value) => saveStatus(value, record)" />
               </td>
               <td v-else><span class="status" :class="'is-' + record.status">{{ title(record.status) }}</span></td>
               <td v-if="current.permissions.includes('assign')" class="cell-select">
-                <select :aria-label="'Assignee for ' + record.id.slice(0,8)" :title="assigneeName(record.assignedUserId)" :value="record.assignedUserId ?? ''" :disabled="busy" @change="saveAssignment($event,record)">
-                  <option value="">Unassigned</option>
-                  <option v-for="member in members" :key="member.id" :value="member.id">{{ member.subject }}</option>
-                </select>
+                <UiSelect variant="cell" :label="'Assignee for ' + record.id.slice(0,8)" :title="assigneeName(record.assignedUserId)" :model-value="record.assignedUserId ?? ''" :options="assigneeOptions" :disabled="busy" @change="(value) => saveAssignment(value, record)" />
               </td>
             </tr></tbody>
           </table></div>
@@ -1134,7 +1157,7 @@ onBeforeUnmount(() => {
               <label>Email <span class="hint">optional</span><input v-model="contactForm.email" type="email" maxlength="254"></label>
               <label>Company <span class="hint">optional</span><input v-model="contactForm.company" maxlength="120"></label>
               <label>Job title <span class="hint">optional</span><input v-model="contactForm.title" maxlength="120"></label>
-              <label>Segment<select v-model="contactForm.segment"><option v-for="(text, key) in segmentLabels" :key="key" :value="key">{{ text }}</option></select></label>
+              <label>Segment<UiSelect v-model="contactForm.segment" label="Segment" :options="segmentOptions" /></label>
             </div>
             <div class="actions"><button class="primary" :disabled="busy">Add contact</button><button class="ghost" type="button" @click="creating = false; dirty = false">Cancel</button></div>
           </form>
@@ -1146,7 +1169,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="contactPick.length" class="bulk-bar" role="region" aria-label="Selected contacts">
             <span><strong>{{ contactPick.length }}</strong> selected</span>
-            <label><span class="sr-only">Campaign</span><select v-model="addTarget"><option value="" disabled>Choose an outbound campaign</option><option v-for="item in addableCampaigns" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
+            <UiSelect v-model="addTarget" label="Campaign" placeholder="Choose an outbound campaign" :options="addableCampaigns.map((item) => ({ value: item.id, label: item.name, detail: campaignStatus[item.status], icon: 'outbound' }))" />
             <button class="primary small" type="button" :disabled="busy || !addTarget" @click="addContactsTo(addTarget, contactPick, addableCampaigns.find((item) => item.id === addTarget)?.name ?? 'the campaign')">Add to campaign</button>
             <button class="ghost small" type="button" @click="contactPick = []">Clear</button>
           </div>
@@ -1162,9 +1185,7 @@ onBeforeUnmount(() => {
                 <button v-else-if="crmCanManage && !item.doNotCall" class="ghost small" type="button" :disabled="busy" @click="makeLead(item)">Make lead</button>
                 <span v-else class="muted">–</span></td>
               <td v-if="crmCanManage" class="cell-select with-dot" :class="item.doNotCall ? 'ink-open' : 'ink-closed'">
-                <select :value="item.doNotCall ? 'dnc' : 'ok'" :disabled="busy" :aria-label="'Calling preference for ' + item.name" @change="setCallable(item, $event)">
-                  <option value="ok">Callable</option><option value="dnc">Do not call</option>
-                </select></td>
+                <UiSelect variant="cell" :model-value="item.doNotCall ? 'dnc' : 'ok'" :options="callableOptions" :disabled="busy" :label="'Calling preference for ' + item.name" @change="(value) => setCallable(item, value)" /></td>
               <td v-else><span class="status" :class="item.doNotCall ? 'lead-lost' : 'lead-qualified'">{{ item.doNotCall ? 'Do not call' : 'Callable' }}</span></td>
             </tr></tbody>
           </table></div>
@@ -1229,9 +1250,7 @@ onBeforeUnmount(() => {
               <td class="hide-sm muted">{{ lead.owner ?? 'Unassigned' }}</td>
               <td class="hide-sm muted">{{ ago(lead.updatedAt) }}</td>
               <td v-if="crmCanManage && openLeads.includes(lead.status)" class="cell-select with-dot" :class="'lead-' + lead.status">
-                <select :value="lead.status" :disabled="busy" :aria-label="'Status of lead ' + lead.name" @change="setLeadStatus(lead, $event)">
-                  <option v-for="(text, key) in leadLabels" :key="key" :value="key">{{ text }}</option>
-                </select></td>
+                <UiSelect variant="cell" :model-value="lead.status" :options="leadStatusOptions" :disabled="busy" :label="'Status of lead ' + lead.name" @change="(value) => setLeadStatus(lead, value)" /></td>
               <td v-else><span class="status" :class="'lead-' + lead.status">{{ leadLabels[lead.status] }}</span></td>
             </tr></tbody>
           </table></div>
@@ -1307,7 +1326,7 @@ onBeforeUnmount(() => {
           <section class="panel" v-else>
             <form v-if="detail.canEdit" class="staffing" @input="dirty = true" @submit.prevent="saveTeam">
               <label class="manager-pick">Campaign manager
-                <select v-model="teamForm.managerId" :disabled="!detail.canChangeManager"><option v-for="item in detail.options.managers" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+                <UiSelect v-model="teamForm.managerId" label="Manager" :disabled="!detail.canChangeManager" :options="people_(detail.options.managers)" />
                 <span v-if="!detail.canChangeManager" class="hint">Only an admin can hand a campaign to another manager.</span></label>
               <fieldset>
                 <legend>Teams</legend>
@@ -1350,7 +1369,7 @@ onBeforeUnmount(() => {
             <div class="form-grid">
               <label>Campaign name<input v-model="campaignForm.name" required maxlength="80" :placeholder="campaignForm.direction === 'inbound' ? 'Billing hotline' : 'Plan renewal reminders'"></label>
               <label>{{ campaignForm.direction === 'inbound' ? 'Queue that answers' : 'Report under queue' }}
-                <select v-model="campaignForm.queueId" required><option v-for="queue in board.queues" :key="queue.id" :value="queue.id">{{ queue.name }}</option></select></label>
+                <UiSelect v-model="campaignForm.queueId" label="Queue" required :options="board.queues.map((queue) => ({ value: queue.id, label: queue.name, icon: 'inbound' }))" /></label>
               <label v-if="campaignForm.direction === 'inbound'">Number callers dial<input v-model="campaignForm.number" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-2400"></label>
               <label v-else>Lines at once<input v-model.number="campaignForm.pacing" required type="number" min="1" max="20"></label>
             </div>
@@ -1364,9 +1383,9 @@ onBeforeUnmount(() => {
             </fieldset>
             <template v-if="campaignForm.direction === 'outbound'">
               <label v-if="campaignForm.agentMode !== 'human'">AI agent that dials
-                <select v-model="campaignForm.aiAgentId" required><option v-for="bot in board.aiAgents" :key="bot.id" :value="bot.id">{{ bot.name }} · {{ bot.purpose }}</option></select></label>
+                <UiSelect v-model="campaignForm.aiAgentId" label="AI agent" required :options="board.aiAgents.map((bot) => ({ value: bot.id, label: bot.name, detail: bot.purpose, icon: 'ai' }))" /></label>
               <label>Who to call: a prospect list from the CRM
-                <select v-model="campaignForm.prospectListId" required><option v-for="item in board.prospectLists" :key="item.id" :value="item.id">{{ item.name }} · {{ item.callable }} callable</option></select>
+                <UiSelect v-model="campaignForm.prospectListId" label="Prospect list" required :options="board.prospectLists.map((item) => ({ value: item.id, label: item.name, detail: item.callable + ' callable', icon: 'prospecting' }))" />
                 <span class="hint">People marked do not call are left out. <a :href="'/workspaces/' + current.id + '/prospecting'" @click.prevent="navigate('/workspaces/' + current.id + '/prospecting')">Build a list in Prospecting</a></span></label>
             </template>
             <div class="actions"><button class="primary" :disabled="busy">Save as draft</button><button class="ghost" type="button" @click="creating = false; dirty = false">Cancel</button></div>
@@ -1390,10 +1409,7 @@ onBeforeUnmount(() => {
               <td class="numeric mono hide-sm">{{ clock(item.avgWait) }}</td>
               <td class="numeric hide-sm">{{ pct(item.abandoned, item.calls) ?? '–' }}{{ item.calls ? '%' : '' }}</td>
               <td v-if="item.canEdit && nextStatus[item.status].length" class="cell-select with-dot" :class="'camp-' + item.status">
-                <select :value="item.status" :disabled="busy" :aria-label="'Status of ' + item.name" @change="setCampaignStatus(item, $event)">
-                  <option :value="item.status">{{ campaignStatus[item.status] }}</option>
-                  <option v-for="next in nextStatus[item.status]" :key="next" :value="next">{{ campaignStatus[next] }}</option>
-                </select></td>
+                <UiSelect variant="cell" :model-value="item.status" :options="campaignStatusOptions(item)" :disabled="busy" :label="'Status of ' + item.name" @change="(value) => setCampaignStatus(item, value)" /></td>
               <td v-else><span class="status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
             </tr></tbody>
           </table></div>
@@ -1414,10 +1430,7 @@ onBeforeUnmount(() => {
               <td class="numeric hide-sm"><span :class="{ 'live-dot': item.live }">{{ item.live }}</span><span class="muted"> / {{ item.pacing }}</span></td>
               <td class="numeric mono hide-sm">{{ clock(item.avgTalk) }}</td>
               <td v-if="item.canEdit && nextStatus[item.status].length" class="cell-select with-dot" :class="'camp-' + item.status">
-                <select :value="item.status" :disabled="busy" :aria-label="'Status of ' + item.name" @change="setCampaignStatus(item, $event)">
-                  <option :value="item.status">{{ campaignStatus[item.status] }}</option>
-                  <option v-for="next in nextStatus[item.status]" :key="next" :value="next">{{ campaignStatus[next] }}</option>
-                </select></td>
+                <UiSelect variant="cell" :model-value="item.status" :options="campaignStatusOptions(item)" :disabled="busy" :label="'Status of ' + item.name" @change="(value) => setCampaignStatus(item, value)" /></td>
               <td v-else><span class="status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
             </tr></tbody>
           </table></div>
@@ -1461,7 +1474,7 @@ onBeforeUnmount(() => {
               <h2>Invite a member</h2>
               <div class="pair">
                 <label>Demo username<input v-model="memberForm.invitee" required spellcheck="false"></label>
-                <label>Role<select v-model="memberForm.role"><option v-for="role in roleOptions" :key="role" :value="role">{{ roleLabel(role) }}</option></select></label>
+                <label>Role<UiSelect v-model="memberForm.role" label="Role" :options="roleSelectOptions" /></label>
               </div>
               <button class="primary" :disabled="busy">Create invitation</button>
               <label v-if="invitationToken">Invitation token<input class="mono" readonly :value="invitationToken" @focus="($event.target as HTMLInputElement).select()"></label>
@@ -1475,12 +1488,14 @@ onBeforeUnmount(() => {
                 <form :id="'member-' + member.id" @input="dirty = true" @submit.prevent="changeMember(member,$event)"></form>
                 <span class="row-main"><span class="avatar" aria-hidden="true">{{ member.subject.slice(0,1).toUpperCase() }}</span><strong>{{ member.subject }}</strong><span v-if="member.id === person?.id" class="muted">You</span></span>
               </td>
-              <td class="cell-select"><select name="role" :form="'member-' + member.id" :aria-label="'Role for ' + member.subject" :value="member.role" @change="dirty = true"><option v-for="role in roleOptions" :key="role" :value="role">{{ roleLabel(role) }}</option></select></td>
+              <td class="cell-select"><UiSelect variant="cell" name="role" :form="'member-' + member.id" :label="'Role for ' + member.subject" :default-value="member.role" :options="roleSelectOptions" @change="dirty = true" /></td>
               <td><label class="check"><input name="active" type="checkbox" :form="'member-' + member.id" :checked="member.active" :disabled="!member.active" @change="dirty = true"> Active</label></td>
               <td class="numeric"><button class="ghost small" :form="'member-' + member.id" :disabled="busy || !member.active">Save access</button></td>
             </tr></tbody>
           </table></div>
         </template>
+        </div>
+        </Transition>
       </main>
     </div>
   </div>
@@ -1489,14 +1504,10 @@ onBeforeUnmount(() => {
     <header class="top">
       <a class="wordmark" :href="person ? '/?choose=1' : '/'" @click.prevent="navigate(person ? '/?choose=1' : '/')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
       <div v-if="person" class="top-actions">
-        <label v-if="workspaces.length" class="switcher compact">
-          <span class="sr-only">Switch workspace</span>
-          <select :value="''" @change="navigate('/workspaces/' + ($event.target as HTMLSelectElement).value + '/overview')">
-            <option value="" disabled>Choose workspace</option>
-            <option v-for="item in workspaces" :key="item.id" :value="item.id">{{ item.displayName }}</option>
-          </select>
-          <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
-        </label>
+        <div v-if="workspaces.length" class="switcher compact">
+          <UiSelect variant="switcher" label="Switch workspace" model-value="" placeholder="Choose workspace" :options="workspaceOptions"
+            @change="(id) => navigate('/workspaces/' + id + '/overview')" />
+        </div>
         <span class="muted hide-sm">{{ person.subject }}</span>
         <button class="ghost" type="button" :disabled="busy" @click="logout">Sign out</button>
       </div>
@@ -1566,8 +1577,8 @@ onBeforeUnmount(() => {
                 <form :id="'subscription-' + item.id" @input="dirty = true" @submit.prevent="changeSubscription(item,$event)"></form>
                 <span class="row-main"><span class="chip-mono" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span><strong>{{ item.displayName }}</strong></span>
               </td>
-              <td class="cell-select"><select name="plan" :form="'subscription-' + item.id" :aria-label="'Plan for ' + item.displayName" :value="item.plan ?? 'starter'" @change="dirty = true"><option v-for="plan in ['starter','professional','enterprise']" :key="plan" :value="plan">{{ title(plan) }}</option></select></td>
-              <td class="cell-select"><select name="status" :form="'subscription-' + item.id" :aria-label="'Status for ' + item.displayName" :value="item.status ?? 'active'" @change="dirty = true"><option value="active">Active</option><option value="suspended">Suspended</option></select></td>
+              <td class="cell-select"><UiSelect variant="cell" name="plan" :form="'subscription-' + item.id" :label="'Plan for ' + item.displayName" :default-value="item.plan ?? 'starter'" :options="planOptions" @change="dirty = true" /></td>
+              <td class="cell-select"><UiSelect variant="cell" name="status" :form="'subscription-' + item.id" :label="'Status for ' + item.displayName" :default-value="item.status ?? 'active'" :options="subscriptionStatusOptions" @change="dirty = true" /></td>
               <td class="numeric"><button class="ghost small" :form="'subscription-' + item.id" :disabled="busy">Save subscription</button></td>
             </tr></tbody>
           </table></div>
@@ -1576,7 +1587,7 @@ onBeforeUnmount(() => {
           <div class="block-head"><h2 id="grants">Platform grants</h2><span>{{ grants.length }} grants</span></div>
           <form class="card inline" @input="dirty = true" @submit.prevent="changeGrant">
             <label>Demo username<input v-model="grantForm.user" required spellcheck="false"></label>
-            <label>Grant<select v-model="grantForm.role"><option value="provisioner">Tenant Provisioner</option><option value="subscription_admin">Subscription Administrator</option><option value="platform_admin">Platform Administrator</option></select></label>
+            <label>Grant<UiSelect v-model="grantForm.role" label="Grant" :options="grantOptions" /></label>
             <label class="check"><input v-model="grantForm.active" type="checkbox"> Active</label>
             <button class="primary" :disabled="busy">Save grant</button>
           </form>
