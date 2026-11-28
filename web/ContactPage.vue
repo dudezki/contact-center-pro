@@ -90,7 +90,7 @@ onBeforeUnmount(() => controller.abort());
     </dl>
 
     <div class="block-head section-gap"><h2>Leads</h2><span>{{ data.leads.length }} {{ data.leads.length === 1 ? 'lead' : 'leads' }}</span></div>
-    <div v-if="data.leads.length" class="table-wrap bleed"><table class="inbox">
+    <div v-if="data.leads.length" class="table-wrap bleed"><table v-cards class="inbox">
       <thead><tr><th scope="col">Lead</th><th scope="col" class="hide-sm">Owner</th><th scope="col" class="hide-sm">Updated</th><th scope="col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
       <tbody><tr v-for="lead in data.leads" :key="lead.id">
         <td><span class="subject">{{ leadSources[lead.source] ?? lead.source }}</span><span class="meta"><span v-if="lead.campaign">{{ lead.campaign }}</span><span>opened {{ ago(lead.createdAt) }}</span></span></td>
@@ -104,7 +104,7 @@ onBeforeUnmount(() => controller.abort());
 
     <template v-if="data.campaigns.length">
       <div class="block-head section-gap"><h2>Campaign calls</h2><span>{{ data.campaigns.length }} {{ data.campaigns.length === 1 ? 'campaign' : 'campaigns' }}</span></div>
-      <div class="table-wrap bleed"><table class="inbox">
+      <div class="table-wrap bleed"><table v-cards class="inbox">
         <thead><tr><th scope="col">Campaign</th><th scope="col">Dialing</th><th scope="col" class="numeric hide-sm">Attempts</th><th scope="col" class="hide-sm">Updated</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
         <tbody><tr v-for="item in data.campaigns" :key="item.slug">
           <td><span class="subject">{{ item.name }}</span><span class="meta"><span>{{ campaignLabels[item.campaignStatus] }}</span></span></td>

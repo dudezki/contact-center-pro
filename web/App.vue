@@ -1072,7 +1072,7 @@ onBeforeUnmount(() => {
               {{ key === 'all' ? 'All' : title(key) }}<span>{{ recordTotals[key] }}</span>
             </button>
           </div>
-          <div v-if="visibleRecords.length" class="table-wrap bleed"><table class="inbox">
+          <div v-if="visibleRecords.length" class="table-wrap bleed"><table v-cards class="inbox">
             <thead><tr>
               <th scope="col">Conversation</th><th scope="col">Queue</th><th scope="col" class="hide-sm">Opened</th>
               <th scope="col">Status</th><th v-if="current.permissions.includes('assign')" scope="col">Assignee</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th>
@@ -1130,7 +1130,7 @@ onBeforeUnmount(() => {
           </dl>
 
           <div class="block-head section-gap"><h2>{{ current.role === 'agent' ? 'Your live calls' : 'Live calls' }}</h2><span>{{ floor.calls.length }} on the floor</span></div>
-          <div v-if="floor.calls.length" class="table-wrap bleed"><table class="calls-table">
+          <div v-if="floor.calls.length" class="table-wrap bleed"><table v-cards class="calls-table">
             <thead><tr><th scope="col">Call</th><th scope="col">Queue</th><th scope="col">Agent</th><th scope="col">Status</th><th scope="col" class="numeric">Time</th><th v-if="current.permissions.includes('barge')" scope="col"><span class="sr-only">Barge</span></th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="call in floor.calls" :key="call.id">
               <td><span class="direction" :class="call.direction"><Icon :name="call.direction" />{{ title(call.direction) }}</span><span class="meta mono">{{ call.customer }}</span></td>
@@ -1156,7 +1156,7 @@ onBeforeUnmount(() => {
           <div class="split">
             <section class="block" aria-labelledby="call-queues">
               <div class="block-head"><h2 id="call-queues">Queues</h2><span>last 12 hours</span></div>
-              <div class="table-wrap"><table class="legend queue-stats">
+              <div class="table-wrap"><table v-cards class="legend queue-stats">
                 <thead><tr><th scope="col">Queue</th><th scope="col" class="numeric">Waiting</th><th scope="col" class="numeric">Longest</th><th scope="col" class="numeric">Live</th><th scope="col" class="numeric">SLA</th><th scope="col" class="numeric">Avg wait</th><th scope="col" class="numeric">Abandoned</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
                 <tbody><tr v-for="queue in floor.queues" :key="queue.name">
                   <td>{{ queue.name }}</td>
@@ -1214,7 +1214,7 @@ onBeforeUnmount(() => {
           </section>
 
           <div class="block-head section-gap"><h2>{{ current.role === 'agent' ? 'Your scorecards' : 'Scorecards' }}</h2><span>latest first</span></div>
-          <div v-if="evaluations.length" class="table-wrap bleed"><table class="inbox">
+          <div v-if="evaluations.length" class="table-wrap bleed"><table v-cards class="inbox">
             <thead><tr><th scope="col">Conversation</th><th v-if="current.role !== 'agent'" scope="col">Agent</th><th scope="col" class="hide-sm">Breakdown</th><th scope="col" class="hide-sm">Reviewer</th><th scope="col" class="numeric">Score</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in evaluations" :key="item.id">
               <td><span class="subject">{{ item.subject }}</span><span class="meta"><span>{{ item.queue }}</span><span>{{ ago(item.createdAt) }}</span></span><span v-if="item.notes" class="note">“{{ item.notes }}”</span></td>
@@ -1252,7 +1252,7 @@ onBeforeUnmount(() => {
             <button class="primary small" type="button" :disabled="busy || !addTarget" @click="addContactsTo(addTarget, contactPick, addableCampaigns.find((item) => item.id === addTarget)?.name ?? 'the campaign')">Add to campaign</button>
             <button class="ghost small" type="button" @click="contactPick = []">Clear</button>
           </div>
-          <div v-if="shownPeople.length" class="table-wrap bleed"><table class="inbox">
+          <div v-if="shownPeople.length" class="table-wrap bleed"><table v-cards class="inbox">
             <thead><tr><th v-if="addableCampaigns.length" scope="col" class="check-col"><span class="sr-only">Select</span></th><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm">Segment</th><th scope="col" class="hide-sm">Owner</th><th scope="col">Lead</th><th scope="col" class="status-col">Calling</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in shownPeople" :key="item.id" :class="{ inactive: item.doNotCall }">
               <td v-if="addableCampaigns.length" class="check-col"><input v-model="contactPick" type="checkbox" :value="item.id" :disabled="item.doNotCall" :aria-label="'Select ' + item.name"></td>
@@ -1274,7 +1274,7 @@ onBeforeUnmount(() => {
 
         <template v-else-if="section === 'prospecting'">
           <div class="block-head"><h2>Prospect lists</h2><span>{{ prospectLists.length }} lists</span></div>
-          <div v-if="prospectLists.length" class="table-wrap bleed"><table class="inbox">
+          <div v-if="prospectLists.length" class="table-wrap bleed"><table v-cards class="inbox">
             <thead><tr><th scope="col">List</th><th scope="col" class="numeric">Callable</th><th scope="col" class="numeric hide-sm">Leads</th><th scope="col" class="numeric hide-sm">Campaigns</th><th v-if="crmCanManage" scope="col"><span class="sr-only">Actions</span></th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="list in prospectLists" :key="list.id">
               <td><span class="subject">{{ list.name }}</span><span class="meta"><span>{{ list.people }} people</span><span class="hide-sm">{{ list.createdBy }}</span><span>{{ ago(list.createdAt) }}</span></span></td>
@@ -1296,7 +1296,7 @@ onBeforeUnmount(() => {
                   <button v-for="key in (['all', 'consumer', 'small_business', 'enterprise'] as const)" :key="key" type="button" class="filter" :aria-pressed="segmentFilter === key" @click="segmentFilter = key">{{ key === 'all' ? 'All' : segmentLabels[key] }}</button>
                 </div>
               </div>
-              <div class="table-wrap bleed"><table class="inbox picker-table">
+              <div class="table-wrap bleed"><table v-cards class="inbox picker-table">
                 <thead><tr><th scope="col" class="check-col"><input type="checkbox" :checked="allPicked" :disabled="!shownProspects.length" aria-label="Select every shown person" @change="togglePickAll"></th><th scope="col">Person</th><th scope="col" class="hide-sm">Segment</th></tr></thead>
                 <tbody><tr v-for="item in shownProspects" :key="item.id">
                   <td class="check-col"><input v-model="listForm.picked" type="checkbox" :value="item.id" :aria-label="'Add ' + item.name" @change="dirty = true"></td>
@@ -1323,7 +1323,7 @@ onBeforeUnmount(() => {
             <button type="button" class="filter" :aria-pressed="leadFilter === 'open'" @click="leadFilter = 'open'">Open <span>{{ leadCounts.new + leadCounts.contacted + leadCounts.qualified }}</span></button>
             <button v-for="(text, key) in leadLabels" :key="key" type="button" class="filter" :aria-pressed="leadFilter === key" @click="leadFilter = key">{{ text }} <span>{{ leadCounts[key] }}</span></button>
           </div>
-          <div v-if="shownLeads.length" class="table-wrap bleed"><table class="inbox">
+          <div v-if="shownLeads.length" class="table-wrap bleed"><table v-cards class="inbox">
             <thead><tr><th scope="col">Person</th><th scope="col" class="hide-sm">Source</th><th scope="col" class="hide-sm">Owner</th><th scope="col" class="hide-sm">Updated</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="lead in shownLeads" :key="lead.id">
               <td><span class="subject">{{ lead.name }}</span><span class="meta"><span v-if="lead.company">{{ lead.company }}</span><span class="mono">{{ lead.phone }}</span></span></td>
@@ -1374,7 +1374,7 @@ onBeforeUnmount(() => {
           <section class="panel" v-else-if="campaignTab === 'contacts'">
             <p v-if="detail.campaign.direction === 'inbound'" class="empty">Inbound campaigns receive calls on {{ detail.campaign.number }}, so there is no contact list to dial.</p>
             <template v-else>
-              <div v-if="detail.contacts.length" class="table-wrap bleed"><table class="inbox">
+              <div v-if="detail.contacts.length" class="table-wrap bleed"><table v-cards class="inbox">
                 <thead><tr><th scope="col">Person</th><th scope="col" class="hide-sm">Phone</th><th scope="col">Dialing</th><th scope="col" class="numeric hide-sm">Attempts</th><th scope="col" class="hide-sm">Lead</th><th v-if="current.permissions.includes('crm')" scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
                 <tbody><tr v-for="item in detail.contacts" :key="item.id">
                   <td><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span></span></td>
@@ -1393,7 +1393,7 @@ onBeforeUnmount(() => {
                   <label class="search"><span class="sr-only">Search contacts</span><input v-model="crmSearch" type="search" placeholder="Search name or company"></label>
                   <button class="primary" :disabled="busy || !contactPick.length || contactPick.length > 300">Add {{ contactPick.length }} to campaign</button>
                 </div>
-                <div class="table-wrap bleed"><table class="inbox picker-table">
+                <div class="table-wrap bleed"><table v-cards class="inbox picker-table">
                   <thead><tr><th scope="col" class="check-col"><span class="sr-only">Add</span></th><th scope="col">Person</th><th scope="col" class="hide-sm">Segment</th><th scope="col" class="hide-sm">Lead</th></tr></thead>
                   <tbody><tr v-for="item in addablePeople" :key="item.id">
                     <td class="check-col"><input v-model="contactPick" type="checkbox" :value="item.id" :aria-label="'Add ' + item.name"></td>
@@ -1482,7 +1482,7 @@ onBeforeUnmount(() => {
           </dl>
 
           <div class="block-head section-gap"><h2><Icon name="inbound" class="head-icon" />Inbound</h2><span>queues receive calls</span></div>
-          <div v-if="inboundCampaigns.length" class="table-wrap bleed"><table class="inbox campaigns">
+          <div v-if="inboundCampaigns.length" class="table-wrap bleed"><table v-cards class="inbox campaigns">
             <thead><tr><th scope="col">Campaign</th><th scope="col" class="hide-sm">Queue</th><th scope="col" class="hide-sm">Answered by</th><th scope="col" class="numeric">Answered</th><th scope="col" class="numeric hide-sm">Avg wait</th><th scope="col" class="numeric hide-sm">Abandoned</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in inboundCampaigns" :key="item.id">
               <td><a class="subject row-link" :href="campaignUrl(item.slug)" @click.prevent="navigate(campaignUrl(item.slug))">{{ item.name }}</a><span class="meta"><span class="mono">{{ item.number }}</span><span class="hide-sm">{{ item.manager }}</span><span class="hide-sm">{{ staffSummary(item) }}</span><span v-if="item.live" class="live-dot">{{ item.live }} live</span></span></td>
@@ -1500,7 +1500,7 @@ onBeforeUnmount(() => {
           <p v-else class="empty">No inbound campaigns yet.</p>
 
           <div class="block-head section-gap"><h2><Icon name="outbound" class="head-icon" />Outbound</h2><span>contact lists dialed in bulk</span></div>
-          <div v-if="outboundCampaigns.length" class="table-wrap bleed"><table class="inbox campaigns">
+          <div v-if="outboundCampaigns.length" class="table-wrap bleed"><table v-cards class="inbox campaigns">
             <thead><tr><th scope="col">Campaign</th><th scope="col">Progress</th><th scope="col" class="hide-sm">Dialed by</th><th scope="col" class="numeric hide-sm">Lines</th><th scope="col" class="numeric hide-sm">Avg talk</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in outboundCampaigns" :key="item.id">
               <td><a class="subject row-link" :href="campaignUrl(item.slug)" @click.prevent="navigate(campaignUrl(item.slug))">{{ item.name }}</a><span class="meta"><span>{{ modeLabels.outbound[item.agentMode] }}</span><span v-if="item.aiAgent" class="hide-sm">{{ item.aiAgent }}</span><span class="hide-sm">{{ item.manager }}</span><span v-if="item.agentMode !== 'ai'" class="hide-sm">{{ staffSummary(item) }}</span></span></td>
@@ -1530,7 +1530,7 @@ onBeforeUnmount(() => {
             <div class="kpi"><dt>Quality</dt><dd>{{ teamTotals.score ?? '–' }}<small v-if="teamTotals.score !== null">%</small></dd><span class="kpi-note">average scorecard</span></div>
           </dl>
           <div class="block-head section-gap"><h2>Agents</h2><span>{{ team.length }} people</span></div>
-          <div v-if="team.length" class="table-wrap bleed"><table class="inbox">
+          <div v-if="team.length" class="table-wrap bleed"><table v-cards class="inbox">
             <thead><tr><th scope="col">Agent</th><th scope="col" class="hide-sm">Now</th><th scope="col" class="numeric">Handled</th><th scope="col" class="numeric hide-sm">Resolution</th><th scope="col" class="numeric hide-sm">Avg handle</th><th scope="col">Quality</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="row in team" :key="row.id">
               <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ row.subject.slice(0,1).toUpperCase() }}</span><strong>{{ row.subject }}</strong></span></td>
@@ -1567,7 +1567,7 @@ onBeforeUnmount(() => {
             </form>
           </div>
           <div class="block-head section-gap"><h2 id="member-list">People</h2><span>{{ members.length }} total</span></div>
-          <div class="table-wrap bleed"><table class="inbox members-table" aria-labelledby="member-list">
+          <div class="table-wrap bleed"><table v-cards class="inbox members-table" aria-labelledby="member-list">
             <thead><tr><th scope="col">Member</th><th scope="col">Role</th><th scope="col">Access</th><th scope="col"><span class="sr-only">Actions</span></th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="member in members" :key="member.id" :class="{ inactive: !member.active }">
               <td>
@@ -1657,7 +1657,7 @@ onBeforeUnmount(() => {
         </div>
         <section v-if="person?.platform.includes('subscription_admin')" class="block" aria-labelledby="subscriptions">
           <div class="block-head"><h2 id="subscriptions">Subscriptions</h2><span>{{ catalog.length }} workspaces</span></div>
-          <div class="table-wrap"><table class="inbox">
+          <div class="table-wrap"><table v-cards class="inbox">
             <thead><tr><th scope="col">Workspace</th><th scope="col">Plan</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
             <tbody><tr v-for="item in catalog" :key="item.id">
               <td>

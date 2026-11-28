@@ -82,7 +82,7 @@ onBeforeUnmount(() => controller.abort());
     </dl>
 
     <div class="block-head section-gap"><h2>Person</h2><span>{{ data.lead.doNotCall ? 'Do not call' : 'Callable' }}</span></div>
-    <div class="table-wrap bleed"><table class="inbox">
+    <div class="table-wrap bleed"><table v-cards class="inbox">
       <thead><tr><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm">Segment</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
       <tbody><tr :class="{ inactive: data.lead.doNotCall }">
         <td><span class="subject">{{ data.lead.name }}</span><span class="meta"><span v-if="data.lead.company">{{ data.lead.company }}</span><span v-if="data.lead.title">{{ data.lead.title }}</span></span></td>
@@ -94,7 +94,7 @@ onBeforeUnmount(() => controller.abort());
 
     <template v-if="data.history.length">
       <div class="block-head section-gap"><h2>Earlier leads</h2><span>{{ data.history.length }}</span></div>
-      <div class="table-wrap bleed"><table class="inbox">
+      <div class="table-wrap bleed"><table v-cards class="inbox">
         <thead><tr><th scope="col">Lead</th><th scope="col" class="hide-sm">Opened</th><th scope="col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
         <tbody><tr v-for="item in data.history" :key="item.slug">
           <td><span class="subject">{{ leadSources[item.source] ?? item.source }}</span></td>

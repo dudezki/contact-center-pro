@@ -63,7 +63,7 @@ onBeforeUnmount(() => controller.abort());
 
     <template v-if="data.reports.length">
       <div class="block-head section-gap"><h2>Direct reports</h2><span>{{ data.reports.length }}</span></div>
-      <div class="table-wrap bleed"><table class="inbox">
+      <div class="table-wrap bleed"><table v-cards class="inbox">
         <thead><tr><th scope="col">Member</th><th scope="col">Role</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
         <tbody><tr v-for="item in data.reports" :key="item.slug" :class="{ inactive: !item.active }">
           <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ item.name.slice(0, 1).toUpperCase() }}</span><strong>{{ item.name }}</strong></span></td>
@@ -75,7 +75,7 @@ onBeforeUnmount(() => controller.abort());
 
     <template v-if="data.campaigns.length">
       <div class="block-head section-gap"><h2>Campaigns</h2><span>manages or works {{ data.campaigns.length }}</span></div>
-      <div class="table-wrap bleed"><table class="inbox">
+      <div class="table-wrap bleed"><table v-cards class="inbox">
         <thead><tr><th scope="col">Campaign</th><th scope="col" class="hide-sm">Part</th><th scope="col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
         <tbody><tr v-for="item in data.campaigns" :key="item.slug">
           <td><span class="direction" :class="item.direction"><Icon :name="item.direction" />{{ item.name }}</span></td>

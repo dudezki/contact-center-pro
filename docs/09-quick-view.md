@@ -60,3 +60,11 @@ Quick edit for conversations and members uses the existing `PATCH conversations/
 - Focus moves to the close button when it opens and returns to the button that opened it when it closes.
 - With reduced motion turned on, it appears without sliding.
 - Closing quick edit with unsaved changes asks for confirmation first.
+
+## Tables on phones
+
+At 640 px wide and below, every data table shows each row as a card, so no table scrolls sideways. The `v-cards` directive (`web/cards.ts`) marks a table for this. It copies each column heading onto its cells as a label and sets explicit table roles, so screen readers still read the cells as a table after the CSS changes their layout.
+
+- The first cell is the card's title. The magnifier and pencil sit at its top right, and a selection checkbox at its top left.
+- Other cells show their column name above the value, two to a line. A cell holding only a control, such as a status dropdown or the Barge button, takes the full width.
+- Columns already hidden on small screens (`hide-sm`) stay hidden, and empty cells take no space.
