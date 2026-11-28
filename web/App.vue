@@ -814,7 +814,7 @@ onBeforeUnmount(() => {
               <td><span class="direction" :class="call.direction"><Icon :name="call.direction" />{{ title(call.direction) }}</span><span class="meta mono">{{ call.customer }}</span></td>
               <td><span class="queue-tag">{{ call.queue }}</span></td>
               <td>
-                <span v-if="call.agent" class="agent-cell"><span class="kind" :class="'kind-' + call.kind"><Icon :name="call.kind ?? 'human'" />{{ call.kind === 'ai' ? 'AI' : 'Human' }}</span>{{ call.agent }}</span>
+                <span v-if="call.agent" class="agent-cell"><span class="kind" :class="'kind-' + call.kind" role="img" tabindex="0" :aria-label="call.kind === 'ai' ? 'AI agent' : 'Human agent'" :data-tip="call.kind === 'ai' ? 'AI agent' : 'Human agent'"><Icon :name="call.kind ?? 'human'" /></span>{{ call.agent }}</span>
                 <span v-else class="muted">In queue</span>
               </td>
               <td><span class="status" :class="'call-' + call.status">{{ callLabels[call.status] ?? title(call.status) }}</span><span v-if="call.bargedBy" class="meta barged"><Icon name="human" />{{ call.barging ? 'You joined' : call.bargedBy + ' joined' }}</span></td>
