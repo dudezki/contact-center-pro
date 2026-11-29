@@ -19,7 +19,12 @@ export const supportedBackend = (key: string) => backends.some((item) => item.ke
 
 // ---- LiveKit ---------------------------------------------------------------------------------------------------
 export type LiveKitAccess = { url: string; apiKey: string; apiSecret: string };
+// Where the room lives, and the agent dispatched into it: the platform's worker in the platform's project, or the
+// workspace's own worker in its own project (docs/15-voice-agent.md, "Bring your own LiveKit").
+export type VoiceAccess = LiveKitAccess & { source: 'workspace' | 'platform'; agent: string };
 export const agentName = process.env.VOICE_AGENT_NAME || 'cc-voice-agent';
+// The name agent/ registers under unless its VOICE_AGENT_NAME says otherwise.
+export const DEFAULT_WORKER_NAME = 'cc-voice-agent';
 
 // Filled in by the telephony provider setup (server/telephony.ts registers it).
 let workspaceLiveKit: (db: Client, tenant: string) => Promise<LiveKitAccess | undefined> = async () => undefined;
@@ -27,36 +32,37 @@ export function useWorkspaceLiveKit(lookup: typeof workspaceLiveKit) { workspace
 
 // The workspace's own LiveKit connection (Settings → Integrations → Telephony), or the platform's LiveKit project
 // from LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET when the workspace has none.
-export async function liveKitFor(db: Client, tenant: string): Promise<LiveKitAccess | undefined> {
+export async function liveKitFor(db: Client, tenant: string): Promise<(LiveKitAccess & { source: VoiceAccess['source'] }) | undefined> {
   const workspace = await workspaceLiveKit(db, tenant);
   // Browsers connect over WebSocket; a connection may store the https:// form of the same address.
-  if (workspace) return { ...workspace, url: workspace.url.replace(/^http(s?):\/\//, 'ws$1://').replace(/\/$/, '') };
+  if (workspace) return { ...workspace, url: workspace.url.replace(/^http(s?):\/\//, 'ws$1://').replace(/\/$/, ''), source: 'workspace' };
   const { LIVEKIT_URL: url, LIVEKIT_API_KEY: apiKey, LIVEKIT_API_SECRET: apiSecret } = process.env;
-  if (url && apiKey && apiSecret && /^wss?:\/\/[\w.-]+(?::\d+)?\/?$/.test(url)) return { url: url.replace(/\/$/, ''), apiKey, apiSecret };
+  if (url && apiKey && apiSecret && /^wss?:\/\/[\w.-]+(?::\d+)?\/?$/.test(url)) return { url: url.replace(/\/$/, ''), apiKey, apiSecret, source: 'platform' };
   return undefined;
 }
 
-// Resolves the workspace's backend to what the adapter needs. Runs inside the request's transaction.
-export async function backendAccess(db: Client, tenant: string, backend: string) {
+// Resolves the workspace's backend to what the adapter needs. Runs inside the request's transaction, under the
+// control role. `ownAgent` is the agent name saved in the workspace's voice settings, used with its own project.
+export async function backendAccess(db: Client, tenant: string, backend: string, ownAgent: string | null): Promise<VoiceAccess> {
   if (!supportedBackend(backend)) reject(409, 'voice_backend_unsupported');
   const access = await liveKitFor(db, tenant);
-  if (!access) reject(409, 'livekit_not_connected');
-  return access!;
+  if (!access) return reject(409, 'livekit_not_connected');
+  return { ...access, agent: access.source === 'workspace' ? ownAgent || DEFAULT_WORKER_NAME : agentName };
 }
 
 const dispatchMetadata = (voiceToken: string) => JSON.stringify({ voiceToken });
 
 // A browser participant's token for one room. The room configuration dispatches the agent with the start token.
-export async function browserGrant(access: LiveKitAccess, room: string, identity: string, name: string, voiceToken: string): Promise<BrowserGrant> {
+export async function browserGrant(access: VoiceAccess, room: string, identity: string, name: string, voiceToken: string): Promise<BrowserGrant> {
   const token = new AccessToken(access.apiKey, access.apiSecret, { identity, name, ttl: '15m' });
   token.addGrant({ roomJoin: true, room, canPublish: true, canSubscribe: true, canPublishData: true });
-  token.roomConfig = new RoomConfiguration({ agents: [new RoomAgentDispatch({ agentName, metadata: dispatchMetadata(voiceToken) })] });
+  token.roomConfig = new RoomConfiguration({ agents: [new RoomAgentDispatch({ agentName: access.agent, metadata: dispatchMetadata(voiceToken) })] });
   return { url: access.url, token: await token.toJwt() };
 }
 
 // Rings a phone through the workspace's SIP outbound trunk and, once it is answered, sends the agent into the room.
 // Runs outside any database transaction: it waits for the person to pick up (up to about 40 seconds).
-export async function dialOut(access: LiveKitAccess, request: { room: string; trunk: string; number: string; voiceToken: string; maxSeconds: number }) {
+export async function dialOut(access: VoiceAccess, request: { room: string; trunk: string; number: string; voiceToken: string; maxSeconds: number }) {
   const host = access.url.replace(/^ws(s?):\/\//, 'http$1://');
   const sip = new SipClient(host, access.apiKey, access.apiSecret);
   try {
@@ -70,6 +76,6 @@ export async function dialOut(access: LiveKitAccess, request: { room: string; tr
     console.error('voice_dial_failed', text.slice(0, 200));
     return reject(502, 'voice_dial_failed');
   }
-  await new AgentDispatchClient(host, access.apiKey, access.apiSecret).createDispatch(request.room, agentName, { metadata: dispatchMetadata(request.voiceToken) })
+  await new AgentDispatchClient(host, access.apiKey, access.apiSecret).createDispatch(request.room, access.agent, { metadata: dispatchMetadata(request.voiceToken) })
     .catch((error) => { console.error('voice_dispatch_failed', String((error as Error)?.message ?? '').slice(0, 200)); reject(502, 'voice_dial_failed'); });
 }

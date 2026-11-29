@@ -1,75 +1,134 @@
 <script setup lang="ts">
-// Settings → Integrations → Telephony, Voice agents: which voice backend connects calls, and which AI Layer agent
-// answers inbound calls by default (the Gatekeeper). Outbound agents are chosen per campaign, never here. The SIP
-// outbound trunk is only for an outbound campaign's "Call my phone" test. Admins only (server/voice.ts).
+// Settings → Integrations → Telephony, Voice calls (admins): the capabilities a voice agent uses. Which voice backend
+// connects calls, the SIP outbound trunk for an outbound campaign's "Call my phone" test, and the guided setup for a
+// workspace that runs the voice agent worker in its own LiveKit project. The agents themselves (Gatekeeper, voice
+// profiles, simulator) are in the AI Layer. The server checks everything (server/voice.ts); the worker credential
+// is shown once and only its hash is stored.
 import { computed, onMounted, ref } from 'vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type VoiceSettingsView } from './api';
+import { ago } from './labels';
 
 const props = defineProps<{ tenant: string }>();
+const emit = defineEmits<{ navigate: [url: string] }>();
 const base = `/api/tenants/${props.tenant}/voice`;
 const view = ref<VoiceSettingsView>();
-const form = ref({ backend: 'livekit', inboundAgentId: '', outboundTrunk: '' });
+const form = ref({ backend: 'livekit', outboundTrunk: '', agentName: '' });
 const problem = ref('');
 const notice = ref('');
 const busy = ref(false);
+const shownSecret = ref('');
+const copied = ref('');
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 
+const saved = (next: VoiceSettingsView) => ({ backend: next.backend, outboundTrunk: next.outboundTrunk ?? '', agentName: next.worker.agentName ?? '' });
 function show(next: VoiceSettingsView) {
   view.value = next;
-  form.value = { backend: next.backend, inboundAgentId: next.inboundAgentId ?? '', outboundTrunk: next.outboundTrunk ?? '' };
+  form.value = saved(next);
 }
 async function load() {
   try { show(await api<VoiceSettingsView>(`${base}/settings`)); problem.value = ''; } catch (reason) { problem.value = describe(reason); }
 }
 
 const backendOptions = computed<SelectOption[]>(() => (view.value?.backends ?? []).map((item) => ({ value: item.key, label: item.label, detail: item.supported ? item.detail : 'Coming soon', disabled: !item.supported })));
-const inboundAgents = computed(() => (view.value?.agents ?? []).filter((agent) => agent.direction === 'inbound' || agent.direction === 'both'));
-const gatekeeperOptions = computed<SelectOption[]>(() => [{ value: '', label: 'None', detail: 'Campaign personas answer' },
-  ...inboundAgents.value.map((agent) => ({ value: agent.id, label: agent.name, detail: agent.active ? 'AI Layer agent' : 'Off' }))]);
-const gatekeeper = computed(() => view.value?.agents.find((agent) => agent.id === view.value?.inboundAgentId));
-const dirty = computed(() => !!view.value && JSON.stringify(form.value) !== JSON.stringify({ backend: view.value.backend, inboundAgentId: view.value.inboundAgentId ?? '', outboundTrunk: view.value.outboundTrunk ?? '' }));
-const agentPage = (slug: string) => `/workspaces/${props.tenant}/ai/${slug}`;
+const dirty = computed(() => !!view.value && JSON.stringify(form.value) !== JSON.stringify(saved(view.value)));
+const aiPage = computed(() => `/workspaces/${props.tenant}/ai`);
+const own = computed(() => view.value?.liveKitSource === 'workspace');
 
-async function save() {
+async function run(action: () => Promise<VoiceSettingsView>, done: string) {
   busy.value = true; problem.value = ''; notice.value = '';
-  try {
-    show(await api<VoiceSettingsView>(`${base}/settings`, 'PUT', { backend: form.value.backend, inboundAgentId: form.value.inboundAgentId || null, outboundTrunk: form.value.outboundTrunk.trim() || null }));
-    notice.value = 'Voice settings saved.';
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+  try { const next = await action(); show(next); notice.value = done; return next; } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
 }
-async function createGatekeeper() {
-  busy.value = true; problem.value = ''; notice.value = '';
-  try {
-    show(await api<VoiceSettingsView>(`${base}/gatekeeper`, 'POST'));
-    notice.value = 'Inbound Agent (Gatekeeper) created. Shape its voice profile and test it on its AI Layer page.';
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+const save = () => run(() => api<VoiceSettingsView>(`${base}/settings`, 'PUT', { backend: form.value.backend,
+  outboundTrunk: form.value.outboundTrunk.trim() || null, agentName: form.value.agentName.trim() || null }), 'Voice settings saved.');
+async function generate() {
+  if (view.value?.worker.credential && !window.confirm('Generate a new credential? The worker using the current one stops answering until you update its secret.')) return;
+  const next = await run(() => api<VoiceSettingsView & { secret: string }>(`${base}/worker-secret`, 'POST'), 'Credential generated. Copy it now: it is not shown again.');
+  if (next && 'secret' in next) shownSecret.value = String(next.secret);
+}
+async function revoke() {
+  if (!window.confirm('Revoke the worker credential? Your own worker stops answering calls.')) return;
+  shownSecret.value = '';
+  await run(() => api<VoiceSettingsView>(`${base}/worker-secret`, 'DELETE'), 'Credential revoked.');
+}
+
+const agentName = computed(() => form.value.agentName.trim() || 'cc-voice-agent');
+const deployCommand = computed(() => [
+  'lk cloud auth',
+  'cd agent',
+  `lk agent create \\`,
+  `  --secrets CC_API_URL=${location.origin} \\`,
+  `  --secrets CC_WORKSPACE_ID=${props.tenant} \\`,
+  `  --secrets VOICE_AGENT_SECRET=${shownSecret.value || '<the credential from step 2>'} \\`,
+  `  --secrets VOICE_AGENT_NAME=${agentName.value}`,
+].join('\n'));
+async function copy(text: string, what: string) {
+  try { await navigator.clipboard.writeText(text); copied.value = what; setTimeout(() => { if (copied.value === what) copied.value = ''; }, 2000); } catch { copied.value = ''; }
 }
 onMounted(load);
 </script>
 
 <template>
   <section class="voice-settings section-gap" aria-labelledby="voice-settings-title">
-    <div class="block-head"><h2 id="voice-settings-title"><Icon name="ai" class="head-icon" />Voice agents</h2><span>who answers, and how calls connect</span></div>
+    <div class="block-head"><h2 id="voice-settings-title"><Icon name="calls" class="head-icon" />Voice calls</h2><span>how voice agents connect to calls</span></div>
     <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading voice settings…</span><i></i></div>
     <form v-if="view" class="voice-settings-form" @submit.prevent="save">
       <label>Voice backend<UiSelect v-model="form.backend" label="Voice backend" :options="backendOptions" :disabled="busy" /></label>
-      <label>Inbound Agent (Gatekeeper)<UiSelect v-model="form.inboundAgentId" label="Gatekeeper" :options="gatekeeperOptions" :disabled="busy" /></label>
       <label>SIP outbound trunk <span class="muted">(optional)</span><input v-model="form.outboundTrunk" maxlength="80" placeholder="ST_abc123" :disabled="busy" spellcheck="false"></label>
       <div class="voice-settings-actions">
         <button class="primary small" type="submit" :disabled="busy || !dirty">Save</button>
-        <button v-if="!view.inboundAgentId" class="ghost small" type="button" :disabled="busy" @click="createGatekeeper"><Icon name="plus" />Create Gatekeeper</button>
-        <a v-else-if="gatekeeper" class="row-link" :href="agentPage(gatekeeper.slug)">Edit {{ gatekeeper.name }}</a>
       </div>
     </form>
     <ul v-if="view" class="hint voice-settings-notes">
-      <li>The Gatekeeper answers inbound calls for any campaign that has not picked its own voice agent, and numbers routed to a queue.</li>
-      <li>Outbound agents are picked inside each outbound campaign (Setup tab). There is no workspace-wide outbound agent.</li>
-      <li v-if="!view.liveKit">LiveKit is not connected: connect it above, or set the platform's LiveKit project on the deployment.</li>
+      <li>The agents that take calls, the Gatekeeper and their simulators are in the <a class="row-link" :href="aiPage" @click.prevent="emit('navigate', aiPage)">AI Layer</a>.</li>
+      <li>The SIP outbound trunk is only for an outbound campaign's "Call my phone" test.</li>
       <li v-if="!view.ready">Voice calls are not enabled on this deployment yet (VOICE_AGENT_SECRET is missing).</li>
-      <li>The worker answers as <span class="mono">{{ view.agentName }}</span>. Point LiveKit phone numbers' dispatch rule at that agent.</li>
+      <li v-if="!view.liveKit">No LiveKit project yet: connect your own above (LiveKit row), or ask the platform team to enable theirs.</li>
     </ul>
+
+    <section v-if="view" class="byo-livekit" aria-labelledby="byo-title">
+      <div class="block-head"><h3 id="byo-title">Your own LiveKit</h3><span>{{ own ? `calls run in your project, answered by ${view.agentName}` : view.liveKit ? 'calls run in the platform’s LiveKit project' : 'not set up' }}</span></div>
+      <ol class="byo-steps">
+        <li :class="{ done: own }">
+          <p class="byo-step-title">Connect your LiveKit project</p>
+          <p class="hint">{{ own ? 'Connected. Test calls and dispatch use your project.' : 'Set up the LiveKit row above with its URL, API key and secret. Until then the platform’s project and agent are used.' }}</p>
+        </li>
+        <li :class="{ done: view.worker.credential }">
+          <p class="byo-step-title">Generate the worker credential</p>
+          <p class="hint">Your worker uses it instead of the platform's secret, and can only answer this workspace's calls.
+            <template v-if="view.worker.credential && !shownSecret">Current credential ends in <span class="mono">{{ view.worker.hint }}</span>.</template></p>
+          <div v-if="shownSecret" class="byo-secret"><code class="mono">{{ shownSecret }}</code>
+            <button class="ghost small" type="button" @click="copy(shownSecret, 'secret')">{{ copied === 'secret' ? 'Copied' : 'Copy' }}</button></div>
+          <p v-if="shownSecret" class="hint warn">Copy it now. It is not shown again.</p>
+          <div class="voice-settings-actions">
+            <button class="ghost small" type="button" :disabled="busy" @click="generate">{{ view.worker.credential ? 'Generate a new one' : 'Generate' }}</button>
+            <button v-if="view.worker.credential" class="ghost small" type="button" :disabled="busy" @click="revoke">Revoke</button>
+          </div>
+        </li>
+        <li :class="{ done: !!view.worker.agentName }">
+          <p class="byo-step-title">Name the agent</p>
+          <form class="byo-name" @submit.prevent="save">
+            <input v-model="form.agentName" maxlength="64" placeholder="cc-voice-agent" spellcheck="false" aria-label="Agent name" :disabled="busy">
+            <button class="ghost small" type="submit" :disabled="busy || !dirty">Save</button>
+          </form>
+          <p class="hint">The name your worker registers under. Dispatch rules for your phone numbers use it too.</p>
+        </li>
+        <li :class="{ done: !!view.worker.seenAt }">
+          <p class="byo-step-title">Deploy the worker to LiveKit Cloud</p>
+          <p class="hint">Install the LiveKit CLI, then run this from the voice agent package (the <span class="mono">agent/</span> folder of this app).</p>
+          <pre class="byo-command mono">{{ deployCommand }}</pre>
+          <button class="ghost small" type="button" @click="copy(deployCommand, 'command')">{{ copied === 'command' ? 'Copied' : 'Copy commands' }}</button>
+        </li>
+        <li :class="{ done: !!view.worker.seenAt }">
+          <p class="byo-step-title">Verify</p>
+          <p class="hint" role="status">{{ view.worker.seenAt ? `Your worker checked in ${ago(view.worker.seenAt)}.` : 'Your worker has not checked in yet. It does when it starts.' }}
+            Then talk to an agent in its simulator (AI Layer).</p>
+          <button class="ghost small" type="button" :disabled="busy" @click="load">Check again</button>
+        </li>
+      </ol>
+    </section>
   </section>
 </template>

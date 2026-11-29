@@ -66,6 +66,8 @@ export type AgentVoiceView = {
 };
 export type VoiceSettingsView = {
   backend: string; inboundAgentId: string | null; outboundTrunk: string | null; liveKit: boolean; ready: boolean; agentName: string;
+  liveKitSource: 'workspace' | 'platform' | null;
+  worker: { agentName: string | null; credential: boolean; hint: string | null; seenAt: string | null; workspaceId: string };
   backends: { key: string; label: string; supported: boolean; detail: string }[];
   agents: { id: string; slug: string; name: string; direction: VoiceDirection | null; active: boolean }[];
   created?: { id: string; slug: string };
@@ -263,7 +265,8 @@ const messages: Record<string,string> = {
   gatekeeper_needs_inbound: 'This agent is the Gatekeeper, so it must answer inbound calls. Choose another Gatekeeper first.',
   gatekeeper_exists: 'This workspace already has a Gatekeeper.',
   voice_agent_unavailable: 'No voice agent can take this call. Check the agent’s voice direction and that it is on.',
-  outbound_trunk_missing: 'Add a SIP outbound trunk in Settings → Integrations → Telephony first.',
+  outbound_trunk_missing: 'Add a SIP outbound trunk in AI Layer → Voice agents first.',
+  invalid_agent_name: 'Use letters, numbers, dashes or underscores for the agent name (up to 64).',
   campaign_not_outbound: 'Phone test calls are for outbound campaigns.',
   number_do_not_call: 'That number is marked do-not-call in the CRM.',
   invalid_test_phone: 'Enter the number in international format, for example +1 555 010 2030.',

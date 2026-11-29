@@ -1640,3 +1640,15 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 @media (max-width: 720px) {
   .voice-settings-form, .phone-test { grid-template-columns: 1fr; }
 }
+.byo-livekit { display: grid; gap: 10px; max-width: 980px; }
+.byo-livekit h3 { margin: 0; font-size: 13px; font-weight: 650; }
+.byo-steps { margin: 0; padding-left: 20px; display: grid; gap: 14px; }
+.byo-steps > li { display: grid; gap: 6px; }
+.byo-steps > li.done::marker { color: var(--ok, var(--ink)); }
+.byo-step-title { margin: 0; font-weight: 600; font-size: 13px; }
+.byo-steps .hint { margin: 0; }
+.byo-secret { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.byo-secret code { padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunk); word-break: break-all; }
+.byo-name { display: flex; gap: 8px; max-width: 420px; }
+.byo-name input { flex: 1; min-width: 0; }
+.byo-command { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunk); overflow-x: auto; font-size: 12px; white-space: pre; }

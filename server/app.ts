@@ -25,7 +25,7 @@ import { probe, ProviderError } from './llm.ts';
 import { addCredit, dialer, dialerAdmin, hangUp, saveDialerAccount, saveDialerSettings, startCall } from './dialer.ts';
 import { assignNumber, receiveWebhook, removeTelephony, sandboxEvent, saveTelephony, syncNumbers, telephony, testTelephony } from './telephony.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
-import { agentVoice, createGatekeeper, saveAgentVoice, saveVoiceSettings, setCampaignVoiceAgent, simulateAgent, startAgentTest, startPhoneTest,
+import { agentVoice, createGatekeeper, revokeWorkerSecret, rotateWorkerSecret, saveAgentVoice, saveVoiceSettings, setCampaignVoiceAgent, simulateAgent, startAgentTest, startPhoneTest,
   startTestCall, voiceSettings, workerRequest } from './voice.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
@@ -308,12 +308,14 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'DELETE' && key && !child) return removeTelephony(db, tenant, actor, key, correlation, origin);
     }
 
-    const voicePath = /^\/api\/tenants\/([^/]+)\/voice\/(settings|gatekeeper)$/.exec(path);
+    const voicePath = /^\/api\/tenants\/([^/]+)\/voice\/(settings|gatekeeper|worker-secret)$/.exec(path);
     if (voicePath) {
       const tenant = uuid(voicePath[1]);
       if (voicePath[2] === 'settings' && method === 'GET') return voiceSettings(db, tenant, actor);
       if (voicePath[2] === 'settings' && method === 'PUT') return saveVoiceSettings(db, tenant, actor, body, correlation);
       if (voicePath[2] === 'gatekeeper' && method === 'POST') return createGatekeeper(db, tenant, actor, correlation);
+      if (voicePath[2] === 'worker-secret' && method === 'POST') return rotateWorkerSecret(db, tenant, actor, correlation);
+      if (voicePath[2] === 'worker-secret' && method === 'DELETE') return revokeWorkerSecret(db, tenant, actor, correlation);
     }
     const agentVoicePath = /^\/api\/tenants\/([^/]+)\/ai-agents\/([^/]+)\/voice(\/test)?$/.exec(path);
     if (agentVoicePath) {

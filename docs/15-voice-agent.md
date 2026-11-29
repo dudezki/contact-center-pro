@@ -2,7 +2,8 @@
 
 Real calls to AI voice agents, inbound and outbound. Who speaks is an **AI Layer agent with a voice profile**; how the call is connected is the workspace's **voice backend** (LiveKit today).
 
-- **Inbound Agent (Gatekeeper).** Settings → Integrations → Telephony → *Voice agents* creates it in one click: an AI Layer agent with an inbound voice profile, set as the workspace's default inbound agent. It answers every inbound campaign that has not picked its own voice agent, and numbers routed to a queue rather than a campaign.
+- **Where things live.** The AI Layer holds the agents: the *Voice agents* block on the AI Layer page (the Gatekeeper) and each agent's *Voice* section (profile and simulator). Settings → Integrations → Telephony holds what the agents use to reach calls: the LiveKit connection, numbers, the *Voice calls* block (voice backend, SIP outbound trunk) and the bring-your-own-LiveKit setup.
+- **Inbound Agent (Gatekeeper).** AI Layer → *Voice agents* creates it in one click: an AI Layer agent with an inbound voice profile, set as the workspace's default inbound agent. It answers every inbound campaign that has not picked its own voice agent, and numbers routed to a queue rather than a campaign.
 - **Outbound only inside campaigns.** An agent whose profile covers outbound is picked on an outbound campaign's Setup tab. There is no workspace-wide outbound agent and no voice dialing outside a campaign.
 - **Campaign context.** On a campaign's calls the agent speaks from its own profile, and the campaign's Setup tab (goal, script, questions, objections, customer profile, guardrails, hand-off) is added as context. A campaign with no voice agent and no Gatekeeper falls back to its Setup persona, converted to the same standard profile.
 - **Simulator.** An AI Layer agent's page (admins) has a *Voice* section with the profile editor and a simulator: **Type** (the agent's AI Layer model answers in character, no LiveKit needed, counts toward the daily AI budget) or **Talk** (a browser voice call to the agent alone). An agent that takes both directions can be simulated either way.
@@ -30,6 +31,18 @@ One provider-neutral JSON document per agent (`ai_layer_agents.voice_profile`, v
 
 An adapter connects a person and the agent: a browser grant (room token with agent dispatch) and an outbound dial (`createSipParticipant` on the workspace's SIP outbound trunk, waiting for an answer, then an explicit agent dispatch). Inbound phone calls are routed by the provider itself (a LiveKit dispatch rule pointed at the worker). LiveKit is the only adapter; Vapi is listed as *coming soon* and cannot be chosen until its adapter exists. The worker API below does not change between backends.
 
+## Bring your own LiveKit
+
+A workspace can run calls in its own LiveKit Cloud project with its own copy of the worker (`agent/`). Settings → Integrations → Telephony guides an admin through it:
+
+1. **Connect the project.** The LiveKit row in Telephony (URL, API key, secret). From then on, test calls, the simulator and Call my phone mint tokens and dispatch in that project. Without it, the platform's project and agent are used.
+2. **Generate the worker credential.** 32 random bytes, shown once; only its SHA-256 and last four characters are stored (`voice_settings.worker_secret_hash`, migration 022). Generating again replaces it; *Revoke* removes it.
+3. **Name the agent** (default `cc-voice-agent`). Dispatch in the workspace's project uses this name.
+4. **Deploy.** `lk agent create` from `agent/` with the secrets `CC_API_URL`, `CC_WORKSPACE_ID`, `VOICE_AGENT_SECRET` (the credential) and `VOICE_AGENT_NAME`. The page shows the exact commands.
+5. **Verify.** The worker calls `POST /api/voice/worker/ping` when it starts and on every call; the page shows when it last checked in.
+
+Isolation: a worker that sends `X-Voice-Workspace` must present that workspace's credential (checked against the stored hash through `dashboard.voice_worker_secret`, a definer function). It can only start sessions whose start token names that workspace, only answer numbers that belong to it, and only post events for its sessions. The platform's `VOICE_AGENT_SECRET` still signs all start and session tokens and is never given to a workspace.
+
 ## How it fits together
 
 ```
@@ -50,7 +63,7 @@ Postgres: voice_sessions, voice_transcript_lines, calls (voice = true)
 ## Security and isolation
 
 - **Starting a test call** needs `campaign_manage` and the same ownership check as editing the campaign (its manager or an admin). Each start is audited as `voice.test_call`. A person can have at most two open test calls. A test the agent never joined expires after ten minutes.
-- **The simulator, voice profiles, voice settings and the Gatekeeper** are admin only (`ai_manage`, `settings`), audited as `voice.agent_test`, `ai_agent.voice`, `voice.settings` and `ai_agent.create`. Profile saves carry a version, so two admins cannot overwrite each other. An agent cannot drop a direction while it is the Gatekeeper or a campaign uses it for that direction.
+- **The simulator, voice profiles, voice settings, the Gatekeeper and worker credentials** are admin only (`ai_manage`), audited as `voice.agent_test`, `ai_agent.voice`, `voice.settings`, `ai_agent.create`, `voice.worker_secret` and `voice.worker_secret_revoke`. Profile saves carry a version, so two admins cannot overwrite each other. An agent cannot drop a direction while it is the Gatekeeper or a campaign uses it for that direction.
 - **Call my phone** is for admins on outbound AI campaigns, needs a SIP outbound trunk ID in the voice settings, takes an E.164 number, refuses numbers marked do-not-call in the CRM, and allows ten a day per person. The number is stored masked. It is audited as `voice.phone_test`; a call that is not answered ends the session as `not_answered`.
 - **The browser** gets a LiveKit token for one room (`cc-test-<uuid>`), valid for 15 minutes, with no admin rights. The token's room configuration dispatches the agent named `VOICE_AGENT_NAME` (default `cc-voice-agent`) and carries a **start token**.
 - **Worker requests** all need `Authorization: Bearer <VOICE_AGENT_SECRET>`. On top of that:
@@ -82,12 +95,12 @@ This deployment reuses the LiveKit project of the CONNECT. demo (dudezki/contact
    lk agent create --secrets CC_API_URL=https://contact-center-pro.vercel.app --secrets VOICE_AGENT_SECRET=<same value as on Vercel>
    ```
    The CLI asks for a region (or pass `--region us-east`) and builds the image from `agent/Dockerfile`. Later changes deploy with `lk agent deploy`, and secrets change with `lk agent update-secrets --secrets KEY=VALUE`. LiveKit Cloud provides `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` to the worker itself. For a local run, copy `agent/.env.example` to `agent/.env`, then run `npm ci && npm run build && node --env-file=.env dist/main.js dev`.
-4. **Test from the browser.** Open a campaign with AI or blended agents, go to **Setup**, save the setup, and press **Start test call**. Allow the microphone. Or create the Gatekeeper in Settings → Integrations → Telephony and use the simulator on its AI Layer page.
+4. **Test from the browser.** Open a campaign with AI or blended agents, go to **Setup**, save the setup, and press **Start test call**. Allow the microphone. Or create the Gatekeeper on the AI Layer page and use the simulator on its own page.
 5. **Phone calls (optional).**
    - Buy a number in LiveKit Cloud (Telephony → Phone numbers), or bring a SIP trunk from Twilio, Telnyx and others.
    - Add a dispatch rule that sends calls on that number to the agent named `cc-voice-agent` (individual rooms).
    - Put the same number on the inbound campaign, or sync it and assign it to the campaign (or a queue, for the Gatekeeper) in the telephony setup.
-6. **Outbound phone tests (optional).** Create a SIP outbound trunk in LiveKit Cloud (Telephony → SIP trunks, with your carrier's credentials) and paste its ID (`ST_…`) into Settings → Integrations → Telephony → Voice agents.
+6. **Outbound phone tests (optional).** Create a SIP outbound trunk in LiveKit Cloud (Telephony → SIP trunks, with your carrier's credentials) and paste its ID (`ST_…`) into Settings → Integrations → Telephony → Voice calls.
 
 ## Limits and next steps
 
