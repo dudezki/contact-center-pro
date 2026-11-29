@@ -26,6 +26,7 @@ export const channel = {
   user: () => `t:${live.tenant}:u:${live.user}`,
   call: (id: string) => `t:${live.tenant}:call:${id}`,
   pulse: () => `t:${live.tenant}:pulse`,
+  online: () => `t:${live.tenant}:online`,
 };
 
 const access = (tenant: string) => api<Access>(`/api/tenants/${tenant}/realtime`);
@@ -76,10 +77,12 @@ export async function connect(tenant: string, user: string) {
     }
   });
   for (const [name, entries] of listeners) entries.forEach((entry) => attach(name, entry));
+  for (const name of rooms.keys()) attachRoom(name);
 }
 
 export function disconnect() {
   generation++;
+  rooms.forEach((fns) => fns.forEach((fn) => fn([])));
   stopPulse();
   client?.close();
   client = undefined;
@@ -103,6 +106,34 @@ export function listen(name: string, event: string, handler: Handler) {
       client?.channels.get(name).unsubscribe(event);
       entries.forEach((other) => attach(name, other));
     }
+  };
+}
+
+// Presence: this browser announces its member on a room and hears who else is there (by member id). Ably keys
+// presence by the token's client id, so nobody can appear as someone else. Without live updates the list is empty.
+const rooms = new Map<string, Set<(ids: string[]) => void>>();
+function attachRoom(name: string) {
+  if (!client) return;
+  const room = client.channels.get(name);
+  const refresh = () => room.presence.get().then((members) => {
+    const ids = [...new Set(members.map((member) => member.clientId))];
+    rooms.get(name)?.forEach((fn) => fn(ids));
+  }, () => {});
+  void room.presence.subscribe(() => { void refresh(); }).then(refresh, () => {});
+  void room.presence.enter().catch(() => {});
+}
+export function followPresence(name: string, fn: (ids: string[]) => void) {
+  const first = !rooms.has(name);
+  if (first) rooms.set(name, new Set());
+  rooms.get(name)!.add(fn);
+  if (first) attachRoom(name);
+  return () => {
+    const fns = rooms.get(name);
+    fns?.delete(fn);
+    if (fns?.size) return;
+    rooms.delete(name);
+    const room = client?.channels.get(name);
+    if (room) { room.presence.unsubscribe(); void room.presence.leave().catch(() => {}); }
   };
 }
 
