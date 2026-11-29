@@ -1349,3 +1349,29 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
   .dm-start, .dm-row, .dm-empty, .dm-head, .dm-log, .dm-compose { padding-inline: 16px; }
 }
 .agent-instructions { margin: 12px 0 0; padding: 12px 14px; max-width: 80ch; white-space: pre-wrap; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunk); font-size: 14px; line-height: 1.55; }
+
+/* AI Layer: an agent's ordered model list (editor) and its read-only order (profile). */
+.model-list { grid-column: 1 / -1; display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; counter-reset: model; }
+.model-list li { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; counter-increment: model; }
+.model-list li::before { content: counter(model) "."; color: var(--muted); font-size: 13px; text-align: right; }
+.model-list input { min-height: 36px; }
+.model-actions { display: flex; gap: 2px; }
+.ai-fieldset > .ghost { justify-self: start; grid-column: 1 / -1; }
+.model-order { margin: 0; padding-left: 1.2em; }
+@media (max-width: 560px) {
+  .model-list li { grid-template-columns: 1.5rem minmax(0, 1fr) auto; }
+  .model-list li > :nth-child(2) { grid-column: 2 / 4; grid-row: 2; }
+}
+
+/* Platform console: Model providers and AI usage. */
+.code-input { font-family: var(--mono); font-size: 12.5px; line-height: 1.5; tab-size: 2; white-space: pre; }
+.provider-test { margin-top: 4px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 12px; }
+.provider-test-run { grid-column: 1 / -1; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.ok-text { color: var(--pine-ink); }
+.drawer-subhead { margin: 18px 0 6px; font-size: 14px; }
+.version-list li { flex-wrap: wrap; }
+.status.as-button { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
+.usage-bars { display: flex; align-items: flex-end; gap: 3px; height: 120px; margin: 8px 0 0; padding: 0; list-style: none; border-bottom: 1px solid var(--line); }
+.usage-bars li { flex: 1; height: 100%; display: flex; align-items: flex-end; }
+.usage-bars li > span:first-child { width: 100%; background: var(--signal); border-radius: 2px 2px 0 0; }
+.cc-handoff-model { margin: 4px 0 0; color: var(--muted); font-size: 12px; }

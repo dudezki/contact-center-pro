@@ -18,6 +18,8 @@ import CampaignSetup from './CampaignSetup.vue';
 import Integrations from './Integrations.vue';
 import AiLayer from './AiLayer.vue';
 import AgentPage from './AgentPage.vue';
+import ModelProviders from './ModelProviders.vue';
+import PlatformUsage from './PlatformUsage.vue';
 import NotificationBell from './NotificationBell.vue';
 import { channel, connect, disconnect, isLive, listen, live, onResume, projectFloor, reauthorize, shareFloor, startPulse, stopPulse } from './realtime';
 import { follow, unfollow } from './notifications';
@@ -44,13 +46,13 @@ const catalog = ref<Catalog[]>([]);
 const grants = ref<Grant[]>([]);
 // Platform staff get their own pages under /platform, each shown only to the grant that uses it. The server
 // still checks every grant on every request; hiding a link is only a convenience.
-type PlatformPage = 'command' | 'workspaces' | 'subscriptions' | 'grants';
+type PlatformPage = 'command' | 'workspaces' | 'subscriptions' | 'grants' | 'models' | 'usage';
 const platformPage = ref<PlatformPage>('command');
-const platformGrantFor: Record<Exclude<PlatformPage, 'command'>, string> = { workspaces: 'provisioner', subscriptions: 'subscription_admin', grants: 'platform_admin' };
+const platformGrantFor: Record<Exclude<PlatformPage, 'command'>, string> = { workspaces: 'provisioner', subscriptions: 'subscription_admin', grants: 'platform_admin', models: 'platform_admin', usage: 'platform_admin' };
 const platformPages = computed<PlatformPage[]>(() => person.value?.platform.length
-  ? ['command', ...(['workspaces', 'subscriptions', 'grants'] as const).filter((page) => person.value!.platform.includes(platformGrantFor[page]))] : []);
-const platformPageLabels: Record<PlatformPage, string> = { command: 'Command Center', workspaces: 'Workspaces', subscriptions: 'Subscriptions', grants: 'Platform grants' };
-const platformIcons: Record<PlatformPage, string> = { command: 'command', workspaces: 'tenants', subscriptions: 'plan', grants: 'members' };
+  ? ['command', ...(['workspaces', 'subscriptions', 'grants', 'models', 'usage'] as const).filter((page) => person.value!.platform.includes(platformGrantFor[page]))] : []);
+const platformPageLabels: Record<PlatformPage, string> = { command: 'Command Center', workspaces: 'Workspaces', subscriptions: 'Subscriptions', grants: 'Platform grants', models: 'Model providers', usage: 'AI usage' };
+const platformIcons: Record<PlatformPage, string> = { command: 'command', workspaces: 'tenants', subscriptions: 'plan', grants: 'members', models: 'ai', usage: 'analytics' };
 const platformUrl = (page: PlatformPage) => page === 'command' ? '/platform' : '/platform/' + page;
 // Sign-in lands on the Command Center of the workspace this person used last on this browser, otherwise their
 // first available workspace. Only the opaque workspace id is stored, keyed by the account.
@@ -58,7 +60,9 @@ const platformPageNotes: Record<PlatformPage, string> = {
   command: 'Platform figures for your grants. Platform actions never grant access to a workspace\'s data.',
   workspaces: 'Create a workspace and invite its first administrator.',
   subscriptions: 'Assign plans and suspend or restore workspaces.',
-  grants: 'Grant and revoke platform roles.'
+  grants: 'Grant and revoke platform roles.',
+  models: 'The language model platforms workspaces can use, as versioned JSON definitions. A change applies to every workspace on its next request.',
+  usage: 'Language model tokens across every workspace for the last 30 days. Counts only; no questions or answers.'
 };
 const subscriptionKpis = computed(() => [
   { label: 'Workspaces', value: catalog.value.length, note: 'on the platform' },
@@ -1903,6 +1907,8 @@ onBeforeUnmount(() => {
           </section>
         </template>
 
+        <ModelProviders v-else-if="platformPage === 'models'" @drawer="(open) => settingsDrawer = open" />
+        <PlatformUsage v-else-if="platformPage === 'usage'" />
         <template v-else-if="platformPage === 'grants'">
           <section class="block" aria-labelledby="grants">
             <div class="block-head"><h2 id="grants">Current grants</h2><span>{{ grants.length }} grants</span></div>
