@@ -3,13 +3,20 @@
 // - Anthropic: the official @anthropic-ai/sdk, as before.
 // - OpenAI, Google AI and Ollama: their OpenAI-compatible Chat Completions endpoints, over fetch.
 // Keys come from server/integrations.ts and never leave the server.
+//
+// Attachments (server/files.ts) go to the model as data: images as image input, PDFs as documents where the
+// provider reads them, and text files as text. Anthropic replies stream, so the reasoning summary and the answer
+// reach the Command Center while they are written (server/activity.ts); the other providers answer per step.
 import Anthropic from '@anthropic-ai/sdk';
 import { HttpError } from './db.ts';
+import { createActivity, type Activity } from './activity.ts';
+import { isImage, type StoredFile } from './files.ts';
 import { endpointUrl, type AssistantConfig } from './integrations.ts';
 
 // `parameters` is a JSON schema for tools that take input (the AI Layer's delegate tool). Data tools take none.
 export type ToolSpec = { name: string; description: string; parameters?: Record<string, unknown> };
-export type Turn = { role: 'user' | 'assistant'; content: string };
+// `files` are the attachments of a question; `missing` names attachments no longer stored.
+export type Turn = { role: 'user' | 'assistant'; content: string; files?: StoredFile[]; missing?: string[] };
 export type Prompt = { stable: string; person: string };
 export type ToolOutcome = { id: string; content: string; isError: boolean };
 export type Step =
@@ -40,6 +47,21 @@ export class ProviderError extends Error {
 }
 
 const TIMEOUT_MS = 40_000;
+// A text attachment is cut here before it reaches the model, so one large log cannot fill the context.
+const TEXT_CHARS = 200_000;
+
+const fileText = (file: StoredFile) => {
+  const text = file.data.toString('utf8');
+  return text.length > TEXT_CHARS ? text.slice(0, TEXT_CHARS) + `\n… (the rest of ${file.name} was cut)` : text;
+};
+// The question with a line naming its attachments, so the model can refer to them by name.
+const questionText = (turn: Turn) => {
+  const names = (turn.files ?? []).map((file) => file.name);
+  const lines = [turn.content];
+  if (names.length) lines.push(`(Attached: ${names.join(', ')})`);
+  if (turn.missing?.length) lines.push(`(Earlier attachments no longer available: ${turn.missing.join(', ')})`);
+  return lines.join('\n\n');
+};
 const RESPONSE_BYTES = 2_000_000;
 
 // ---- Anthropic -------------------------------------------------------------------------------------------------
@@ -64,9 +86,21 @@ function anthropicError(error: unknown): ProviderError {
   throw error;
 }
 
-function anthropicChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], turns: Turn[]): Chat {
+function anthropicContent(turn: Turn): string | Anthropic.Beta.BetaContentBlockParam[] {
+  if (!turn.files?.length && !turn.missing?.length) return turn.content;
+  const blocks: Anthropic.Beta.BetaContentBlockParam[] = (turn.files ?? []).map((file) => {
+    if (isImage(file.type)) return { type: 'image', source: { type: 'base64', media_type: file.type as 'image/png', data: file.data.toString('base64') } };
+    if (file.type === 'application/pdf') return { type: 'document', title: file.name, source: { type: 'base64', media_type: 'application/pdf', data: file.data.toString('base64') } };
+    return { type: 'document', title: file.name, source: { type: 'text', media_type: 'text/plain', data: fileText(file) } };
+  });
+  blocks.push({ type: 'text', text: questionText(turn) });
+  return blocks;
+}
+
+function anthropicChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], turns: Turn[], activity: Activity): Chat {
   const client = anthropicClient(config);
-  const messages: Anthropic.Beta.BetaMessageParam[] = turns.map((turn) => ({ role: turn.role, content: turn.content }));
+  const messages: Anthropic.Beta.BetaMessageParam[] = turns.map((turn): Anthropic.Beta.BetaMessageParam => turn.role === 'assistant'
+    ? { role: 'assistant', content: turn.content } : { role: 'user', content: anthropicContent(turn) });
   const definitions: Anthropic.Beta.BetaTool[] = tools.map((tool) => ({
     name: tool.name, description: tool.description, strict: true,
     input_schema: (tool.parameters ?? emptySchema) as Anthropic.Beta.BetaTool.InputSchema,
@@ -77,25 +111,35 @@ function anthropicChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[
     usage,
     async next(final) {
       let response: Anthropic.Beta.BetaMessage;
+      let streamed = '';
       try {
-        response = await client.beta.messages.create({
+        const stream = client.beta.messages.stream({
           model: config.model,
-          max_tokens: 8000,
+          max_tokens: 16000,
           ...(withFallback.has(config.model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
-          thinking: { type: 'adaptive' },
+          // A readable summary of the model's reasoning, shown collapsed above the answer.
+          thinking: { type: 'adaptive', display: 'summarized' },
           output_config: { effort: 'low' },
           system,
           ...(definitions.length ? { tools: definitions, tool_choice: final ? { type: 'none' as const } : { type: 'auto' as const } } : {}),
           messages,
         });
+        for await (const event of stream) {
+          if (event.type !== 'content_block_delta') continue;
+          if (event.delta.type === 'thinking_delta') activity.thinking(event.delta.thinking);
+          else if (event.delta.type === 'text_delta') { streamed += event.delta.text; activity.text(event.delta.text); }
+        }
+        response = await stream.finalMessage();
       } catch (error) {
         throw anthropicError(error);
       }
       usage.input += (response.usage?.input_tokens ?? 0) + (response.usage?.cache_read_input_tokens ?? 0) + (response.usage?.cache_creation_input_tokens ?? 0);
       usage.output += response.usage?.output_tokens ?? 0;
-      if (response.stop_reason === 'refusal') return { kind: 'refusal' };
+      if (response.stop_reason === 'refusal') { if (streamed) activity.discard(); return { kind: 'refusal' }; }
       const text = response.content.flatMap((block) => block.type === 'text' ? [block.text] : []).join('').trim();
       if (response.stop_reason !== 'tool_use') return { kind: 'answer', text };
+      // Text written before a tool call is a note on what the model is about to do, not the answer.
+      if (streamed) { activity.discard(); if (text) activity.note(text.length > 120 ? text.slice(0, 117) + '…' : text, text); }
       // Keep the assistant turn exactly as returned (thinking blocks included) for the next step.
       messages.push({ role: 'assistant', content: response.content });
       return { kind: 'tools', calls: response.content.flatMap((block) => block.type === 'tool_use' ? [{ id: block.id, name: block.name, input: asInput(block.input) }] : []) };
@@ -133,7 +177,7 @@ async function readCapped(response: Response) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-type CompatMessage = { role: string; content?: string | null; refusal?: string | null;
+type CompatMessage = { role: string; content?: string | unknown[] | null; refusal?: string | null;
   tool_calls?: { id: string; type: string; function: { name: string; arguments?: string } }[]; [key: string]: unknown };
 
 async function completion(config: AssistantConfig, body: Record<string, unknown>) {
@@ -163,12 +207,32 @@ async function completion(config: AssistantConfig, body: Record<string, unknown>
   }
 }
 
+// OpenAI-style content parts. Images go as data URLs (OpenAI, Gemini and vision models on Ollama read them).
+// Only OpenAI takes PDFs on this endpoint; for the others the model is told the PDF could not be read.
+function compatContent(config: AssistantConfig, turn: Turn): CompatMessage['content'] {
+  if (turn.role === 'assistant' || (!turn.files?.length && !turn.missing?.length)) return turn.content;
+  const parts: unknown[] = [];
+  const unread: string[] = [];
+  for (const file of turn.files ?? []) {
+    const url = () => `data:${file.type};base64,${file.data.toString('base64')}`;
+    if (isImage(file.type)) parts.push({ type: 'image_url', image_url: { url: url() } });
+    else if (file.type === 'application/pdf') {
+      if (config.provider === 'openai') parts.push({ type: 'file', file: { filename: file.name, file_data: url() } });
+      else unread.push(file.name);
+    } else parts.push({ type: 'text', text: `Contents of the attached file "${file.name}":\n${fileText(file)}` });
+  }
+  const note = unread.length ? `\n\n(This model provider cannot read PDF attachments here: ${unread.join(', ')}. Say so if the question depends on them.)` : '';
+  parts.push({ type: 'text', text: questionText(turn) + note });
+  return parts;
+}
+
 function parseArguments(value: string | undefined) {
   try { return asInput(JSON.parse(value || '{}')); } catch { return {}; }
 }
 
-function compatChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], turns: Turn[]): Chat {
-  const messages: CompatMessage[] = [{ role: 'system', content: `${prompt.stable}\n\n${prompt.person}` }, ...turns];
+function compatChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], turns: Turn[], activity: Activity): Chat {
+  const messages: CompatMessage[] = [{ role: 'system', content: `${prompt.stable}\n\n${prompt.person}` },
+    ...turns.map((turn) => ({ role: turn.role, content: compatContent(config, turn) }))];
   // Tools without arguments send no parameter schema (some providers reject an empty object schema).
   const definitions = tools.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, ...(tool.parameters ? { parameters: tool.parameters } : {}) } }));
   const usage: Usage = { input: 0, output: 0 };
@@ -184,11 +248,14 @@ function compatChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], 
       if (message.refusal || choice.finish_reason === 'content_filter') return { kind: 'refusal' };
       const calls = (message.tool_calls ?? []).filter((call) => call.type === 'function' && call.id && call.function?.name);
       if (calls.length && !final) {
+        if (typeof message.content === 'string' && message.content.trim()) activity.note(message.content.trim().slice(0, 120), message.content.trim());
         // Echo the assistant turn back unchanged: some providers attach state (such as thought signatures) to it.
         messages.push(message);
         return { kind: 'tools', calls: calls.map((call) => ({ id: call.id, name: call.function.name, input: parseArguments(call.function.arguments) })) };
       }
-      return { kind: 'answer', text: typeof message.content === 'string' ? message.content.trim() : '' };
+      const text = typeof message.content === 'string' ? message.content.trim() : '';
+      activity.text(text);
+      return { kind: 'answer', text };
     },
     results(outcomes) {
       for (const item of outcomes) messages.push({ role: 'tool', tool_call_id: item.id, content: item.isError ? `Error: ${item.content}` : item.content });
@@ -196,8 +263,8 @@ function compatChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], 
   };
 }
 
-export function startChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], turns: Turn[]): Chat {
-  return config.provider === 'anthropic' ? anthropicChat(config, prompt, tools, turns) : compatChat(config, prompt, tools, turns);
+export function startChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], turns: Turn[], activity: Activity = createActivity()): Chat {
+  return config.provider === 'anthropic' ? anthropicChat(config, prompt, tools, turns, activity) : compatChat(config, prompt, tools, turns, activity);
 }
 
 // A connection test: one short request with no tools and no workspace data.

@@ -14,6 +14,8 @@ const log: unknown[] = [];
 const apolloLog: unknown[] = [];
 const ablyLog: unknown[] = [];
 const port = Number(process.env.MOCK_ANTHROPIC_PORT ?? 4181);
+// Optional pause between streamed events, for screenshots of an answer in progress.
+const pause = Number(process.env.MOCK_STREAM_DELAY_MS ?? 0);
 
 createServer(async (req, res) => {
   const send = (status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
@@ -51,15 +53,45 @@ createServer(async (req, res) => {
   const last = body.messages.at(-1);
   const results: Block[] = Array.isArray(last.content) ? last.content.filter((block: Block) => block.type === 'tool_result') : [];
   const tools: { name: string; input_schema?: Schema }[] = body.tools ?? [];
-  const message = (content: unknown[], stop: string) => send(200, {
-    id: 'msg_mock_' + log.length, type: 'message', role: 'assistant', model: body.model, content,
-    stop_reason: stop, stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 10 },
-  });
+  const message = (content: Record<string, unknown>[], stop: string) => {
+    const value = { id: 'msg_mock_' + log.length, type: 'message', role: 'assistant', model: body.model, content,
+      stop_reason: stop, stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 10 } };
+    if (!body.stream) return send(200, value);
+    // The same message as server-sent events, the way the Messages API streams it.
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const queue: string[] = [];
+    const event = (type: string, data: Record<string, unknown>) => queue.push(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+    event('message_start', { message: { ...value, content: [], stop_reason: null } });
+    content.forEach((block, index) => {
+      if (block.type === 'thinking') {
+        event('content_block_start', { index, content_block: { type: 'thinking', thinking: '', signature: '' } });
+        if (block.thinking) event('content_block_delta', { index, delta: { type: 'thinking_delta', thinking: block.thinking } });
+        event('content_block_delta', { index, delta: { type: 'signature_delta', signature: block.signature } });
+      } else if (block.type === 'text') {
+        event('content_block_start', { index, content_block: { type: 'text', text: '' } });
+        for (const part of String(block.text).match(/[\s\S]{1,12}/g) ?? []) event('content_block_delta', { index, delta: { type: 'text_delta', text: part } });
+      } else {
+        event('content_block_start', { index, content_block: { ...block, input: {} } });
+        event('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input ?? {}) } });
+      }
+      event('content_block_stop', { index });
+    });
+    event('message_delta', { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 10 } });
+    event('message_stop', {});
+    void (async () => {
+      for (const chunk of queue) { res.write(chunk); if (pause) await new Promise((done) => setTimeout(done, pause)); }
+      res.end();
+    })();
+  };
+  // Attachments: the stand-in says which images and documents the question carried.
+  const question = body.messages.find((item: { role: string; content: unknown }) => item.role === 'user' && Array.isArray(item.content) && item.content.some((block: Block) => block.type === 'image' || block.type === 'document'));
+  const seen = question ? question.content.filter((block: Block & { title?: string }) => block.type === 'image' || block.type === 'document')
+    .map((block: Block & { title?: string }) => block.type === 'image' ? 'an image' : `document ${block.title}`) : [];
   if (!results.length && tools.length && body.tool_choice?.type !== 'none') {
-    return message([{ type: 'thinking', thinking: '', signature: 'mock' },
+    return message([{ type: 'thinking', thinking: 'The person wants a briefing, so I will read each source first.', signature: 'mock' },
       ...tools.map((tool, index) => ({ type: 'tool_use', id: `toolu_${log.length}_${index}`, name: tool.name, input: mockInput(tool.input_schema) }))], 'tool_use');
   }
-  return message([{ type: 'text', text: `**Checked ${results.length} sources.**\n\n- ${tools.map((tool) => tool.name).join('\n- ')}` }], 'end_turn');
+  return message([{ type: 'text', text: `**Checked ${results.length} sources.**${seen.length ? `\n\nAttachments: ${seen.join(', ')}.` : ''}\n\n- ${tools.map((tool) => tool.name).join('\n- ')}` }], 'end_turn');
 }).listen(port, '127.0.0.1');
 
 type Send = (status: number, value: unknown) => void;

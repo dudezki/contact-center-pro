@@ -7,6 +7,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import ChatLog from './ChatLog.vue';
+import Composer from './Composer.vue';
 import QuickView from './QuickView.vue';
 import { api, type CallFloor, type CampaignBoard, type Context, type Count } from './api';
 import { assistant, loadChats, loadStatus, newChat, openChat, removeChat, send } from './assistant';
@@ -17,7 +18,7 @@ const emit = defineEmits<{ navigate: [href: string] }>();
 type Figure = { label: string; value: string; note: string; section: string; alert?: boolean; question: string };
 
 const figures = ref<Figure[]>([]);
-const field = ref<HTMLTextAreaElement>();
+const field = ref<InstanceType<typeof Composer>>();
 const controller = new AbortController();
 const base = `/api/tenants/${props.workspace.id}`;
 const can = (permission: string) => props.workspace.permissions.includes(permission);
@@ -85,9 +86,6 @@ async function ask(text?: string) {
   field.value?.focus();
 }
 
-function keydown(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void ask(); }
-}
 
 function startNew() { newChat(); void nextTick(() => field.value?.focus()); }
 function openHistory() { assistant.historyOpen = true; void loadChats(); }
@@ -127,6 +125,12 @@ onMounted(async () => {
 // Leaving with a conversation going opens the floating chat on the next page (as a button on phones).
 onBeforeUnmount(() => { controller.abort(); assistant.historyOpen = false; if (chatting.value) assistant.dock = matchMedia('(min-width: 641px)').matches ? 'open' : 'icon'; });
 watch(() => assistant.chatId, () => void scrollDown());
+// Keep the streaming answer in view while it grows, unless the person has scrolled up to read.
+watch(() => [assistant.live?.text.length, assistant.live?.steps.length], () => {
+  const stage = document.querySelector<HTMLElement>('.stage');
+  const scroller = stage && stage.scrollHeight > stage.clientHeight + 1 && getComputedStyle(stage).overflowY !== 'visible' ? stage : document.documentElement;
+  if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160) void scrollDown();
+});
 </script>
 
 <template>
@@ -152,13 +156,8 @@ watch(() => assistant.chatId, () => void scrollDown());
           <template v-if="can('settings')"> For full answers, connect a model in <a :href="`/workspaces/${workspace.id}/integrations`" @click.prevent="emit('navigate', `/workspaces/${workspace.id}/integrations`)">Settings, Integrations</a>.</template>
           <template v-else> A workspace admin can connect a model in Settings for full answers.</template>
         </p>
-        <form class="cc-compose cc-compose-hero" @submit.prevent="ask()">
-          <label class="sr-only" for="assistant-input">Ask the assistant</label>
-          <textarea id="assistant-input" ref="field" v-model="assistant.draft" rows="2" maxlength="4000" placeholder="Ask about queues, calls, campaigns, leads or your team…"
-            :disabled="!ready" @keydown="keydown"></textarea>
-          <button class="primary" type="submit" :disabled="!ready || !assistant.draft.trim()" aria-label="Send"><Icon name="arrow" /></button>
-        </form>
-        <p class="cc-note">Answers come from the data your role can see. The assistant can read, but it can’t change anything.</p>
+        <Composer id="assistant-input" ref="field" hero :rows="2" placeholder="Ask about queues, calls, campaigns, leads or your team…" @submit="ask()" />
+        <p class="cc-note">Answers come from the data your role can see. Attach or paste screenshots and documents for it to read. It can’t change anything.</p>
         <div v-if="ready" class="cc-suggestions">
           <button v-for="item in suggestions" :key="item" type="button" @click="ask(item)">{{ item }}</button>
         </div>
@@ -177,14 +176,9 @@ watch(() => assistant.chatId, () => void scrollDown());
     </template>
 
     <template v-else>
-      <ChatLog :turns="assistant.turns" :thinking="assistant.thinking" />
+      <ChatLog :turns="assistant.turns" :thinking="assistant.thinking" :live="assistant.live" />
       <div class="cc-dock">
-        <form class="cc-compose" @submit.prevent="ask()">
-          <label class="sr-only" for="assistant-input">Ask the assistant</label>
-          <textarea id="assistant-input" ref="field" v-model="assistant.draft" rows="1" maxlength="4000" placeholder="Ask a follow-up…"
-            :disabled="!ready || assistant.thinking" @keydown="keydown"></textarea>
-          <button class="primary" type="submit" :disabled="!ready || assistant.thinking || !assistant.draft.trim()" aria-label="Send"><Icon name="arrow" /></button>
-        </form>
+        <Composer id="assistant-input" ref="field" placeholder="Ask a follow-up…" @submit="ask()" />
       </div>
     </template>
   </div>

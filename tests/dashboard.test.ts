@@ -865,6 +865,89 @@ test('live updates: scoped tokens, post-commit publishing and notifications', as
   assert.equal((await call(N + '/exports', manager)).data.find((job: { id: string }) => job.id === report.data.id).status, 'ready');
 });
 
+test('command center attachments stay with their owner and reach the model; answers stream their activity', async () => {
+  const quality = await signIn('ns-quality');
+  const manager = await signIn('ns-manager');
+  const atlasAdmin = await signIn('atlas-admin');
+  const [northstar] = (await call('/me/tenants', quality)).data;
+  const N = '/tenants/' + northstar.id;
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const upload = async (cookie: string, body: Buffer | string, name: string, type = 'application/octet-stream', path = N) => {
+    const res = await fetch(origin + '/api' + path + '/assistant/files', { method: 'POST', body,
+      headers: { cookie, origin, 'x-dashboard-action': '1', 'content-type': type, 'x-file-name': encodeURIComponent(name) } });
+    return { status: res.status, data: await res.json() };
+  };
+
+  // Types are decided from the bytes: a PNG named .txt is a PNG; SVG, HTML and unknown binaries are refused.
+  const image = await upload(quality, png, 'C:\\fakepath\\screen "shot".txt', 'text/plain');
+  assert.equal(image.status, 200, JSON.stringify(image.data));
+  assert.equal(image.data.type, 'image/png');
+  assert.equal(image.data.name, 'screen shot.txt');
+  const notes = await upload(quality, 'queue,waiting\nBilling,4\n', 'queues.csv', 'text/csv');
+  assert.equal(notes.data.type, 'text/csv');
+  assert.equal((await upload(quality, '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'x.svg', 'image/svg+xml')).data.code, 'file_type_not_allowed');
+  assert.equal((await upload(quality, '<html><script>alert(1)</script></html>', 'page.html', 'text/html')).data.code, 'file_type_not_allowed');
+  assert.equal((await upload(quality, Buffer.from([0x4d, 0x5a, 0x90, 0x00]), 'tool.txt')).data.code, 'file_type_not_allowed');
+  assert.equal((await upload(quality, Buffer.alloc(4 * 1024 * 1024 + 1, 0x41), 'big.txt')).status, 413);
+  assert.equal((await upload(quality, png, 'a.png', 'image/png', '/tenants/' + randomUUID())).status, 404);
+  const noOrigin = await fetch(origin + '/api' + N + '/assistant/files', { method: 'POST', body: png, headers: { cookie: quality, 'content-type': 'image/png' } });
+  assert.equal(noOrigin.status, 403);
+
+  // Only the owner can fetch a file, and it is served so the browser cannot run it.
+  const own = await fetch(origin + '/api' + N + '/assistant/files/' + image.data.id, { headers: { cookie: quality } });
+  assert.equal(own.status, 200);
+  assert.equal(own.headers.get('content-type'), 'image/png');
+  assert.equal(own.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(own.headers.get('content-security-policy') ?? '', /sandbox/);
+  assert.deepEqual(Buffer.from(await own.arrayBuffer()), png);
+  const csv = await fetch(origin + '/api' + N + '/assistant/files/' + notes.data.id, { headers: { cookie: quality } });
+  assert.match(csv.headers.get('content-disposition') ?? '', /^attachment;/);
+  assert.equal((await call(N + '/assistant/files/' + image.data.id, manager)).status, 404);
+  assert.equal((await call(N + '/assistant/files/' + image.data.id, atlasAdmin)).status, 404);
+  assert.equal((await call(N + '/assistant/files/' + image.data.id, manager, 'DELETE')).status, 404);
+  // Someone else's file id cannot be put on a question either.
+  assert.equal((await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'What is this?', files: [image.data.id] }] })).status, 404);
+  assert.equal((await call(N + '/assistant', quality, 'POST', { messages: [{ role: 'user', content: 'Hi', files: ['nope'] }] })).status, 400);
+
+  // Streamed answer: steps, the reasoning summary and the text arrive before the final event.
+  const res = await fetch(origin + '/api' + N + '/assistant', { method: 'POST',
+    headers: { cookie: quality, origin, 'x-dashboard-action': '1', 'content-type': 'application/json', accept: 'application/x-ndjson' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'What does this screenshot show?', files: [image.data.id, notes.data.id] }] }) });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') ?? '', /ndjson/);
+  const events = (await res.text()).trim().split('\n').map((line) => JSON.parse(line));
+  const done = events.at(-1);
+  assert.equal(done.type, 'done', JSON.stringify(done));
+  assert.ok(events.some((event) => event.type === 'thinking' && /read each source/.test(event.text)));
+  assert.ok(events.findIndex((event) => event.type === 'text') < events.length - 1);
+  const labels = done.activity.map((step: { label: string }) => step.label);
+  assert.ok(labels.includes('Looking at screen shot.txt') && labels.includes('Looking at queues.csv'), labels.join(', '));
+  assert.ok(labels.includes('Reading Quality'), labels.join(', '));
+  assert.ok(done.activity.every((step: { status: string }) => step.status === 'done'));
+  assert.match(done.thinking, /read each source/);
+  assert.match(done.reply, /Attachments: an image, document queues\.csv/);
+  const log = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json();
+  const blocks = log.at(-1).messages[0].content;
+  assert.equal(blocks[0].source.data, png.toString('base64'));
+  assert.match(blocks[1].source.data, /Billing,4/);
+  assert.equal(log.at(-1).thinking.display, 'summarized');
+
+  // The chat keeps the attachments' names (not their bytes), the activity log and the reasoning.
+  const saved = (await call(N + '/assistant/chats/' + done.chatId, quality)).data;
+  assert.deepEqual(saved.turns[0].files.map((file: { name: string }) => file.name), ['screen shot.txt', 'queues.csv']);
+  assert.ok(!JSON.stringify(saved).includes(png.toString('base64')));
+  assert.equal(saved.turns[1].activity.length, done.activity.length);
+  // A follow-up sends the earlier attachments again; deleting the chat deletes its files.
+  const follow = await call(N + '/assistant', quality, 'POST', { chatId: done.chatId, messages: [
+    { role: 'user', content: 'What does this screenshot show?', files: [image.data.id] }, { role: 'assistant', content: done.reply }, { role: 'user', content: 'And now?' }] });
+  assert.equal(follow.status, 200, JSON.stringify(follow.data));
+  assert.equal((await call(N + '/assistant/chats/' + done.chatId, quality, 'DELETE')).status, 200);
+  assert.equal((await call(N + '/assistant/files/' + image.data.id, quality)).status, 404);
+  // A file that was never sent can be removed by its owner.
+  const spare = await upload(quality, png, 'spare.png');
+  assert.equal((await call(N + '/assistant/files/' + spare.data.id, quality, 'DELETE')).status, 200);
+});
+
 test('AI Layer agents act only as the person who asked, within their role, plan and workspace', async () => {
   const admin = await signIn('ns-admin');
   const manager = await signIn('ns-manager');
@@ -918,6 +1001,10 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.equal(answer.data.handoffs.length, 1);
   const [handoff] = answer.data.handoffs;
   assert.deepEqual([handoff.agent, handoff.status, handoff.parent], ['campaign-analyst', 'done', null]);
+  // The hand-off is also a step in the Command Center's activity log.
+  const agentStep = answer.data.activity.find((step: { kind: string }) => step.kind === 'agent');
+  assert.deepEqual([agentStep?.status, agentStep?.parent ?? null], ['done', null]);
+  assert.match(agentStep.label, /^Asking /);
   assert.match(handoff.reply, /Checked 2 sources/);
   const log = await mockLog();
   const agentRequests = log.filter((item) => JSON.stringify(item.system ?? '').includes('You are \\"Campaign analyst\\"'));

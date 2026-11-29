@@ -10,7 +10,14 @@
 // - Every tool is read-only. Results leave out contact details (phone numbers, email) and internal ids, and are
 //   capped in size before they are sent to the model.
 // - Requests are size-capped, rate-limited per user, and recorded in the audit log.
+// - Attachments (server/files.ts) are read only from the caller's own uploads in this workspace.
+//
+// While it works, the assistant reports its steps, its reasoning summary and the answer text to an Activity
+// sink (server/activity.ts), which the API streams to the browser. The steps and a capped copy of the
+// reasoning are saved on the answer so a reopened chat shows them too.
 import { audit, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
+import { createActivity, type Activity, type Finish, type Step } from './activity.ts';
+import { attachFiles, FILES_PER_TURN, ownFiles, type FileMeta, type StoredFile } from './files.ts';
 import { context, tenantAction, uuid, type Action } from './policy.ts';
 import { assistantConfig } from './integrations.ts';
 import { formatters, help, topicsFor, topicTools, type Topic } from './basic.ts';
@@ -29,6 +36,10 @@ const DEADLINE_MS = 50_000;
 const AGENT_DEADLINE_MS = 240_000;
 const RESULT_CHARS = 12_000;
 const LIST_ITEMS = 40;
+// Attachments from the newest questions are sent again with follow-ups, up to these limits, newest first.
+const MODEL_FILES = 8;
+const MODEL_FILE_BYTES = 20 * 1024 * 1024;
+const SAVED_THINKING = 6000;
 
 type Tool = DataTool;
 
@@ -94,15 +105,51 @@ function limit(actor: string) {
   if (recent.size > 5000) for (const [key, times] of recent) if (!times.some((time) => now - time < 60_000)) recent.delete(key);
 }
 
-function history(body: Record<string, unknown>): Turn[] {
+type Asked = { role: 'user' | 'assistant'; content: string; files: string[] };
+const fileId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// The chat so far, as the browser sends it. A question may name up to FILES_PER_TURN of the caller's uploads.
+function history(body: Record<string, unknown>): Asked[] {
   const turns = body.messages;
   if (!Array.isArray(turns) || !turns.length || turns.length > MAX_TURNS) return reject(400, 'invalid_messages');
-  const valid = turns.every((turn, index) => turn && typeof turn === 'object'
-    && (turn as Turn).role === (index % 2 === turns.length % 2 ? 'assistant' : 'user')
-    && typeof (turn as Turn).content === 'string' && (turn as Turn).content.trim().length > 0
-    && (turn as Turn).content.length <= MAX_CHARS);
+  const valid = turns.every((turn, index) => {
+    if (!turn || typeof turn !== 'object') return false;
+    const { role, content, files } = turn as { role?: unknown; content?: unknown; files?: unknown };
+    return role === (index % 2 === turns.length % 2 ? 'assistant' : 'user')
+      && typeof content === 'string' && content.trim().length > 0 && content.length <= MAX_CHARS
+      && (files === undefined || (role === 'user' && Array.isArray(files) && files.length <= FILES_PER_TURN
+        && new Set(files).size === files.length && files.every((id) => typeof id === 'string' && fileId.test(id))));
+  });
   if (!valid) reject(400, 'invalid_messages');
-  return turns.map((turn: Turn) => ({ role: turn.role, content: turn.content.trim() }));
+  return turns.map((turn: Asked) => ({ role: turn.role, content: turn.content.trim(), files: (turn.files ?? []).map((id) => id.toLowerCase()) }));
+}
+
+// Loads the attachments to send: all of the newest question's (which must exist), then earlier ones while
+// within the limits. Earlier files that were removed are named as missing instead of failing the question.
+async function withFiles(tenant: string, actor: Actor, asked: Asked[]): Promise<{ turns: Turn[]; latest: StoredFile[] }> {
+  const last = asked.at(-1)!;
+  const latest = await transaction((db) => ownFiles(db, tenant, actor, last.files, true));
+  const earlierIds = asked.slice(0, -1).filter((turn) => turn.role === 'user').flatMap((turn) => turn.files).reverse()
+    .filter((id) => !last.files.includes(id)).slice(0, Math.max(0, MODEL_FILES - latest.length));
+  const earlier = earlierIds.length ? await transaction(async (db) => {
+    const found: StoredFile[] = [];
+    for (const id of earlierIds) found.push(...await ownFiles(db, tenant, actor, [id], true).catch((error) => {
+      if (error instanceof HttpError && error.status === 404) return [];
+      throw error;
+    }));
+    return found;
+  }) : [];
+  let budget = MODEL_FILE_BYTES - latest.reduce((sum, file) => sum + file.size, 0);
+  const kept = new Map<string, StoredFile>();
+  for (const file of earlier) if (file.size <= budget) { kept.set(file.id, file); budget -= file.size; }
+  const turns = asked.map((turn, index): Turn => {
+    if (turn.role === 'assistant' || !turn.files.length) return { role: turn.role, content: turn.content };
+    if (index === asked.length - 1) return { role: 'user', content: turn.content, files: latest };
+    const files = turn.files.flatMap((id) => kept.get(id) ?? []);
+    const missing = turn.files.filter((id) => !kept.has(id)).map(() => 'an earlier file');
+    return { role: 'user', content: turn.content, files, ...(missing.length ? { missing } : {}) };
+  });
+  return { turns, latest };
 }
 
 async function workspaceFor(tenant: string, actor: Actor) {
@@ -142,7 +189,9 @@ Current time: ${new Date().toISOString().slice(0, 16)}Z.${team}`;
 // row-level security keeps every row inside its tenant, and every query also filters on the caller.
 const MAX_CHATS = 50;
 const MAX_SAVED = 400;
-type SavedTurn = Turn & { sources?: string[]; handoffs?: Handoff[] };
+type SavedTurn = { role: 'user' | 'assistant'; content: string; sources?: string[]; files?: FileMeta[];
+  activity?: Step[]; thinking?: string; handoffs?: Handoff[] };
+type Answer = { reply: string; sources: string[]; mode?: 'basic'; activity: Step[]; thinking: string; handoffs?: Handoff[] };
 
 export async function listChats(db: Client, tenant: string, actor: Actor) {
   await tenantAction(db, tenant, actor.id, 'overview');
@@ -175,35 +224,47 @@ async function saveTurns(tenant: string, actor: Actor, chatId: string | null, sa
         SET messages = CASE WHEN jsonb_array_length(messages) + 2 > $4 THEN jsonb_path_query_array(messages, '$[2 to last]') ELSE messages END || $5::jsonb,
             updated_at = now()
         WHERE tenant_id=$1 AND id=$2 AND user_id=$3 RETURNING id`, [tenant, chatId, actor.id, MAX_SAVED, JSON.stringify(saved)]);
-      if (row) return row.id as string;
+      if (row) { await attachFiles(db, tenant, actor, row.id, saved[0]!.files?.map((file) => file.id) ?? []); return row.id as string; }
     }
     const title = saved[0]!.content.replace(/\s+/g, ' ').trim().slice(0, 80);
     const { rows: [row] } = await db.query(`INSERT INTO dashboard.assistant_chats (tenant_id, user_id, title, messages)
       VALUES ($1,$2,$3,$4::jsonb) RETURNING id`, [tenant, actor.id, title, JSON.stringify(saved)]);
+    await attachFiles(db, tenant, actor, row!.id, saved[0]!.files?.map((file) => file.id) ?? []);
     await db.query(`DELETE FROM dashboard.assistant_chats WHERE tenant_id=$1 AND user_id=$2 AND id NOT IN (
       SELECT id FROM dashboard.assistant_chats WHERE tenant_id=$1 AND user_id=$2 ORDER BY updated_at DESC LIMIT $3)`, [tenant, actor.id, MAX_CHATS]);
     return row!.id as string;
   });
 }
 
-export async function ask(tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+export async function ask(tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string, activity: Activity = createActivity()) {
   const chatId = body.chatId == null ? null : uuid(body.chatId);
-  const turns = history(body);
+  const asked = history(body);
   if (chatId) await transaction((db) => readChat(db, tenant, actor, chatId));
-  const result = await answer(tenant, actor, turns, correlation);
+  const { turns, latest } = await withFiles(tenant, actor, asked);
+  const result = await answer(tenant, actor, turns, correlation, activity);
+  const question: SavedTurn = { role: 'user', content: asked.at(-1)!.content,
+    ...(latest.length ? { files: latest.map(({ id, name, type, size }) => ({ id, name, type, size })) } : {}) };
+  const reply: SavedTurn = { role: 'assistant', content: result.reply, sources: result.sources,
+    ...(result.activity.length ? { activity: result.activity } : {}),
+    ...(result.thinking ? { thinking: result.thinking.slice(0, SAVED_THINKING) } : {}),
+    ...(result.handoffs?.length ? { handoffs: result.handoffs } : {}) };
   // The answer is still returned when saving fails; the chat then just isn't in the history drawer.
-  const handoffs = 'handoffs' in result && result.handoffs?.length ? { handoffs: result.handoffs } : {};
-  const saved = await saveTurns(tenant, actor, chatId, [turns.at(-1)!, { role: 'assistant', content: result.reply, sources: result.sources, ...handoffs }])
+  const saved = await saveTurns(tenant, actor, chatId, [question, reply])
     .catch((error) => { console.error('assistant_chat_save_failed', correlation, error instanceof HttpError ? error.code : 'internal'); return null; });
   return { ...result, chatId: saved };
 }
 
 // Basic mode: no model, fixed rules. The question picks topics, each topic runs its tool as the caller, and
 // the results are summarized with fixed templates. Only tools the caller's role and plan allow are run.
-async function basicAnswer(tenant: string, actor: Actor, agent: boolean, question: string, allowed: Tool[]) {
+async function basicAnswer(tenant: string, actor: Actor, agent: boolean, question: Turn, allowed: Tool[], activity: Activity): Promise<Answer> {
   const available = new Set(allowed.map((tool) => tool.name));
-  const picked = topicsFor(question, available);
-  if (!picked.length) return { reply: help(available), sources: [], mode: 'basic' as const };
+  const files = question.files ?? [];
+  const finish = (reply: string, sources: string[]): Answer => ({ reply, sources, mode: 'basic', activity: activity.steps, thinking: '' });
+  // Without a model nothing can look inside a file, so say so instead of pretending.
+  const fileNote = files.length ? `I can’t look at ${files.length === 1 ? `**${files[0]!.name}**` : `the ${files.length} attached files`} in basic mode, because no language model is connected to this workspace. A workspace admin can connect one in Settings, Integrations; then I can read images, screenshots and documents.` : '';
+  for (const file of files) activity.note(`Skipped ${file.name}`, 'Basic mode cannot read attachments.', 'file');
+  const picked = topicsFor(question.content, available);
+  if (!picked.length) return finish(fileNote || help(available), []);
   const topics = (picked[0] === 'briefing'
     ? (['conversations', 'calls', 'campaigns', 'leads'] as const).filter((topic) => available.has(topicTools[topic]))
     : picked) as Exclude<Topic, 'briefing'>[];
@@ -211,18 +272,22 @@ async function basicAnswer(tenant: string, actor: Actor, agent: boolean, questio
   const used = new Set<string>();
   for (const topic of topics) {
     const tool = allowed.find((item) => item.name === topicTools[topic])!;
+    const done = activity.start('read', `Reading ${tool.label}`);
     try {
       parts.push(formatters[topic](await transaction((db) => tool.run(db, tenant, actor)), agent));
       used.add(tool.label);
+      done();
     } catch (error) {
       if (!(error instanceof HttpError)) throw error;
+      done('error', error.code);
       parts.push(`I couldn’t read ${tool.label.toLowerCase()} just now (${error.code}).`);
     }
   }
-  return { reply: parts.join('\n\n'), sources: [...used], mode: 'basic' as const };
+  if (fileNote) parts.unshift(fileNote);
+  return finish(parts.join('\n\n'), [...used]);
 }
 
-async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: string, events?: HandoffEvents) {
+async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: string, activity: Activity): Promise<Answer> {
   const workspace = await workspaceFor(tenant, actor);
   // The workspace's own provider when an admin has chosen one, otherwise the platform's Anthropic key.
   const provider = await transaction((db) => assistantConfig(db, tenant));
@@ -232,10 +297,25 @@ async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: 
   const budget = provider ? await transaction((db) => aiBudget(db, tenant, workspace.role)) : undefined;
   if (!provider || budget?.exhausted) {
     await transaction((db) => audit(db, actor.id, tenant, 'assistant.ask_basic', correlation));
-    const basic = await basicAnswer(tenant, actor, workspace.role === 'agent', turns.at(-1)!.content, allowed);
+    const basic = await basicAnswer(tenant, actor, workspace.role === 'agent', turns.at(-1)!, allowed, activity);
     return budget?.exhausted ? { ...basic, reply: `This workspace has used its AI token allowance for today, so this answer comes from basic mode.\n\n${basic.reply}` } : basic;
   }
   await transaction((db) => audit(db, actor.id, tenant, 'assistant.ask', correlation));
+  for (const file of turns.at(-1)!.files ?? []) activity.note(`Looking at ${file.name}`, undefined, 'file');
+
+  // Each agent hand-off is an 'agent' step in the activity log; a hand-off made by another agent nests under it.
+  const handoffSteps = new Map<string, { name: string; finish: Finish }>();
+  const events: HandoffEvents = {
+    started(handoff) {
+      const parent = handoff.parent ? handoffSteps.get(handoff.parent) : undefined;
+      const sink = parent ? activity.child(parent.finish.id, parent.name) : activity;
+      const finish = sink.start('agent', `Asking ${handoff.agentName}`, handoff.task);
+      handoffSteps.set(handoff.id, { name: handoff.agentName, finish });
+    },
+    finished(handoff) {
+      handoffSteps.get(handoff.id)?.finish(handoff.status === 'done' ? 'done' : 'error');
+    },
+  };
 
   const started = Date.now();
   const runTool = async (tool: Tool) => resultText(await transaction((db) => tool.run(db, tenant, actor)));
@@ -244,11 +324,11 @@ async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: 
     agents: budget!.agents, command: provider, deadline: started + (budget!.agents.length ? AGENT_DEADLINE_MS : DEADLINE_MS), events,
   }, budget!.cap - budget!.used);
   const handoffTool = delegateTool(run, []);
-  const chat = startChat(provider, systemPrompt(workspace, actor, allowed, !!handoffTool), [...allowed, ...(handoffTool ? [handoffTool] : [])], turns);
+  const chat = startChat(provider, systemPrompt(workspace, actor, allowed, !!handoffTool), [...allowed, ...(handoffTool ? [handoffTool] : [])], turns, activity);
   const used = new Set<string>();
-  const done = (reply: string) => {
+  const done = (reply: string): Answer => {
     for (const handoff of run.handoffs) for (const source of handoff.sources) used.add(source);
-    return { reply, sources: [...used], handoffs: run.handoffs };
+    return { reply, sources: [...used], handoffs: run.handoffs, activity: activity.steps, thinking: activity.thought };
   };
 
   try {
@@ -278,14 +358,18 @@ async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: 
         if (handoffCalls.includes(call)) continue;
         const tool = allowed.find((item) => item.name === call.name);
         if (!tool) {
+          activity.note('Tried a source this role can’t use', call.name, 'error');
           results.push({ id: call.id, isError: true, content: 'This tool is not available to this person.' });
           continue;
         }
+        const finish = activity.start('read', `Reading ${tool.label}`);
         try {
           results.push({ id: call.id, isError: false, content: await runTool(tool) });
           used.add(tool.label);
+          finish();
         } catch (error) {
           if (!(error instanceof HttpError)) throw error;
+          finish('error', error.status === 403 ? 'Not allowed for this role or plan' : error.code);
           results.push({ id: call.id, isError: true,
             content: error.status === 403 ? 'Access denied for this person\'s role or plan.' : `The data could not be read (${error.code}).` });
         }

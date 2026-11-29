@@ -91,6 +91,26 @@ try {
   await small.getByText('Checked 2 sources.').waitFor();
   await small.getByText('From Overview, Conversations').waitFor();
   assert.equal(await small.getByLabel('Ask the assistant').evaluate((element) => document.activeElement === element), true);
+  // The answer folds its activity log into one line; opening it shows the reasoning and the steps it took.
+  await small.locator('.cc-activity summary').last().click();
+  await small.getByText('Reading Overview').waitFor();
+  await small.getByText('read each source first').waitFor();
+  // A screenshot can be pasted or a file attached; both upload at once and show in the composer.
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  await small.getByLabel('Ask the assistant').evaluate((element, data) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(atob(data), (char) => char.charCodeAt(0))], 'image.png', { type: 'image/png' }));
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  }, png);
+  await small.getByRole('button', { name: /^Remove Pasted image/ }).click();
+  await small.locator('.cc-dock input[type=file]').setInputFiles({ name: 'floor.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  await small.locator('.cc-chip-thumb').waitFor();
+  assert.ok(await small.locator('.cc-chip-thumb').evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), 'thumbnail loads from the API');
+  await small.getByLabel('Ask the assistant').fill('What is on this screenshot?');
+  await small.getByLabel('Ask the assistant').press('Enter');
+  await small.getByText('Attachments: an image.').waitFor();
+  await small.locator('.cc-turn-files img[alt="floor.png"]').waitFor();
+  assert.equal(await small.locator('.cc-chip').count(), 0);
   // A short chat still pins the input to the bottom of the view.
   const composeGap = await small.locator('.cc-dock .cc-compose').evaluate((element) => innerHeight - element.getBoundingClientRect().bottom);
   assert.ok(composeGap >= 0 && composeGap < 40, 'chat input is pinned to the bottom, gap ' + composeGap);
@@ -113,7 +133,7 @@ try {
   // The conversation follows to other pages as a floating chat: a button on phones that opens a small window.
   await small.getByRole('button', { name: 'Open chat' }).click();
   const floating = small.getByRole('region', { name: 'Assistant' });
-  await floating.getByText('Checked 2 sources.').waitFor();
+  await floating.getByText('Checked 2 sources.').first().waitFor();
   await floating.getByRole('button', { name: 'Minimize chat' }).click();
   await small.getByRole('button', { name: 'Open chat' }).waitFor();
   const adminContext = await browser.newContext();

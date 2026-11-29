@@ -17,6 +17,8 @@ import { contacts, createContact, createLead, createList, generateLeads, leads, 
 import { simulateCalls } from './simulator.ts';
 import { ask, assistantStatus, deleteChat, listChats, readChat, tools as dataTools } from './assistant.ts';
 import { createAgent, deleteAgent, listAgents, saveAiSettings, updateAgent } from './agents.ts';
+import { createActivity, type ActivityEvent } from './activity.ts';
+import { deleteFile, serveFile, uploadFile } from './files.ts';
 import { chooseAssistant, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { probe, ProviderError } from './llm.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
@@ -61,6 +63,18 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   const write = method !== 'GET';
   if (write && (!origins.has(req.headers.origin ?? '') || req.headers['x-dashboard-action'] !== '1')) reject(403, 'invalid_origin');
   const assistantPath = /^\/api\/tenants\/([^/]+)\/assistant$/.exec(path);
+  // An attachment is the raw request body (not JSON), so it is read before the JSON parser below.
+  const uploadPath = /^\/api\/tenants\/([^/]+)\/assistant\/files$/.exec(path);
+  if (uploadPath && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    return uploadFile(req, uuid(uploadPath[1]), actor, correlation).catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
+  }
   // A chat carries its history, a campaign setup a full call script, an enrichment apply its field choices and an
   // AI agent its instructions, so they may be larger than other requests.
   const large = assistantPath || /^\/api\/tenants\/[^/]+\/campaigns\/[^/]+\/setup$/.test(path)
@@ -83,13 +97,33 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   if (assistantPath && method === 'POST') {
     // The assistant holds no transaction while Claude works: each tool call opens its own, as the caller.
     const actor = await transaction((db) => authenticate(db, session));
-    return ask(uuid(assistantPath[1]), actor, body, correlation).catch(async (error) => {
+    // With Accept: application/x-ndjson the answer streams as it is worked out: steps, reasoning, answer text,
+    // then a final `done` event. The response starts with the first event, so a request that fails its checks
+    // still gets an ordinary JSON error. Without that header the reply is one JSON object, as before.
+    const streaming = /application\/x-ndjson/.test(req.headers.accept ?? '');
+    const line = (event: ActivityEvent | Record<string, unknown>) => {
+      if (res.destroyed) return;
+      if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' });
+      res.write(JSON.stringify(event) + '\n');
+    };
+    try {
+      const result = await ask(uuid(assistantPath[1]), actor, body, correlation, createActivity(streaming ? line : undefined));
+      if (!streaming) return result;
+      line({ type: 'done', ...result });
+      res.end();
+      return null;
+    } catch (error) {
       if (error instanceof HttpError && [403, 404].includes(error.status)) {
         await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
           .catch(() => console.error('audit_failed', correlation));
       }
-      throw error;
-    });
+      if (!res.headersSent) throw error;
+      // Part of the answer was already sent: finish the stream with the error instead of a status code.
+      if (!(error instanceof HttpError)) console.error('request_failed', correlation, (error as { code?: string }).code ?? 'internal');
+      line({ type: 'error', code: error instanceof HttpError ? error.code : 'internal_error', correlation });
+      res.end();
+      return null;
+    }
   }
 
   // Enrichment previews may call an external provider, so they run outside the request transaction too.
@@ -172,6 +206,13 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (kind === 'sources' && method === 'GET' && !child && !suffix) return enrichmentSources(db, tenant, actor);
       if (kind === 'sources' && method === 'PUT' && child && !suffix) return configureSource(db, tenant, actor, child, body, correlation);
       if (kind === 'runs' && method === 'POST' && child && suffix) return applyEnrichment(db, tenant, actor, uuid(child), body, correlation);
+    }
+
+    const filePath = /^\/api\/tenants\/([^/]+)\/assistant\/files\/([^/]+)$/.exec(path);
+    if (filePath) {
+      const [, id, file] = filePath;
+      if (method === 'GET') return serveFile(db, res, uuid(id), actor, uuid(file));
+      if (method === 'DELETE') return deleteFile(db, uuid(id), actor, uuid(file));
     }
 
     const chatPath = /^\/api\/tenants\/([^/]+)\/assistant\/chats(?:\/([^/]+))?$/.exec(path);
