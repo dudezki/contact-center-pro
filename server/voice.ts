@@ -20,7 +20,7 @@ import { publishBarges, publishFloor } from './callcenter.ts';
 import { agentEvent, MAX_AGENTS, todayUsage, type AgentModel } from './agents.ts';
 import { agentProvider, assistantConfig, type AssistantConfig } from './integrations.ts';
 import { ProviderError, startChat, type Turn } from './llm.ts';
-import { agentName, backendAccess, backends, browserGrant, DEFAULT_WORKER_NAME, dialOut, liveKitFor, supportedBackend } from './voice-backends.ts';
+import { agentName, backendAccess, backends, browserGrant, DEFAULT_WORKER_NAME, dialOut, liveKitFor, supportedBackend, workerImage } from './voice-backends.ts';
 import { compileProfile, covers, defaultProfile, directions, parseProfile, readProfile, tones, voicemailModes,
   type CallDirection, type VoiceDirection, type VoiceProfile } from './voice-profile.ts';
 
@@ -259,7 +259,7 @@ export async function voiceSettings(db: Client, tenant: string, actor: Actor) {
   return {
     ...settings, backends, liveKit: !!access, liveKitSource: access?.source ?? null, ready: !!secret(),
     agentName: access?.source === 'workspace' ? ownAgent || DEFAULT_WORKER_NAME : agentName,
-    worker: { agentName: ownAgent, credential: !!workerHint, hint: workerHint, seenAt: workerSeenAt, workspaceId: tenant },
+    worker: { agentName: ownAgent, credential: !!workerHint, hint: workerHint, seenAt: workerSeenAt, workspaceId: tenant, image: workerImage },
     agents: await agentList(db, tenant),
   };
 }

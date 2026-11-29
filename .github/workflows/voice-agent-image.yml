@@ -1,0 +1,54 @@
+# Builds the voice agent worker (agent/) and publishes it to GitHub Container Registry, so a workspace can deploy it
+# in its own LiveKit Cloud project without access to this repository (docs/15-voice-agent.md, "Bring your own LiveKit").
+# Pull requests only build the image. Pushes to main publish :latest and :sha-<commit>.
+name: Voice agent image
+
+on:
+  push:
+    branches: [main]
+    paths: ['agent/**', '.github/workflows/voice-agent-image.yml']
+  pull_request:
+    paths: ['agent/**', '.github/workflows/voice-agent-image.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: voice-agent-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Sign in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/contact-center-voice-agent
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short
+          labels: |
+            org.opencontainers.image.title=Contact center voice agent
+            org.opencontainers.image.description=LiveKit Agents worker for contact-center voice agents (cc.voice-agent/v1)
+      - uses: docker/build-push-action@v6
+        with:
+          context: agent
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

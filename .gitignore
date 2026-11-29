@@ -5,3 +5,4 @@ dist/
 ._*
 graphify-out/
 .vercel/
+.local/

@@ -19,6 +19,7 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Voice agent (LiveKit)](15-voice-agent.md) | Real calls to a campaign's AI agent: browser test calls and phone numbers, the worker, tokens, setup steps |
 | [Telephony providers](16-telephony.md) | Per-workspace carriers and voice agents (Twilio, Vapi, Telnyx, Vonage, Azure, LiveKit, Sandbox): adapters, credentials, numbers, signed webhooks, isolation |
 | [Global dialer](17-dialer.md) | Dialpad on every page, caller IDs, international rules, per-minute rates, credit ledger and its isolation |
+| [Run locally](18-run-locally.md) | Docker database, one-command setup, demo sign-ins, reset |
 | [Contact enrichment](10-enrichment.md) | Enrich selected contacts from Data Hub or Apollo, field-level review, history, key storage and isolation |
 | [Live updates, notifications and messages](11-live-updates.md) | Ably channels, scoped tokens, what pushes instead of polling, the notification bell, direct messages |
 | [Chat windows](16-chat-windows.md) | The header's contact list, docked chat windows, online presence, phone layout, and the full-page fallback |
