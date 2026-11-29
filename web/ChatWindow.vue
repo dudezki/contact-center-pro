@@ -4,7 +4,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import { closeChat, dms, isOnline, type ChatWindow } from './dms';
-import { initials, roleNames, tone, useChat, when } from './chat';
+import { initials, roleNames, tone, useChat, usePhoneSheet, when } from './chat';
 
 const props = defineProps<{ tenant: string; item: ChatWindow }>();
 const emit = defineEmits<{ navigate: [url: string] }>();
@@ -15,6 +15,7 @@ const bar = ref<HTMLButtonElement>();
 const visible = () => !props.item.minimized;
 const { chat, problem, draft, sending, lastMine, send: post, scrollDown } = useChat(() => props.tenant, () => props.item.slug, visible, log);
 
+usePhoneSheet(() => !props.item.minimized);
 const name = computed(() => chat.value?.person.name ?? props.item.name ?? '');
 const personId = computed(() => chat.value?.person.id ?? dms.threads.find((row) => row.person.slug === props.item.slug)?.person.id
   ?? dms.people.find((item) => item.slug === props.item.slug)?.id);
