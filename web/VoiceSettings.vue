@@ -33,7 +33,7 @@ async function load() {
 
 const backendOptions = computed<SelectOption[]>(() => (view.value?.backends ?? []).map((item) => ({ value: item.key, label: item.label, detail: item.supported ? item.detail : 'Coming soon', disabled: !item.supported })));
 const dirty = computed(() => !!view.value && JSON.stringify(form.value) !== JSON.stringify(saved(view.value)));
-const aiPage = computed(() => `/workspaces/${props.tenant}/ai`);
+const aiPage = computed(() => `/workspaces/${props.tenant}/agents`);
 const own = computed(() => view.value?.liveKitSource === 'workspace');
 
 async function run(action: () => Promise<VoiceSettingsView>, done: string) {

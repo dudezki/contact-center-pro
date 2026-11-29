@@ -302,7 +302,8 @@ try {
   // The magnifier opens the agent's profile by slug; its Edit button opens the same drawer.
   await ai.getByRole('link', { name: 'Open Campaign analyst' }).click();
   await ai.getByRole('heading', { name: 'Campaign analyst', level: 1 }).waitFor();
-  assert.match(ai.url(), /\/ai\/campaign-analyst$/);
+  assert.match(ai.url(), /\/agents\/campaign-analyst$/);
+  await ai.getByText('You can use it in the Command Center, edit it and delete it.').waitFor();
   await ai.getByText('Usage by day').waitFor();
   await ai.getByRole('button', { name: 'Edit agent' }).click();
   await ai.getByLabel('Instructions').waitFor();
@@ -314,13 +315,17 @@ try {
   const aiAgent = await aiPhone.newPage();
   await login(aiAgent, 'ns-agent');
   await aiAgent.getByRole('heading', { name: 'Command Center' }).waitFor();
+  // Old /ai links land on the AI Layer's new address.
   await aiAgent.goto(aiAgent.url().replace(/\/command$/, '/ai'));
+  await aiAgent.waitForURL(/\/agents$/);
   await aiAgent.getByText('Reads for you').first().waitFor();
   assert.equal(await aiAgent.getByText('QA reviewer').count(), 0);
   assert.equal(await aiAgent.getByRole('button', { name: 'New agent' }).count(), 0);
   await aiAgent.getByRole('link', { name: 'Open Floor monitor' }).click();
   await aiAgent.getByRole('heading', { name: 'Floor monitor', level: 1 }).waitFor();
   assert.equal(await aiAgent.getByRole('button', { name: 'Edit agent' }).count(), 0);
+  assert.equal(await aiAgent.getByRole('button', { name: 'Delete' }).count(), 0);
+  await aiAgent.getByText('You can use it in the Command Center.').waitFor();
   assert.equal(await aiAgent.getByText('Usage by day').count(), 0);
   assert.ok(await aiAgent.evaluate(() => document.documentElement.scrollWidth <= 390));
   await aiPhone.close();
