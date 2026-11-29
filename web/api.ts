@@ -197,6 +197,26 @@ export type Grant = { subject: string; role: string; active: boolean };
 export type Catalog = { id: string; displayName: string; plan: string | null; status: string | null; revision: number };
 
 const messages: Record<string,string> = {
+  // Global dialer (server/dialer.ts)
+  insufficient_credit: 'Not enough credit for this call. Ask an admin to add credit.',
+  international_not_allowed: 'International calls are not turned on for you.',
+  country_not_allowed: 'You are not allowed to call that country.',
+  caller_id_not_assigned: 'Pick one of your caller IDs.',
+  call_in_progress: 'You are already on a call.',
+  invalid_destination: 'That is not a number that can be dialed.',
+  dialer_not_enabled: 'The dialer is not turned on for you.',
+  dialer_not_in_plan: 'The dialer needs the Call center module in this workspace’s plan.',
+  balance_below_zero: 'That adjustment would take the balance below zero.',
+  invalid_amount: 'Enter an amount with up to four decimals, other than zero.',
+  invalid_rate: 'Rates are per minute, from 0 to 100, with up to four decimals.',
+  invalid_prefix: 'A rate needs a calling code or prefix of up to 7 digits.',
+  invalid_currency: 'Use a three-letter currency code such as USD.',
+  invalid_allowance: 'The monthly allowance is an amount with up to four decimals.',
+  invalid_caller_ids: 'Caller IDs must be voice numbers synced in Settings, Integrations, Telephony.',
+  // Telephony (server/telephony.ts)
+  telephony_provider_not_found: 'That telephony provider is not set up in this workspace.',
+  telephony_credentials_unreadable: 'The saved credentials can no longer be read. Enter them again.',
+  invalid_campaign: 'Choose one of this workspace’s campaigns.',
   livekit_not_connected: 'Connect LiveKit in Settings → Integrations first.',
   voice_not_configured: 'Voice calls are not set up on this deployment yet (VOICE_AGENT_SECRET is missing).',
   campaign_has_no_ai: 'This campaign uses human agents only, so there is no AI agent to call.',

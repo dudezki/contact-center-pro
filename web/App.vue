@@ -21,6 +21,8 @@ import AgentPage from './AgentPage.vue';
 import ModelProviders from './ModelProviders.vue';
 import PlatformUsage from './PlatformUsage.vue';
 import NotificationBell from './NotificationBell.vue';
+import Dialer from './Dialer.vue';
+import DialerAdmin from './DialerAdmin.vue';
 import { channel, connect, disconnect, isLive, listen, live, onResume, projectFloor, reauthorize, shareFloor, startPulse, stopPulse } from './realtime';
 import { follow, unfollow } from './notifications';
 import Messages from './Messages.vue';
@@ -1183,7 +1185,7 @@ onBeforeUnmount(() => {
         </template>
         <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
-        <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
+        <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
         </template>
       </header>
 
@@ -1200,7 +1202,7 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'analytics'" class="subtitle">How conversations are distributed by status and queue.</p>
             <p v-else-if="section === 'conversations'" class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned to you' : 'in this workspace' }}</p>
             <p v-else-if="section === 'exports'" class="subtitle">CSV snapshots of conversation totals. Only you can download the reports you request.</p>
-            <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access.</p>
+            <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access, and set who can use the dialer.</p>
             <p v-else-if="section === 'general'" class="subtitle">The workspace name and what its plan includes.</p>
             <p v-else-if="section === 'ai'" class="subtitle">{{ current.permissions.includes('ai_manage') ? 'Agents the Command Center can hand tasks to. They read only what the person asking may see.' : 'Agents the Command Center can hand your questions to. They read only what you can see.' }}</p>
             <p v-else-if="section === 'integrations'" class="subtitle">Choose the language model behind the Command Center, the data providers enrichment can use, and the telephony providers that carry calls. Keys are stored encrypted and never shown again.</p>
@@ -1836,6 +1838,7 @@ onBeforeUnmount(() => {
               <td class="view-col"><span v-if="member.slug" class="view-actions"><button v-if="member.active" class="view-button" type="button" :aria-label="'Quick edit ' + member.subject" data-tip="Quick edit" @click="openEdit({ kind: 'member', slug: member.slug })"><Icon name="edit" /></button><a class="view-button" :href="pageUrl('members', member.slug)" :aria-label="'Open member ' + member.subject" data-tip="Open profile" @click.prevent="navigate(pageUrl('members', member.slug!))"><Icon name="view" /></a></span></td>
             </tr></tbody>
           </table></div>
+          <DialerAdmin :key="'dialer-admin-' + current.id" :tenant="current.id" @drawer="(open) => settingsDrawer = open" />
         </template>
         </div>
         </Transition>
