@@ -16,6 +16,7 @@ import LeadPage from './LeadPage.vue';
 import MemberPage from './MemberPage.vue';
 import CampaignSetup from './CampaignSetup.vue';
 import Integrations from './Integrations.vue';
+import AiLayer from './AiLayer.vue';
 import NotificationBell from './NotificationBell.vue';
 import { channel, connect, disconnect, isLive, listen, live, onResume, projectFloor, reauthorize, shareFloor, startPulse, stopPulse } from './realtime';
 import { follow, unfollow } from './notifications';
@@ -116,10 +117,11 @@ const invitationToken = ref('');
 const bootstrapId = ref('');
 // The CRM module opens three pages; every other module is one page.
 const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'] };
-const sectionOrder = ['command', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members', 'general', 'integrations'];
+const sectionOrder = ['command', 'ai', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members', 'general', 'integrations'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 const sections = computed(() => [
-  ...(current.value?.modules.includes('overview') ? ['command'] : []),
+  // The AI Layer is on every plan: everyone sees the agents they may use, and admins set them up.
+  ...(current.value?.modules.includes('overview') ? ['command', 'ai'] : []),
   ...(current.value?.modules ?? []).flatMap((module) => moduleSections[module] ?? [module]),
   ...(current.value?.permissions.includes('members') ? ['members'] : []),
   // Tenant admins configure their own workspace under Settings.
@@ -882,7 +884,7 @@ async function recheckAccess() {
 const filter = ref<'all'|'open'|'pending'|'closed'>('all');
 const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'performance'];
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
-const sectionLabels: Record<string, string> = { command: 'Command Center', calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM' };
+const sectionLabels: Record<string, string> = { command: 'Command Center', ai: 'AI Layer', calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
 const moduleNames: Record<string, string> = { calls: 'Call dashboard', crm: 'CRM', performance: 'Team performance', exports: 'Reports' };
 const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer'];
@@ -1175,6 +1177,7 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'exports'" class="subtitle">CSV snapshots of conversation totals. Only you can download the reports you request.</p>
             <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access.</p>
             <p v-else-if="section === 'general'" class="subtitle">The workspace name and what its plan includes.</p>
+            <p v-else-if="section === 'ai'" class="subtitle">{{ current.permissions.includes('ai_manage') ? 'Agents the Command Center can hand tasks to. They read only what the person asking may see.' : 'Agents the Command Center can hand your questions to. They read only what you can see.' }}</p>
             <p v-else-if="section === 'integrations'" class="subtitle">Choose the language model behind the Command Center and the data providers enrichment can use. Keys are stored encrypted and never shown again.</p>
             <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. ' + (live.status === 'live' ? 'Updates live.' : 'Refreshes every 5 seconds.') }}</p>
             <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
@@ -1773,6 +1776,7 @@ onBeforeUnmount(() => {
           </dl>
         </template>
 
+        <AiLayer v-else-if="section === 'ai'" :tenant="current.id" @drawer="(open) => settingsDrawer = open" />
         <Integrations v-else-if="section === 'integrations'" :tenant="current.id" @drawer="(open) => settingsDrawer = open" />
 
         <template v-else-if="section === 'members'">

@@ -3,9 +3,9 @@
 // belongs to one person in one workspace: App.vue calls `resetAssistant` on workspace changes and sign-out.
 // Saved chats live on the server (per person and workspace); nothing here is written to browser storage.
 import { reactive } from 'vue';
-import { api, ApiError } from './api';
+import { api, ApiError, type Handoff } from './api';
 
-export type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[] };
+export type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[]; handoffs?: Handoff[] };
 export type ChatSummary = { id: string; title: string; updatedAt: string; turns: number };
 export type AssistantStatus = { available: boolean; mode: 'model' | 'basic'; sources: string[]; provider: { label: string; model: string; source: 'workspace' | 'platform' } | null };
 
@@ -58,12 +58,12 @@ export async function send(text = assistant.draft) {
   let history = assistant.turns.slice(-19);
   if (history[0]?.role === 'assistant') history = history.slice(1);
   try {
-    const answer = await api<{ reply: string; sources: string[]; chatId: string | null }>(base(), 'POST', {
+    const answer = await api<{ reply: string; sources: string[]; chatId: string | null; handoffs?: Handoff[] }>(base(), 'POST', {
       chatId: assistant.chatId,
       messages: history.map(({ role, content }) => ({ role, content: content.slice(0, 4000) })),
     }, signal);
     if (signal.aborted || tenant !== assistant.tenant) return false;
-    assistant.turns.push({ role: 'assistant', content: answer.reply, sources: answer.sources });
+    assistant.turns.push({ role: 'assistant', content: answer.reply, sources: answer.sources, handoffs: answer.handoffs });
     if (answer.chatId) assistant.chatId = answer.chatId;
     if (assistant.chatsLoaded) void loadChats();
     return true;

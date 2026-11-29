@@ -13,6 +13,7 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Navigation by role](10-navigation-by-role.md) | Landing page after sign-in, and the sidebar for each workspace role and platform grant |
 | [Command Center chat](11-command-center-chat.md) | Chat layout, saved chat sessions per person, history drawer and floating chat |
 | [Light and dark mode](12-dark-mode.md) | Theme switch, stored choice, colour tokens and the pinned chat input |
+| [AI Layer](13-ai-layer.md) | Workspace agents the Command Center hands tasks to, permission model, limits and timeouts |
 | [Contact enrichment](10-enrichment.md) | Enrich selected contacts from Data Hub or Apollo, field-level review, history, key storage and isolation |
 | [Live updates and notifications](11-live-updates.md) | Ably channels, scoped tokens, what pushes instead of polling, the notification bell |
 | [Codex kickoff prompt](05-codex-kickoff.md) | Paste-ready instructions for beginning implementation |
