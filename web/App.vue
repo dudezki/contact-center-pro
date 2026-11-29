@@ -9,6 +9,7 @@ import ThemeToggle from './ThemeToggle.vue';
 import { assistant, resetAssistant } from './assistant';
 import BargePanel from './BargePanel.vue';
 import QuickDetails, { type QuickTarget } from './QuickDetails.vue';
+import QualityReview from './QualityReview.vue';
 import QuickEdit, { type EditTarget } from './QuickEdit.vue';
 import ContactPage from './ContactPage.vue';
 import EnrichPanel from './EnrichPanel.vue';
@@ -104,8 +105,8 @@ const leadFilter = ref<'open' | LeadStatus>('open');
 const blankContact = () => ({ name: '', phone: '', email: '', company: '', title: '', segment: 'consumer' as Segment });
 const contactForm = ref(blankContact());
 const listForm = ref({ name: '', picked: [] as string[] });
-const scoring = ref('');
-const scoreForm = ref<Scores & { notes: string }>({ greeting: 0, accuracy: 0, compliance: 0, empathy: 0, resolution: 0, notes: '' });
+const scoring = ref<Reviewable>();
+const scoreProblem = ref('');
 const now = ref(Date.now());
 let clockOffset = 0;
 const grantForm = ref({ user: '', role: 'provisioner', active: true });
@@ -168,7 +169,7 @@ function resetContent() {
   floor.value = undefined; board.value = undefined; creating.value = false; detail.value = undefined; campaignTab.value = 'overview';
   newTeam.value = { open: false, name: '', memberIds: [] }; contactPick.value = []; addTarget.value = '';
   people.value = []; prospectLists.value = []; prospects.value = []; leadRows.value = []; crmCanManage.value = false;
-  crmSearch.value = ''; segmentFilter.value = 'all'; leadFilter.value = 'open'; listForm.value = { name: '', picked: [] }; evaluations.value = []; reviewables.value = []; team.value = []; scoring.value = '';
+  crmSearch.value = ''; segmentFilter.value = 'all'; leadFilter.value = 'open'; listForm.value = { name: '', picked: [] }; evaluations.value = []; reviewables.value = []; team.value = []; scoring.value = undefined; scoreProblem.value = '';
   invitationToken.value = ''; bootstrapId.value = ''; memberForm.value = { invitee: '', role: 'agent' };
   filter.value = 'all';
 }
@@ -636,18 +637,33 @@ async function bargeCall(call: { id: string; agent: string | null }, join: boole
 }
 
 function startScoring(item: Reviewable) {
-  scoring.value = item.id;
-  scoreForm.value = { greeting: 0, accuracy: 0, compliance: 0, empathy: 0, resolution: 0, notes: '' };
+  scoreProblem.value = '';
+  scoring.value = item;
 }
 
-async function submitScore(item: Reviewable) {
+function closeScoring() {
+  if (!busy.value && canLeave()) {
+    scoring.value = undefined;
+    dirty.value = false;
+  }
+}
+
+async function submitScore(scores: Scores, notes: string) {
+  const item = scoring.value;
   const controller = pending.value;
-  const { notes, ...scores } = scoreForm.value;
-  if (Object.values(scores).some((value) => !value)) { error.value = 'Score every criterion from 1 to 5.'; return; }
+  if (!item) return;
+  scoreProblem.value = '';
   await run(async () => {
-    await api(path('quality'), 'POST', { conversationId: item.id, scores, notes });
+    try {
+      await api(path('quality'), 'POST', { conversationId: item.id, scores, notes });
+    } catch (reason) {
+      if (controller !== pending.value) return;
+      if (reason instanceof ApiError && reason.status === 401) showError(reason);
+      else scoreProblem.value = describe(reason);
+      return;
+    }
     if (controller && controller === pending.value) {
-      scoring.value = ''; dirty.value = false;
+      scoring.value = undefined; dirty.value = false;
       await loadSection(controller);
       notice.value = `Scorecard saved for ${item.agent}.`;
     }
@@ -1100,8 +1116,14 @@ onBeforeUnmount(() => {
 
   <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
 
-  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :inert="!!bargeOpen || !!quick || !!edit || settingsDrawer || !!enriching || assistant.historyOpen">
+  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :inert="!!bargeOpen || !!quick || !!edit || !!scoring || settingsDrawer || !!enriching || assistant.historyOpen">
     <Teleport v-if="current" to="body">
+      <Transition name="slide">
+        <div v-if="scoring && section === 'quality'" class="panel-layer">
+          <QualityReview :item="scoring" :criteria="criteria" :busy="busy" :problem="scoreProblem"
+            @dirty="dirty = true" @close="closeScoring" @save="submitScore" />
+        </div>
+      </Transition>
       <Transition name="slide">
         <div v-if="bargeOpen && section === 'calls'" class="panel-layer">
           <BargePanel :tenant="current.id" :call-id="bargeOpen" :busy="busy" @close="closeBarge"
@@ -1427,21 +1449,9 @@ onBeforeUnmount(() => {
           <section v-if="current.permissions.includes('evaluate')" class="block" aria-labelledby="to-score">
             <div class="block-head"><h2 id="to-score">Ready to score</h2><span>{{ reviewables.length }} closed {{ reviewables.length === 1 ? 'conversation' : 'conversations' }}</span></div>
             <ul v-if="reviewables.length" class="rows">
-              <li v-for="item in reviewables" :key="item.id" :class="{ open: scoring === item.id }">
+              <li v-for="item in reviewables" :key="item.id">
                 <span class="row-main"><span><strong>{{ item.subject }}</strong><span class="meta"><span>{{ item.agent }}</span><span>{{ item.queue }}</span><span>{{ title(item.channel) }}</span><span v-if="item.handleSeconds" class="mono">{{ clock(item.handleSeconds) }}</span></span></span></span>
-                <button v-if="scoring !== item.id" class="ghost small" type="button" @click="startScoring(item)">Score</button>
-                <form v-else class="scorecard" @input="dirty = true" @submit.prevent="submitScore(item)">
-                  <fieldset v-for="key in criteria" :key="key" class="criterion">
-                    <legend>{{ title(key) }}</legend>
-                    <div class="filters">
-                      <label v-for="value in 5" :key="value" class="filter pick" :class="{ chosen: scoreForm[key] === value }">
-                        <input v-model.number="scoreForm[key]" class="sr-only" type="radio" :name="item.id + key" :value="value">{{ value }}
-                      </label>
-                    </div>
-                  </fieldset>
-                  <label class="notes">Notes for the agent<textarea v-model="scoreForm.notes" maxlength="1000" rows="2"></textarea></label>
-                  <div class="actions"><button class="primary" :disabled="busy">Save scorecard</button><button class="ghost" type="button" @click="scoring = ''; dirty = false">Cancel</button></div>
-                </form>
+                <button class="ghost small" type="button" :aria-label="'Score ' + item.subject" @click="startScoring(item)">Score</button>
               </li>
             </ul>
             <p v-else class="empty">Every closed conversation has a scorecard.</p>

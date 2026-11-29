@@ -21,6 +21,12 @@ Northstar Contact Solutions is a fictional call center company on Enterprise pla
 
 An agent's status is one of Available, Break, Training or Offline. On a call and Wrap-up come from the agent's live calls and are not stored. The dashboard refreshes every 5 seconds while open.
 
+## Quality review
+
+In **Operations → Quality**, select **Score** on a closed conversation. The right-side drawer contains the scorecard and the **Recording** and **Transcript** tabs. Open an audio file to listen and seek through its waveform, or open a transcript file to read along. Review files stay in the current browser session and are cleared when the drawer closes. The saved scorecard contains the ratings and notes.
+
+Quality does not yet attach captured conversation audio or transcripts automatically. The seeded billing example **Dispute a late fee** offers an optional synthetic practice call and a matching scripted transcript when the conversation is listed as Voice.
+
 ## CRM
 
 The CRM module (`crm`, Enterprise v2) is its own sidebar group with three pages. Admins and managers can change CRM records, supervisors can read them, and agents and quality analysts have no access.

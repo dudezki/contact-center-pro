@@ -46,7 +46,7 @@ const liveKit = ['wss://*.livekit.cloud', 'https://*.livekit.cloud',
 const security = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKit}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
+  'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKit}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   'Strict-Transport-Security': 'max-age=63072000',
 };
 const spa = '^/(?:platform(?:/(?:workspaces|subscriptions|grants|models|usage))?|workspaces/[0-9a-fA-F-]{36}(?:/[a-z]+(?:/[a-zA-Z0-9-]{1,100})?)?)?$';

@@ -439,7 +439,9 @@ const json = (res: ServerResponse, status: number, value: unknown) => {
 const liveKitOrigins = ['wss://*.livekit.cloud', 'https://*.livekit.cloud',
   ...(process.env.LIVEKIT_CSP_ORIGINS ?? '').split(/\s+/).filter((item) => /^(?:https|wss):\/\/[\w.*-]+(?::\d+)?$/.test(item))].join(' ');
 
-const staticTypes: Record<string, string> = { js: 'text/javascript', css: 'text/css', html: 'text/html' };
+const staticTypes: Record<string, string> = {
+  js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', html: 'text/html; charset=utf-8', mp3: 'audio/mpeg'
+};
 
 let verified: Promise<void> | undefined;
 let lastExports = 0;
@@ -482,7 +484,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKitOrigins}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
+  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKitOrigins}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
   try {
     const path = new URL(req.url ?? '/', origin).pathname;
     if (path === '/api/demo-password' && req.method === 'GET') {
@@ -536,11 +538,11 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
       return;
     }
     if (req.method !== 'GET') reject(404, 'route_not_found');
-    const asset = /^\/assets\/[\w.-]+\.(css|js)$/.exec(path);
+    const asset = /^\/assets\/[\w.-]+\.(css|js|mp3)$/.exec(path);
     const route = path === '/' || /^\/platform(?:\/(?:workspaces|subscriptions|grants|models|usage))?$/.test(path) || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
     if (!asset && !route) reject(404, 'route_not_found');
     const data = await readFile(resolve('dist', asset ? path.slice(1) : 'index.html')).catch(() => reject(404, 'page_not_found'));
-    res.writeHead(200, { 'Content-Type': `${staticTypes[asset?.[1] ?? 'html']}; charset=utf-8` });
+    res.writeHead(200, { 'Content-Type': staticTypes[asset?.[1] ?? 'html']! });
     res.end(data);
   } catch (error) {
     if (res.headersSent) { res.destroy(); return; }
