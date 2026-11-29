@@ -1459,6 +1459,7 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .model-actions { display: flex; gap: 2px; }
 .ai-fieldset > .ghost { justify-self: start; grid-column: 1 / -1; }
 .model-order { margin: 0; padding-left: 1.2em; }
+.agent-profile .model-order:has(> li:only-child) { padding-left: 0; list-style: none; }
 @media (max-width: 560px) {
   .model-list li { grid-template-columns: 1.5rem minmax(0, 1fr) auto; }
   .model-list li > :nth-child(2) { grid-column: 2 / 4; grid-row: 2; }
@@ -1662,3 +1663,13 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .byo-name { display: flex; gap: 8px; max-width: 420px; }
 .byo-name input { flex: 1; min-width: 0; }
 .byo-command { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunk); overflow-x: auto; font-size: 12px; white-space: pre; }
+
+/* AI Layer agent profile: the contact record layout (.contact-profile) with an agent's own details. */
+.agent-avatar-ai { background: var(--violet-soft); color: var(--violet); }
+.agent-avatar-ai .icon { width: 22px; height: 22px; }
+.record-access p { margin: 0; font-size: 13px; line-height: 1.5; }
+.agent-profile .record-feed > .quality-tabs { margin-bottom: 12px; }
+.agent-profile .agent-filters { margin-bottom: 6px; }
+.agent-profile .small-note { display: block; font-size: 12px; font-weight: 400; }
+.agent-profile .record-feed .agent-instructions { margin-top: 0; max-width: none; }
+li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transparent; color: var(--violet); }
