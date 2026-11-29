@@ -69,6 +69,7 @@ After a dropped connection comes back, open pages re-read once to catch anything
 - A call of yours was scored.
 - You became a campaign's manager, or were added to it as an agent.
 - Your manager joined your call.
+- Someone sent you a direct message (migration 015). It links to the chat. Opening that chat marks it read, and it arrives already read while that chat is open on screen.
 
 **Endpoints:**
 - `GET /api/tenants/:id/notifications` returns the latest 30 and the unread count.

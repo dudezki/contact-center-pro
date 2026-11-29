@@ -3,6 +3,7 @@
 // messages they sent or received. New messages and read receipts are pushed to both people's own channels.
 import { enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { emit } from './outbox.ts';
+import { notify } from './notifications.ts';
 import { context } from './policy.ts';
 import { channels } from './realtime.ts';
 
@@ -60,6 +61,15 @@ export async function thread(db: Client, tenant: string, actor: Actor, slug: str
     emit(channels.user(tenant, other.id), 'dm-read', { by: actor.id });
     emit(channels.user(tenant, actor.id), 'dm-read', { by: actor.id });
   }
+  // The bell's "new message" notifications from this person are read too, once the chat itself was read.
+  const { rowCount: notes } = await db.query(`UPDATE dashboard.notifications SET read_at = now()
+    WHERE tenant_id = $1 AND user_id = $2 AND kind = 'direct_message' AND link = $3 AND read_at IS NULL`,
+    [tenant, actor.id, `/workspaces/${tenant}/messages/${other.slug}`]);
+  if (notes) {
+    const { rows: [{ unread }] } = await db.query(`SELECT count(*)::int AS unread FROM dashboard.notifications
+      WHERE tenant_id = $1 AND user_id = $2 AND read_at IS NULL`, [tenant, actor.id]);
+    emit(channels.user(tenant, actor.id), 'read', { unread });
+  }
   return { person: { id: other.id, name: other.name, slug: other.slug, role: other.role, active: other.active }, messages: rows };
 }
 
@@ -75,5 +85,8 @@ export async function send(db: Client, tenant: string, actor: Actor, slug: strin
   // Each side's channel gets the message with the other person named, so their open chat or inbox updates.
   emit(channels.user(tenant, other.id), 'dm', { ...message, with: { name: me.name, slug: me.slug } });
   emit(channels.user(tenant, actor.id), 'dm', { ...message, with: { name: other.name, slug: other.slug } });
+  // And a bell notification for the recipient, linking to the chat. While they have that chat open, their browser
+  // marks it read at once (web/notifications.ts), and opening the chat later marks it read (thread above).
+  await notify(db, tenant, other.id, 'direct_message', `New message from ${me.name}`, text.length > 140 ? text.slice(0, 139) + '…' : text, `messages/${me.slug}`);
   return message;
 }
