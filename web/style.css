@@ -1079,7 +1079,8 @@ span.status.contact-no_answer { background: var(--amber-soft); }
   .stage > .content:has(.contact-profile),
   .content > .page:has(> .contact-profile),
   .contact-profile { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-  .stage > .content:has(.contact-profile) { padding-block: 20px 0; }
+  .stage > .content:has(.contact-profile) { padding-block: 0; }
+  .record-head > * { padding-top: 20px; }
   .record-head { flex: none; overflow-y: hidden; scrollbar-gutter: stable; }
   .record { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; container-type: size; }
   .record-about, .record-related { position: sticky; top: 0; align-self: start; height: 100cqh; overflow-y: auto; overscroll-behavior-y: contain; }
@@ -1128,8 +1129,15 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
 .timeline .view-button { margin-top: 1px; }
 .record-feed .filters { margin-bottom: 6px; }
 @media (min-width: 901px) {
+  .page > .contact-profile {
+    --contact-columns: calc(min(23%, 260px) + var(--gutter)) minmax(0, 1fr) calc(min(25%, 280px) + var(--gutter));
+    margin-inline: 0;
+  }
+  .record-title, .record-about { padding-left: var(--gutter); }
+  .record-tools, .record-related { padding-right: var(--gutter); }
   .record-title { border-right: 1px solid var(--line); }
   .record-tools { border-left: 1px solid var(--line); }
+  .contact-profile > :is(.notice, .alert, .skeleton) { margin-inline: var(--gutter); }
 }
 @media (max-width: 900px) {
   .contact-profile { --contact-columns: 250px minmax(0, 1fr); }
