@@ -210,6 +210,8 @@ const messages: Record<string,string> = {
   reinvite_required: 'Members without access come back through a new invitation.',
   invalid_membership: 'Choose a role.',
   member_not_found: 'That member is not in this workspace.',
+  invalid_message: 'Write a message of up to 2,000 characters.',
+  member_inactive: 'This person no longer has access to the workspace, so they cannot get messages.',
   agent_not_found: 'That agent is no longer active in this workspace.',
   conversation_not_found: 'That conversation is not available to you.',
   not_campaign_manager: 'Only this campaign’s manager or an admin can change it.',

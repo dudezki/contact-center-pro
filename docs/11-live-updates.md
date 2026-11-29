@@ -31,7 +31,7 @@ You can also turn on **Revocable tokens** for the key in Ably. The server then r
 | --- | --- | --- |
 | `t:<tenant>:all` | Every member | `context` (role, plan, members or settings changed), `campaigns`, `conversations` |
 | `t:<tenant>:floor` | Roles that see the whole call floor (calls permission, not agents) | `floor`, the full floor snapshot |
-| `t:<tenant>:u:<user>` | That member only | `notification`, `read`, `exports`, `floor` (an agent's own view) |
+| `t:<tenant>:u:<user>` | That member only | `notification`, `read`, `exports`, `floor` (an agent's own view), `dm`, `dm-read` |
 | `t:<tenant>:call:<call>` | The person barged into that call | `barge`, the call and its transcript |
 | `t:<tenant>:pulse` | Call viewers, demo only | Presence (see below) |
 
@@ -84,4 +84,25 @@ On Vercel, the simulator used to advance alongside the polling requests. With po
 
 - A removed member can keep receiving signals and their own channel until their token expires (at most 5 minutes), unless revocable tokens are on.
 - Ably's free package caps concurrent connections at 500. Each open browser tab holds one.
-- User-to-user messages come in a follow-up change.
+
+## Direct messages
+
+The **Messages** page in the sidebar lets any active member chat one-to-one with any other active member of the same workspace. It is not tied to a plan. The code is in `server/messages.ts`, `web/dms.ts` and `web/Messages.vue`, and the table is in migration 013.
+
+**Access**
+- Messages are tenant-scoped under row-level security.
+- The API returns only messages the caller sent or received. Asking for someone else's chat with the same person returns only your own messages with them.
+- Messages are never edited. Each one is 1 to 2,000 characters.
+- You cannot message yourself, someone in another workspace, or a member whose access was removed. An existing chat with a removed member stays readable.
+
+**Endpoints**
+- `GET /api/tenants/:id/messages` returns the inbox: one row per person with the last message and unread count, plus everyone you can start a chat with.
+- `GET /api/tenants/:id/messages/:member-slug` returns the latest 100 messages, oldest first. Opening a chat marks what you received in it as read.
+- `POST /api/tenants/:id/messages/:member-slug` with `{ body }` sends a message.
+
+**Live updates**
+- A new message is pushed as `dm` to both people's own channels, naming the other person, so open chats, inboxes and the sidebar's unread count update.
+- Reading a chat sends `dm-read` to both people. The sender's last message then shows "Seen".
+- Without live updates, an open chat is re-read every 5 seconds and the inbox every 30 seconds.
+
+The page address uses the other member's slug, for example `/workspaces/:id/messages/ana-cruz`. That slug is a name, not an access check.
