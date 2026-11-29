@@ -3,16 +3,45 @@
 // contact enrichment may use. Admins only; the server checks that on every request (server/integrations.ts and
 // the enrichment module). API keys are write-only: they go to the server once and only their last four
 // characters ever come back.
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
 import Telephony from './Telephony.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type DataSource, type DataSourcesView, type IntegrationsView, type LlmIntegration } from './api';
 import { ago } from './labels';
+import { integrationTabs, type IntegrationTab } from './integrationTabs';
 
-const props = defineProps<{ tenant: string }>();
-const emit = defineEmits<{ drawer: [open: boolean] }>();
+const props = defineProps<{ tenant: string; tab: IntegrationTab }>();
+const emit = defineEmits<{ drawer: [open: boolean]; navigate: [path: string] }>();
+
+// ---- Tabs ----
+// Each tab is a link to its own address, so it can be shared, bookmarked and refreshed. On a phone only the
+// first tabs fit; the rest move into a More menu.
+const tabUrl = (key: string) => `/workspaces/${props.tenant}/integrations/${key}`;
+const shown = 2;
+const extra = integrationTabs.slice(shown);
+const moreOpen = ref(false);
+const moreButton = ref<HTMLButtonElement>();
+const moreMenu = ref<HTMLElement>();
+const activeExtra = computed(() => extra.find((item) => item.key === props.tab));
+function open(key: string) {
+  moreOpen.value = false;
+  if (key !== props.tab) emit('navigate', tabUrl(key));
+}
+function toggleMore() {
+  moreOpen.value = !moreOpen.value;
+  if (moreOpen.value) void nextTick(() => moreMenu.value?.querySelector<HTMLElement>('a')?.focus());
+}
+function closeMore(event: Event) {
+  if (!moreOpen.value) return;
+  if (event instanceof KeyboardEvent) { if (event.key !== 'Escape') return; moreOpen.value = false; moreButton.value?.focus(); return; }
+  const target = event.target as Node;
+  if (!moreMenu.value?.contains(target) && !moreButton.value?.contains(target)) moreOpen.value = false;
+}
+onMounted(() => { document.addEventListener('pointerdown', closeMore); document.addEventListener('keydown', closeMore); });
+onBeforeUnmount(() => { document.removeEventListener('pointerdown', closeMore); document.removeEventListener('keydown', closeMore); });
+const telephonyPart = computed(() => ({ telephony: 'providers', numbers: 'numbers', webhooks: 'events' } as const)[props.tab as 'telephony']);
 
 const base = `/api/tenants/${props.tenant}`;
 const view = ref<IntegrationsView>();
@@ -145,6 +174,21 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
 </script>
 
 <template>
+  <div class="filters integration-tabs" role="navigation" aria-label="Integration categories">
+    <a v-for="(item, index) in integrationTabs" :key="item.key" class="filter" :class="{ 'tab-extra': index >= shown }" :href="tabUrl(item.key)"
+      :aria-current="item.key === tab ? 'page' : undefined" @click.prevent="open(item.key)">{{ item.label }}</a>
+    <span class="tab-more">
+      <button ref="moreButton" type="button" class="filter" :aria-pressed="!!activeExtra" aria-haspopup="true" :aria-expanded="moreOpen" aria-controls="integration-more"
+        @click="toggleMore">More<span class="caret" aria-hidden="true"></span></button>
+      <Transition name="pop">
+        <span v-if="moreOpen" id="integration-more" ref="moreMenu" class="tab-more-list">
+          <a v-for="item in extra" :key="item.key" :href="tabUrl(item.key)" :aria-current="item.key === tab ? 'page' : undefined" @click.prevent="open(item.key)">{{ item.label }}</a>
+        </span>
+      </Transition>
+    </span>
+  </div>
+
+  <template v-if="tab === 'assistant' || tab === 'enrichment'">
   <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" type="button" @click="load">Retry</button></p>
   <p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading integrations…</span><i></i><i></i><i></i></div>
@@ -152,6 +196,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
   <template v-if="view">
     <p v-if="!view.secretStorage" class="notice warn" role="status">This server cannot store API keys yet. Set <code>INTEGRATIONS_SECRET</code> in its environment and redeploy, then add keys here.</p>
 
+    <template v-if="tab === 'assistant'">
     <div class="block-head"><h2 id="llm-title"><Icon name="command" class="head-icon" />Command Center assistant</h2><span>the language model that answers questions</span></div>
     <div class="table-wrap bleed"><table v-cards class="inbox integrations" aria-labelledby="llm-title">
       <thead><tr><th scope="col">Provider</th><th scope="col">Model</th><th scope="col" class="hide-sm">API key</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
@@ -181,8 +226,10 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
       </tbody>
     </table></div>
     <p class="hint section-note">The assistant gets the same read-only data whichever provider answers. Questions and the figures it reads are sent to the provider you choose.</p>
+    </template>
 
-    <div class="block-head section-gap"><h2 id="data-title"><Icon name="contacts" class="head-icon" />Data providers</h2><span>sources contact enrichment can use</span></div>
+    <template v-else>
+    <div class="block-head"><h2 id="data-title"><Icon name="contacts" class="head-icon" />Data providers</h2><span>sources contact enrichment can use</span></div>
     <p v-if="sources === null" class="empty">Contact enrichment is not available on this deployment yet.</p>
     <div v-else-if="sources" class="table-wrap bleed"><table v-cards class="inbox integrations" aria-labelledby="data-title">
       <thead><tr><th scope="col">Provider</th><th scope="col">Mode</th><th scope="col" class="hide-sm">API key</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
@@ -194,9 +241,11 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
         <td class="view-col"><button v-if="item.kind !== 'native' && sources.canConfigure" class="view-button" type="button" :aria-label="'Edit ' + item.label" data-tip="Edit" @click="configureSource(item)"><Icon name="edit" /></button></td>
       </tr></tbody>
     </table></div>
-
-    <Telephony :tenant="tenant" @drawer="(open) => emit('drawer', open)" />
+    </template>
   </template>
+  </template>
+
+  <Telephony v-else :tenant="tenant" :part="telephonyPart" @drawer="(value) => emit('drawer', value)" />
 
   <Teleport to="body">
     <Transition name="slide">

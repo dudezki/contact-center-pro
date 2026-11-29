@@ -153,7 +153,7 @@ watch(() => [assistant.live?.text.length, assistant.live?.steps.length], () => {
         <p v-if="basic" class="cc-basic-note" role="status">
           <span class="cc-badge">Basic mode</span>
           No language model is connected, so the assistant answers common questions from your data with fixed rules.
-          <template v-if="can('settings')"> For full answers, connect a model in <a :href="`/workspaces/${workspace.id}/integrations`" @click.prevent="emit('navigate', `/workspaces/${workspace.id}/integrations`)">Settings, Integrations</a>.</template>
+          <template v-if="can('settings')"> For full answers, connect a model in <a :href="`/workspaces/${workspace.id}/integrations/assistant`" @click.prevent="emit('navigate', `/workspaces/${workspace.id}/integrations/assistant`)">Settings, Integrations</a>.</template>
           <template v-else> A workspace admin can connect a model in Settings for full answers.</template>
         </p>
         <Composer id="assistant-input" ref="field" hero :rows="2" placeholder="Ask about queues, calls, campaigns, leads or your team…" @submit="ask()" />
