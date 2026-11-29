@@ -1479,14 +1479,23 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 
 /* Chats: the header's contact list (web/ChatList.vue) and the chat windows along the bottom (web/ChatWindows.vue).
    The windows sit left of the Command Center's floating chat, which is 52px as a button and 380px when open. */
-.chat-menu .chat-list { position: absolute; top: calc(100% + 6px); right: 0; z-index: 35; display: flex; flex-direction: column; width: min(380px, calc(100vw - 24px)); height: min(640px, calc(100dvh - 90px));
-  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 1px 2px rgba(22,24,27,.06), 0 18px 44px rgba(22,24,27,.18); }
-.chat-list-head { display: flex; align-items: center; gap: 6px; padding: 12px 10px 8px 16px; }
+.chat-list { position: fixed; top: 0; right: 0; bottom: 0; z-index: 46; display: flex; flex-direction: column; width: min(400px, 100vw); height: 100dvh;
+  background: var(--surface); border-left: 1px solid var(--line); box-shadow: -18px 0 44px rgba(22,24,27,.16); }
+.chat-drawer-backdrop { position: fixed; inset: 0; z-index: 45; background: rgba(22,24,27,.24); }
+.chat-drawer-enter-active { transition: transform .22s cubic-bezier(.2,.8,.2,1); }
+.chat-drawer-leave-active { transition: transform .16s ease-in; }
+.chat-drawer-enter-from, .chat-drawer-leave-to { transform: translateX(100%); }
+.chat-fade-enter-active, .chat-fade-leave-active { transition: opacity .18s; }
+.chat-fade-enter-from, .chat-fade-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .chat-drawer-enter-from, .chat-drawer-leave-to { transform: none; opacity: 0; } }
+.chat-list-head { display: flex; align-items: center; gap: 6px; min-height: 54px; padding: 8px 10px 8px 16px; }
 .chat-list-head h2 { flex: 1; margin: 0; font-size: 16px; }
 .chat-icon-action { flex: none; width: 32px; height: 32px; padding: 0; background: none; border: 0; color: var(--muted); }
 .chat-icon-action:hover { background: var(--sunk); color: var(--ink); }
 .chat-icon-action .icon { width: 16px; height: 16px; }
-.chat-search { margin: 0 12px 8px; min-height: 36px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 99px; background: var(--sunk); color: var(--ink); font: inherit; font-size: 13.5px; }
+.chat-search-field { position: relative; margin: 0 12px 10px; }
+.chat-search-icon { position: absolute; left: 12px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.chat-search { width: 100%; box-sizing: border-box; min-height: 38px; padding: 6px 14px 6px 36px; border: 1px solid var(--line); border-radius: 99px; background: var(--sunk); color: var(--ink); font: inherit; font-size: 13.5px; }
 .chat-search:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .chat-cards { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 12px 12px; }
 .chat-stack { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
@@ -1554,7 +1563,8 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 @media (max-width: 640px) {
   /* Full-screen sheets follow the visible viewport (web/chat.ts usePhoneSheet), so the keyboard never hides the composer. */
   :root.sheet-lock, :root.sheet-lock body { overflow: hidden; overscroll-behavior: none; }
-  .chat-menu .chat-list { position: fixed; inset: var(--sheet-top, 0px) 0 auto 0; z-index: 45; width: auto; height: var(--sheet-height, 100dvh); border: 0; border-radius: 0; padding-bottom: env(safe-area-inset-bottom); }
+  .chat-list { top: var(--sheet-top, 0px); bottom: auto; width: 100vw; height: var(--sheet-height, 100dvh); border: 0; box-shadow: none; padding-bottom: env(safe-area-inset-bottom); }
+  .chat-drawer-backdrop { display: none; }
   .chat-windows, .chat-windows.dock-icon, .chat-windows.dock-open { left: 0; right: 0; display: block; }
   .chat-window { position: fixed; inset: var(--sheet-top, 0px) 0 auto 0; z-index: 45; width: auto; height: var(--sheet-height, 100dvh); border: 0; border-radius: 0; padding-bottom: env(safe-area-inset-bottom); }
   .chat-window-head { flex: none; }
