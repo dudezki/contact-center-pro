@@ -1215,6 +1215,42 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .pop-enter-from, .pop-leave-to { opacity: 0; transform: translateY(-4px); }
 @media (max-width: 900px) { .bell-panel { position: fixed; top: calc(var(--stage-head) + 4px); right: 12px; left: 12px; width: auto; } }
 
+/* AI Layer (web/AiLayer.vue) and agent hand-offs in the Command Center chat (web/Handoffs.vue) */
+.block-head .head-action { margin-left: auto; align-self: center; display: inline-flex; align-items: center; gap: 6px; }
+.block-head .head-action .icon { width: 15px; height: 15px; }
+.ai-agents .tool-list { font-size: 13px; color: var(--ink-2); }
+.ai-agents .num { text-align: right; white-space: nowrap; }
+.ai-agents .num .meta { display: block; text-align: right; }
+.side-form textarea { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--ink); resize: vertical; }
+.side-form textarea:focus-visible { outline-offset: 0; border-color: var(--focus); }
+.ai-fieldset { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 12px; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.ai-fieldset legend { padding: 0 4px; font-weight: 600; font-size: 13px; }
+.ai-fieldset label.check { font-weight: 500; min-height: 30px; }
+.ai-fieldset .hint { grid-column: 1 / -1; }
+.ai-cap { display: grid; grid-template-columns: minmax(140px, 280px) 1fr; align-items: center; gap: 10px 16px; padding-top: 14px; }
+.ai-cap-edit { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ai-cap label { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+.ai-cap input { width: 140px; }
+.ai-cap .hint { grid-column: 1 / -1; margin: 0; }
+.ai-meter { height: 8px; border-radius: 999px; background: var(--slate-soft); overflow: hidden; }
+.ai-meter span { display: block; height: 100%; background: var(--pine); transition: width .3s ease; }
+.ai-meter span.warn { background: var(--signal); }
+@media (max-width: 640px) { .ai-cap { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .ai-meter span { transition: none; } }
+
+.cc-handoffs { display: grid; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; }
+.cc-handoff { border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunk); }
+.cc-handoff > summary { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; font-size: 13px; list-style: none; }
+.cc-handoff > summary::-webkit-details-marker { display: none; }
+.cc-handoff > summary .icon { width: 16px; height: 16px; flex: none; color: var(--violet); }
+.cc-handoff > summary strong { font-weight: 600; }
+.cc-handoff > summary .cc-handoff-meta { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.cc-handoff > summary .cc-handoff-state { font-size: 12px; color: var(--pine-ink); }
+.cc-handoff.failed > summary .cc-handoff-state { color: var(--signal-ink); }
+.cc-handoff-body { padding: 0 12px 10px; border-top: 1px solid var(--line); font-size: 13.5px; }
+.cc-handoff-task { margin: 8px 0; color: var(--muted); }
+.cc-handoff .cc-handoffs { margin: 8px 0 0; }
+
 /* Direct messages (web/Messages.vue): chats on the left, the open chat on the right; one at a time on phones. */
 .nav-count { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--signal); color: var(--on-signal); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
 .dm { display: grid; grid-template-columns: 300px minmax(0, 1fr); height: calc(100dvh - var(--stage-head) - 170px); min-height: 420px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }

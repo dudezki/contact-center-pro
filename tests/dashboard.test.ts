@@ -33,6 +33,17 @@ async function signIn(user: string) {
   return result.cookie;
 }
 
+// AI Layer agents change which tools the model is offered and add requests to the mock's log. Tests that check
+// those turn the workspace's agents off first; the AI Layer test turns on the ones it needs.
+async function setAgents(tenant: string, admin: string, active: (slug: string) => boolean) {
+  const view = (await call(`/tenants/${tenant}/ai-agents`, admin)).data;
+  for (const agent of view.agents) {
+    if (agent.active === active(agent.slug)) continue;
+    const result = await call(`/tenants/${tenant}/ai-agents/${agent.id}`, admin, 'PATCH', { ...agent, active: active(agent.slug) });
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+  }
+}
+
 test('workspace permissions, isolation, provisioning, and export revocation', async () => {
   assert.equal((await call('/me')).status, 401);
   const jordan = await signIn('jordan');
@@ -520,6 +531,7 @@ test('command center assistant follows the caller’s role, plan and workspace',
   const jordan = await signIn('jordan');
   const [northstar] = (await call('/me/tenants', manager)).data;
   const N = '/tenants/' + northstar.id;
+  await setAgents(northstar.id, await signIn('ns-admin'), () => false);
   const ask = (cookie: string, messages: unknown, path = N) => call(path + '/assistant', cookie, 'POST', { messages });
   const offered = async () => {
     const log = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json();
@@ -851,6 +863,94 @@ test('live updates: scoped tokens, post-commit publishing and notifications', as
   const ready = await published((channel, name, data) => channel === `t:${northstar.id}:u:${managerId}` && name === 'notification' && data.kind === 'export_ready');
   assert.equal(ready?.link, `/workspaces/${northstar.id}/exports`);
   assert.equal((await call(N + '/exports', manager)).data.find((job: { id: string }) => job.id === report.data.id).status, 'ready');
+});
+
+test('AI Layer agents act only as the person who asked, within their role, plan and workspace', async () => {
+  const admin = await signIn('ns-admin');
+  const manager = await signIn('ns-manager');
+  const agent = await signIn('ns-agent');
+  const beaconAdmin = await signIn('beacon-admin');
+  const northstar = (await call('/me/tenants', admin)).data.find((item: { displayName: string }) => item.displayName.startsWith('Northstar'));
+  const N = '/tenants/' + northstar.id;
+  const mockLog = async () => (await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()) as Record<string, any>[];
+  // The Command Center answers on the platform default (Claude) for this test.
+  await call(N + '/integrations/assistant', admin, 'PUT', { provider: 'platform' });
+  await setAgents(northstar.id, admin, () => true);
+
+  // Admins see and manage every agent; others see only the agents they may invoke, without instructions.
+  const full = (await call(N + '/ai-agents', admin)).data;
+  assert.equal(full.canManage, true);
+  assert.deepEqual(full.agents.map((item: { slug: string }) => item.slug).sort(), ['campaign-analyst', 'floor-monitor', 'qa-reviewer']);
+  assert.equal(full.catalog.length, 9);
+  assert.ok(full.agents.every((item: { instructions?: string }) => typeof item.instructions === 'string'));
+  const forAgent = (await call(N + '/ai-agents', agent)).data;
+  assert.equal(forAgent.canManage, false);
+  assert.ok(!forAgent.agents.some((item: { slug: string }) => item.slug === 'qa-reviewer'));
+  assert.ok(forAgent.agents.every((item: { instructions?: string }) => item.instructions === undefined));
+  // An agent's tools are cut down to the caller's: an agent-role member has no CRM, so no leads.
+  assert.deepEqual(forAgent.agents.find((item: { slug: string }) => item.slug === 'campaign-analyst').yourTools, ['list_campaigns', 'call_floor']);
+  assert.ok((await call(N + '/ai-agents', manager)).data.agents.some((item: { slug: string }) => item.slug === 'qa-reviewer'));
+  assert.equal((await call(N + '/ai-agents', beaconAdmin)).status, 404);
+
+  // Only admins change agents, and the server validates every field.
+  const body = { name: 'Leads scout', purpose: 'Finds new leads worth calling.', instructions: 'Be brief.', tools: ['list_leads'], allowedRoles: [] };
+  assert.equal((await call(N + '/ai-agents', manager, 'POST', body)).status, 403);
+  assert.equal((await call(N + '/ai-agents', admin, 'POST', body, false)).status, 403);
+  assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, tools: ['drop_tables'] })).data.code, 'invalid_tools');
+  assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, allowedRoles: ['owner'] })).data.code, 'invalid_roles');
+  assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, name: ' ' })).data.code, 'invalid_name');
+  const unsaved = ['anthropic', 'openai', 'google', 'ollama'].find((provider) => !full.providers.some((item: { provider: string }) => item.provider === provider));
+  if (unsaved) assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, provider: unsaved })).data.code, 'provider_not_configured');
+  const created = await call(N + '/ai-agents', admin, 'POST', body);
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.equal(created.data.slug, 'leads-scout');
+  const edited = await call(N + '/ai-agents/' + created.data.id, admin, 'PATCH', { ...body, purpose: 'Finds leads.', version: created.data.version });
+  assert.equal(edited.data.version, created.data.version + 1);
+  assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'PATCH', { ...body, version: created.data.version })).data.code, 'agent_changed');
+  assert.equal((await call(N + '/ai-agents/' + created.data.id, manager, 'DELETE')).status, 403);
+  assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'DELETE')).status, 200);
+  assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'DELETE')).status, 404);
+
+  // A hand-off: the Command Center is offered the delegate tool, and the agent runs with the caller's tools only.
+  await setAgents(northstar.id, admin, (slug) => slug === 'campaign-analyst');
+  const answer = await call(N + '/assistant', agent, 'POST', { messages: [{ role: 'user', content: 'How are my campaigns doing?' }] });
+  assert.equal(answer.status, 200, JSON.stringify(answer.data));
+  assert.equal(answer.data.handoffs.length, 1);
+  const [handoff] = answer.data.handoffs;
+  assert.deepEqual([handoff.agent, handoff.status, handoff.parent], ['campaign-analyst', 'done', null]);
+  assert.match(handoff.reply, /Checked 2 sources/);
+  const log = await mockLog();
+  const agentRequests = log.filter((item) => JSON.stringify(item.system ?? '').includes('You are \\"Campaign analyst\\"'));
+  assert.ok(agentRequests.length >= 2);
+  // The agent got its own tools cut down to the agent role's, and no hand-off tool (it is the only agent, already in the chain).
+  assert.deepEqual(agentRequests.at(-1)!.tools.map((tool: { name: string }) => tool.name).sort(), ['call_floor', 'list_campaigns']);
+  assert.match(JSON.stringify(agentRequests.at(-1)!.system), /role \\"agent\\"/);
+  const command = log.filter((item) => item.tools?.some((tool: { name: string }) => tool.name === 'delegate_to_agent')).at(-1)!;
+  assert.deepEqual(command.tools.find((tool: { name: string }) => tool.name === 'delegate_to_agent').input_schema.properties.agent.enum, ['campaign-analyst']);
+  // The saved chat keeps the sub-thread.
+  const saved = (await call(N + '/assistant/chats/' + answer.data.chatId, agent)).data;
+  assert.equal(saved.turns.at(-1).handoffs[0].agent, 'campaign-analyst');
+
+  // A role the agent does not allow never gets it: QA reviewer is for admins, managers and quality reviewers.
+  await setAgents(northstar.id, admin, (slug) => slug === 'qa-reviewer');
+  const blocked = await call(N + '/assistant', agent, 'POST', { messages: [{ role: 'user', content: 'Coach me.' }] });
+  assert.equal(blocked.status, 200);
+  assert.deepEqual(blocked.data.handoffs, []);
+  assert.ok(!(await mockLog()).at(-1)!.tools?.some((tool: { name: string }) => tool.name === 'delegate_to_agent'));
+
+  // Usage is counted per agent, and the daily cap switches the Command Center to basic mode.
+  const usage = (await call(N + '/ai-agents', admin)).data;
+  assert.ok(usage.limits.usedToday > 0);
+  assert.ok(usage.agents.find((item: { slug: string }) => item.slug === 'campaign-analyst').usage.runs >= 1);
+  assert.equal((await call(N + '/ai-agents', agent)).data.limits.usedToday, null);
+  assert.equal((await call(N + '/ai-agents/settings', admin, 'PUT', { dailyTokenCap: 5 })).data.code, 'invalid_token_cap');
+  assert.equal((await call(N + '/ai-agents/settings', manager, 'PUT', { dailyTokenCap: 10_000 })).status, 403);
+  assert.equal((await call(N + '/ai-agents/settings', admin, 'PUT', { dailyTokenCap: 10_000 })).status, 200);
+  const capped = await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Give me a briefing.' }] });
+  assert.equal(capped.status, 200);
+  assert.match(capped.data.reply, /token allowance/);
+  assert.equal((await call(N + '/ai-agents/settings', admin, 'PUT', { dailyTokenCap: 2_000_000 })).status, 200);
+  await setAgents(northstar.id, admin, () => true);
 });
 
 test('direct messages: only the two people read them, pushed live to both', async () => {

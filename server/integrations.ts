@@ -253,3 +253,21 @@ export async function savedConfig(db: Client, tenant: string, actor: Actor, prov
     throw error;
   }
 }
+
+// ---- AI Layer ------------------------------------------------------------------------------------------------
+
+// The providers this workspace has saved, for the AI Layer's agent form. No keys or endpoints.
+export async function savedProviders(db: Client, tenant: string) {
+  await scope(db, tenant);
+  const { rows } = await db.query('SELECT provider, model FROM dashboard.tenant_integrations WHERE tenant_id=$1 ORDER BY provider', [tenant]);
+  return rows.map((row) => ({ provider: row.provider as LlmProvider, label: llmProviders[row.provider as LlmProvider].label, model: row.model as string }));
+}
+
+// The provider an agent runs on: one of the workspace's saved providers, with its key, for server-side use only.
+// Undefined when that provider is no longer set up, so the agent falls back to the Command Center's provider.
+export async function agentProvider(db: Client, tenant: string, provider: string): Promise<AssistantConfig | undefined> {
+  if (!isProvider(provider)) return undefined;
+  await scope(db, tenant);
+  const { rows: [row] } = await db.query('SELECT provider, model, endpoint, secret FROM dashboard.tenant_integrations WHERE tenant_id=$1 AND provider=$2', [tenant, provider]);
+  return row ? config(tenant, row) : undefined;
+}

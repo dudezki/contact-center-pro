@@ -15,7 +15,8 @@ import { background, channels, realtimeAccess, realtimeEnabled, revokeTokens } f
 import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, saveCampaignSetup, updateCampaign } from './campaigns.ts';
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
-import { ask, assistantStatus, deleteChat, listChats, readChat } from './assistant.ts';
+import { ask, assistantStatus, deleteChat, listChats, readChat, tools as dataTools } from './assistant.ts';
+import { createAgent, deleteAgent, listAgents, saveAiSettings, updateAgent } from './agents.ts';
 import { chooseAssistant, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { probe, ProviderError } from './llm.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
@@ -60,10 +61,11 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   const write = method !== 'GET';
   if (write && (!origins.has(req.headers.origin ?? '') || req.headers['x-dashboard-action'] !== '1')) reject(403, 'invalid_origin');
   const assistantPath = /^\/api\/tenants\/([^/]+)\/assistant$/.exec(path);
-  // A chat carries its history, a campaign setup a full call script, and an enrichment apply its field choices,
-  // so they may be larger than other requests.
+  // A chat carries its history, a campaign setup a full call script, an enrichment apply its field choices and an
+  // AI agent its instructions, so they may be larger than other requests.
   const large = assistantPath || /^\/api\/tenants\/[^/]+\/campaigns\/[^/]+\/setup$/.test(path)
-    || /^\/api\/tenants\/[^/]+\/enrichment\/runs\/[^/]+\/apply$/.test(path);
+    || /^\/api\/tenants\/[^/]+\/enrichment\/runs\/[^/]+\/apply$/.test(path)
+    || /^\/api\/tenants\/[^/]+\/ai-agents(?:\/[^/]+)?$/.test(path);
   const body = write ? await input(req, large ? 98_304 : 16_384) : {};
   if (method === 'POST' && path === '/api/sign-in') {
     const now = Date.now();
@@ -251,6 +253,13 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'POST') return evaluate(db, tenant, actor, body, correlation);
       }
       if (module === 'performance' && method === 'GET' && !suffix) return child ? agentDetail(db, tenant, actor, uuid(child)) : performance(db, tenant, actor);
+      if (module === 'ai-agents' && !suffix) {
+        if (method === 'GET' && !child) return listAgents(db, tenant, actor, dataTools);
+        if (method === 'POST' && !child) return createAgent(db, tenant, actor, body, dataTools, correlation);
+        if (method === 'PUT' && child === 'settings') return saveAiSettings(db, tenant, actor, body, correlation);
+        if (method === 'PATCH' && child) return updateAgent(db, tenant, actor, uuid(child), body, dataTools, correlation);
+        if (method === 'DELETE' && child) return deleteAgent(db, tenant, actor, uuid(child), correlation);
+      }
       if (module === 'integrations' && !suffix) {
         if (method === 'GET' && !child) return integrations(db, tenant, actor);
         if (method === 'PUT' && child === 'assistant') return chooseAssistant(db, tenant, actor, body, correlation);
