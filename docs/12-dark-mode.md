@@ -10,3 +10,7 @@
 ## Command Center input
 
 In the chat state the Command Center fills the stage below the top bar (`.stage:has(.cc-page)` is a flex column), so the input is pinned to the bottom of the view even when the conversation is short, with a fade over the messages scrolling beneath it.
+
+## Scrollbars
+
+Scrollbars stay hidden until they are used. `web/scrollbars.ts` adds `.cc-scroll-active` to an area while it scrolls (wheel, keys, drag or touch) or while the mouse is within 18px of its scroll edge, then removes it after about 0.9s, and the thumb fades out. The fade is skipped under reduced motion. The track keeps its width, so the layout never shifts.
