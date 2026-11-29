@@ -1049,18 +1049,42 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .side-form .hint { font-weight: 500; }
 .actions .icon { width: 15px; height: 15px; }
 
-/* Contact record (web/ContactPage.vue): details on the left, the activity timeline in the middle, related records on
-   the right. Two columns below 1240px (related records move under the details), one column on phones. */
-.record-head { align-items: flex-end; }
+/* Keep the pinned controls aligned with the main timeline and side panels. */
+.contact-profile {
+  --contact-columns: min(23%, 260px) minmax(0, 1fr) min(25%, 280px);
+  --contact-gap: clamp(10px, 1.5vw, 24px);
+}
+.record-head, .record { display: grid; grid-template-columns: var(--contact-columns); }
+.record-head { grid-template-areas: "summary composer tools"; }
+.record-title { grid-area: summary; min-width: 0; padding-right: var(--contact-gap); overflow-wrap: anywhere; }
+.record-compose { grid-area: composer; min-width: 0; padding-inline: var(--contact-gap); }
+.record-tools { grid-area: tools; align-content: start; padding-left: var(--contact-gap); }
+.record-head > * { padding-bottom: 16px; }
+.record-tools .head-select { min-width: min(100%, 170px); }
 .record-name { display: flex; align-items: center; gap: 14px; }
+.record-name > div { min-width: 0; }
+.record-basics { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; margin: 8px 0 0; font-size: 13px; }
+.record-basics > div { display: contents; }
+.record-basics dt { color: var(--muted); }
+.record-basics dd { min-width: 0; margin: 0; font-weight: 600; }
 .record-avatar { display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 50%; background: var(--slate-soft);
   color: var(--ink-2); font-weight: 700; font-size: 16px; letter-spacing: .02em; }
-.record { display: grid; grid-template-columns: 260px minmax(0, 1fr) 280px; grid-template-areas: "about feed related"; gap: 0;
-  border-top: 1px solid var(--line); }
-.record-about { grid-area: about; padding: 18px 24px 24px 0; border-right: 1px solid var(--line); }
-.record-feed { grid-area: feed; min-width: 0; padding: 18px 24px 32px; }
-.record-related { grid-area: related; padding: 18px 0 24px 24px; border-left: 1px solid var(--line); display: grid; gap: 22px; align-content: start; }
-.record-about, .record-related { position: sticky; top: calc(var(--stage-head) + 8px); align-self: start; max-height: calc(100dvh - var(--stage-head) - 16px); overflow-y: auto; }
+.record { grid-template-areas: "about feed related"; border-top: 1px solid var(--line); }
+.record-about { grid-area: about; min-width: 0; padding: 18px var(--contact-gap) 24px 0; border-right: 1px solid var(--line); }
+.record-feed { grid-area: feed; min-width: 0; padding: 18px var(--contact-gap) 32px; }
+.record-related { grid-area: related; min-width: 0; padding: 18px 0 24px var(--contact-gap); border-left: 1px solid var(--line); display: grid; gap: 22px; align-content: start; }
+@media (min-width: 901px) and (min-height: 500px) {
+  .stage:has(.contact-profile) { display: flex; flex-direction: column; }
+  .stage:has(.contact-profile) > .stage-head { flex: none; }
+  .stage > .content:has(.contact-profile),
+  .content > .page:has(> .contact-profile),
+  .contact-profile { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .stage > .content:has(.contact-profile) { padding-block: 20px 0; }
+  .record-head { flex: none; overflow-y: hidden; scrollbar-gutter: stable; }
+  .record { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; container-type: size; }
+  .record-about, .record-related { position: sticky; top: 0; align-self: start; height: 100cqh; overflow-y: auto; overscroll-behavior-y: contain; }
+  .record:focus-visible, .record > :focus-visible { outline-offset: -2px; }
+}
 .record-label { margin: 0 0 10px; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .record-label-row { display: flex; justify-content: space-between; align-items: baseline; }
 .record-label-row span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -1074,9 +1098,9 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .related-list a:hover { text-decoration: underline; }
 .related-list .meta { flex-wrap: wrap; gap: 2px 8px; margin-top: 2px; }
 .related-empty { margin: 0; padding: 10px 0; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); }
-.note-compose { margin-bottom: 16px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); }
+.note-compose { border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); }
 .note-compose:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
-.note-compose textarea { display: block; width: 100%; min-height: 64px; max-height: 260px; field-sizing: content; resize: none; padding: 10px 12px;
+.note-compose textarea { display: block; width: 100%; min-height: 64px; max-height: 120px; field-sizing: content; resize: none; padding: 10px 12px;
   border: 0; outline: none; border-radius: var(--radius) var(--radius) 0 0; font: inherit; color: inherit; background: transparent; }
 .note-compose-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 6px 6px 12px; border-top: 1px solid var(--line); background: var(--sunk); border-radius: 0 0 var(--radius) var(--radius); }
 .note-compose-foot .hint.warn { color: var(--amber); }
@@ -1103,13 +1127,24 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
 .tl-meta { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
 .timeline .view-button { margin-top: 1px; }
 .record-feed .filters { margin-bottom: 6px; }
-@media (max-width: 1240px) {
-  .record { grid-template-columns: 250px minmax(0, 1fr); grid-template-rows: auto 1fr; grid-template-areas: "about feed" "related feed"; }
-  .record-related { position: static; max-height: none; overflow: visible; padding: 18px 24px 24px 0; border-left: 0; border-right: 1px solid var(--line); border-top: 1px solid var(--line); }
-  .record-about { position: static; max-height: none; overflow: visible; }
+@media (min-width: 901px) {
+  .record-title { border-right: 1px solid var(--line); }
+  .record-tools { border-left: 1px solid var(--line); }
+}
+@media (max-width: 900px) {
+  .contact-profile { --contact-columns: 250px minmax(0, 1fr); }
+  .record-head { grid-template-areas: "summary composer" "tools composer"; row-gap: 12px; }
+  .record-tools { padding: 0 24px 16px 0; }
+  .record-compose { padding-right: 0; }
+  .record { grid-template-rows: auto 1fr; grid-template-areas: "about feed" "related feed"; }
+  .record-related { padding: 18px 24px 24px 0; border-left: 0; border-right: 1px solid var(--line); border-top: 1px solid var(--line); }
 }
 @media (max-width: 760px) {
-  .record { grid-template-columns: minmax(0, 1fr); grid-template-areas: "about" "feed" "related"; }
+  .contact-profile { --contact-columns: minmax(0, 1fr); }
+  .record-head { grid-template-areas: "summary" "composer" "tools"; }
+  .record-title, .record-compose { padding: 0; }
+  .record-tools { padding: 0 0 16px; }
+  .record { grid-template-rows: auto; grid-template-areas: "about" "feed" "related"; }
   .record-about, .record-related { padding: 16px 0; border: 0; }
   .record-about { border-bottom: 1px solid var(--line); }
   .record-props { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
