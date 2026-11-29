@@ -5,6 +5,7 @@
 // their own hand-offs; admins see everything and get the edit and delete controls. The server decides all of that.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import AgentEditor from './AgentEditor.vue';
+import AgentSimulator from './AgentSimulator.vue';
 import AgentVoice from './AgentVoice.vue';
 import Icon from './Icon.vue';
 import ProfileState from './ProfileState.vue';
@@ -77,9 +78,14 @@ function accessLabel(access: Profile['access']) {
 // ---- Center column: the activity log and, for admins, the agent's setup in tabs ----
 type Tab = 'activity' | 'instructions' | 'voice' | 'usage';
 const tab = ref<Tab>('activity');
+// The simulator in the header uses the saved voice profile: it reloads after a save and warns about unsaved edits.
+const voiceRevision = ref(0);
+const voiceDirty = ref(false);
+// Leaving the Voice tab drops its unsaved edits, so the simulator no longer needs to warn about them.
+watch(tab, (value) => { if (value !== 'voice') voiceDirty.value = false; });
 const tabs = computed(() => [
   { key: 'activity' as const, label: 'Activity', count: data.value?.activity.length },
-  ...(data.value?.canManage ? [{ key: 'instructions' as const, label: 'Instructions' }, { key: 'voice' as const, label: 'Voice and simulator' },
+  ...(data.value?.canManage ? [{ key: 'instructions' as const, label: 'Instructions' }, { key: 'voice' as const, label: 'Voice' },
     { key: 'usage' as const, label: 'Usage', count: data.value.daily.length }] : []),
 ]);
 const filter = ref<'all' | 'changes' | 'handoffs' | 'calls'>('all');
@@ -131,8 +137,11 @@ onBeforeUnmount(() => controller.abort());
           </div>
         </div>
       </div>
-      <div v-if="data" class="record-compose record-access"><p><strong>Your access.</strong> {{ accessLabel(data.access) }}
-        <span v-if="data.access.edit && !data.access.use" class="muted">Your role is not in its audience, so the Command Center won't hand it your questions.</span></p></div>
+      <div v-if="data" class="record-compose record-access">
+        <AgentSimulator v-if="data.access.edit" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :revision="voiceRevision" :dirty="voiceDirty" @setup="tab = 'voice'" />
+        <p class="access-line"><strong>Your access.</strong> {{ accessLabel(data.access) }}
+          <span v-if="data.access.edit && !data.access.use" class="muted">Your role is not in its audience, so the Command Center won't hand it your questions.</span></p>
+      </div>
       <div v-if="data" class="actions record-tools">
         <button v-if="data.access.edit" class="ghost" type="button" @click="editing = true"><Icon name="edit" />Edit agent</button>
         <button v-if="data.access.delete" class="ghost danger-text" type="button" @click="remove">Delete</button>
@@ -194,7 +203,8 @@ onBeforeUnmount(() => controller.abort());
           <p class="hint">What the agent is told, after the platform's own rules. Change it with Edit agent.</p>
         </template>
 
-        <AgentVoice v-else-if="tab === 'voice'" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :agent-name="data.agent.name" />
+        <AgentVoice v-else-if="tab === 'voice'" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :agent-name="data.agent.name"
+          @saved="voiceRevision++" @dirty="(value) => voiceDirty = value" />
 
         <template v-else-if="tab === 'usage'">
           <p v-if="!data.daily.length" class="empty">The Command Center hasn't handed this agent a task in the last 30 days.</p>
