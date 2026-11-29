@@ -1295,7 +1295,8 @@ test('telephony: admins only, write-only credentials, numbers routed within the 
 test('voice agent: managers start browser test calls; the worker reads setups and posts transcripts with scoped tokens', async () => {
   const secret = process.env.VOICE_AGENT_SECRET ?? '';
   assert.ok(secret.length >= 32, 'scripts/check-local.sh sets VOICE_AGENT_SECRET');
-  const manager = await signIn('ns-manager');
+  // Earlier tests hand the hotline to another manager, so act as an admin, who may test any campaign.
+  const manager = await signIn('ns-admin');
   const agent = await signIn('ns-agent');
   const quality = await signIn('ns-quality');
   const jordan = await signIn('jordan');
@@ -1370,10 +1371,13 @@ test('voice agent: managers start browser test calls; the worker reads setups an
 
   // Phone calls: the dialed number names exactly one inbound AI campaign; unknown numbers are refused.
   assert.equal((await worker('/sessions', { dialedNumber: '+15559990000', callerNumber: '+14155550123', room: 'phone-unknown' })).status, 404);
-  const phone = await worker('/sessions', { dialedNumber: '+15550102477', callerNumber: '+14155550123', room: 'phone-check-1' });
+  // Its own line, so other tests' changes to the seeded campaigns cannot affect it.
+  const line = await call(N + '/campaigns', manager, 'POST', { name: 'Voice check line', direction: 'inbound', queueId: board.queues[0].id, agentMode: 'ai', number: '+1 (555) 019-7731' });
+  assert.equal(line.status, 200, JSON.stringify(line.data));
+  const phone = await worker('/sessions', { dialedNumber: '+15550197731', callerNumber: '+14155550123', room: 'phone-check-1' });
   assert.equal(phone.status, 200, JSON.stringify(phone.data));
-  assert.match(phone.data.agent.instructions, /After-hours tech line/);
-  assert.equal((await worker('/sessions', { dialedNumber: '+15550102477', room: 'phone-check-1' })).status, 409, 'one session per room');
+  assert.match(phone.data.agent.instructions, /Voice check line/);
+  assert.equal((await worker('/sessions', { dialedNumber: '+15550197731', room: 'phone-check-1' })).status, 409, 'one session per room');
   const phoneFloor = (await call(N + '/calls', manager)).data;
   assert.ok(phoneFloor.calls.some((item: { customer: string }) => item.customer === '•••-•••-0123'), 'the caller number is masked');
   assert.equal((await worker(`/sessions/${phone.data.sessionId}/events`, { events: [{ type: 'end', reason: 'hung_up' }] }, { 'x-voice-session': phone.data.sessionToken })).status, 200);
