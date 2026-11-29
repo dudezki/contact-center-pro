@@ -41,6 +41,13 @@ The app mints room tokens with the workspace's own LiveKit connection when the t
 
 The browser connects to `*.livekit.cloud`. For a self-hosted LiveKit server, add its origins to `LIVEKIT_CSP_ORIGINS` (space-separated `wss://` and `https://` origins) so the Content Security Policy allows them.
 
+## Shared agent option (current deployment)
+
+This deployment reuses the LiveKit project of the CONNECT. demo (dudezki/contact-center-demo). That plan allows only one hosted agent, so its Python agent `connect-agent` gets a contact center mode (`backend/agent/contact_center.py` there) that speaks the same worker API as `agent/` here. To use it:
+- On Vercel, set `VOICE_AGENT_NAME=connect-agent` and that project's `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET`.
+- On the agent, set `CC_API_URL` and `VOICE_AGENT_SECRET` (`lk agent update-secrets`), then run `lk agent deploy` from `backend/` there.
+- Skip step 3 below: `agent/` here is for a dedicated LiveKit project.
+
 ## Setup
 
 1. **LiveKit project.** Create a project at [cloud.livekit.io](https://cloud.livekit.io). Copy its URL (`wss://….livekit.cloud`), API key and API secret.
