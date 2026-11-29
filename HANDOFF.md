@@ -15,7 +15,7 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 
 ## Stack
 
-- Vue 3 + Vite + Tailwind (`web/`), shared state in Pinia where needed. No native `<select>`: use `web/UiSelect.vue`.
+- Vue 3 + Vite + Tailwind (`web/`), no Pinia: state lives in components and `web/api.ts`. No native `<select>`: use `web/UiSelect.vue`.
 - Node 24 TypeScript API run directly by node (`server/*.ts`, no build step on the server). `server/app.ts` is the router; `server/vercel.ts` wraps it for Vercel.
 - PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **024**.
 - Voice worker: `agent/` (LiveKit Agents for Node, its own package and Dockerfile).
