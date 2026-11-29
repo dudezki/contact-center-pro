@@ -67,7 +67,7 @@ export type AgentVoiceView = {
 export type VoiceSettingsView = {
   backend: string; inboundAgentId: string | null; outboundTrunk: string | null; liveKit: boolean; ready: boolean; agentName: string;
   liveKitSource: 'workspace' | 'platform' | null;
-  worker: { agentName: string | null; credential: boolean; hint: string | null; seenAt: string | null; workspaceId: string };
+  worker: { agentName: string | null; credential: boolean; hint: string | null; seenAt: string | null; workspaceId: string; image: string };
   backends: { key: string; label: string; supported: boolean; detail: string }[];
   agents: { id: string; slug: string; name: string; direction: VoiceDirection | null; active: boolean }[];
   created?: { id: string; slug: string };

@@ -4,6 +4,19 @@ A local, synthetic contact-center demo with tenant-specific roles, plan entitlem
 
 ## Run locally
 
+### With Docker (quickest)
+
+Requires Node.js 24+, npm and Docker. The database runs in a container on `127.0.0.1:55432`; nothing else is installed.
+
+```sh
+npm ci
+npm run local
+```
+
+`npm run local` starts the database, writes `.env` (random local secrets, kept if they exist), applies the migrations, seeds the demo workspaces once, builds and starts the app on [the local dashboard](http://127.0.0.1:4173). The demo sign-ins are in `.local/demo-accounts.json`. Later starts: `npm run local` again. Clean slate: `npm run local:reset`. Details in [docs/18-run-locally.md](docs/18-run-locally.md).
+
+### By hand
+
 Requires Node.js 24+, npm and PostgreSQL 16+. Use a local demo database. The migration operator needs database ownership and permission to create roles. The web runtime uses a separate login without inherited dashboard privileges.
 
 ```sh

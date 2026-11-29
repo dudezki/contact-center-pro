@@ -1,0 +1,22 @@
+# Local copy (docs/18-run-locally.md): PostgreSQL 16 in Docker for `npm run local`. Loopback only, demo data only.
+# The owner password below is for this local container and nothing else; scripts/local-setup.ts creates the
+# restricted dashboard_runtime login the app uses and writes its password to .env.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: contact_center
+      POSTGRES_USER: cc_owner
+      POSTGRES_PASSWORD: local-only-owner-password
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - contact-center-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cc_owner -d contact_center"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  contact-center-db:

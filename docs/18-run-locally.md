@@ -1,0 +1,33 @@
+# Run locally with Docker
+
+A local copy for development and demos: Postgres in Docker, the app on the host.
+
+## Start
+
+```sh
+npm ci
+npm run local
+```
+
+| Script | What it does |
+| --- | --- |
+| `npm run local:db` | `docker compose up -d db`: Postgres 16 on `127.0.0.1:55432`, data in the `contact-center-db` volume. |
+| `npm run local:setup` | `scripts/local-setup.ts`: waits for the database, fills in `.env`, runs the migrations, seeds once. |
+| `npm run local` | All of the above, then `npm run build && npm start`. |
+| `npm run local:reset` | `docker compose down -v`: removes the container and its data. |
+
+Open http://127.0.0.1:4173. The seeded sign-ins are written to `.local/demo-accounts.json` (file mode 0600, git-ignored). They are only created when the database has no workspaces, so a rerun keeps your data.
+
+## What setup writes
+
+`scripts/local-setup.ts` adds missing keys to `.env` and never overwrites one you set:
+
+- `DATABASE_URL`: the `dashboard_runtime` login with a random password (`LOCAL_RUNTIME_PASSWORD` keeps it stable across reruns).
+- `HOST=127.0.0.1`, `PORT=4173`, `APP_ORIGIN`, `DEMO_AUTH=1`, `DEMO_SIMULATION=1`.
+- `INTEGRATIONS_SECRET`, `VOICE_AGENT_SECRET`: random values.
+
+The owner login (`cc_owner`, password in `docker-compose.yml`) is local only and bound to loopback. Setup refuses a `LOCAL_DATABASE_ADMIN_URL` that is not on localhost.
+
+## Optional services
+
+Add these to `.env` to try the parts that call out: `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` for voice tests, `ABLY_API_KEY` for live updates, a model provider key for the Command Center. Without them those features say they are not configured. A local voice worker: `cd agent && npm ci && npm run build && CC_API_URL=http://127.0.0.1:4173 VOICE_AGENT_SECRET=<same value> npm run dev`. LiveKit Cloud must be able to reach the app for calls, so voice usually needs a tunnel.

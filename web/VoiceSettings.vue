@@ -54,9 +54,11 @@ async function revoke() {
 }
 
 const agentName = computed(() => form.value.agentName.trim() || 'cc-voice-agent');
+// LiveKit Cloud builds a hosted agent from a Dockerfile, so a one-line Dockerfile on the published image is enough.
 const deployCommand = computed(() => [
   'lk cloud auth',
-  'cd agent',
+  'mkdir cc-voice-agent && cd cc-voice-agent',
+  `echo "FROM ${view.value?.worker.image ?? 'ghcr.io/dudezki/contact-center-voice-agent:latest'}" > Dockerfile`,
   `lk agent create \\`,
   `  --secrets CC_API_URL=${location.origin} \\`,
   `  --secrets CC_WORKSPACE_ID=${props.tenant} \\`,
@@ -118,7 +120,7 @@ onMounted(load);
         </li>
         <li :class="{ done: !!view.worker.seenAt }">
           <p class="byo-step-title">Deploy the worker to LiveKit Cloud</p>
-          <p class="hint">Install the LiveKit CLI, then run this from the voice agent package (the <span class="mono">agent/</span> folder of this app).</p>
+          <p class="hint">Install the <a class="row-link" href="https://docs.livekit.io/home/cli/" target="_blank" rel="noopener">LiveKit CLI</a>, then run these in an empty folder. They deploy the published voice agent image (<span class="mono">{{ view.worker.image }}</span>) to your project. Later updates: <span class="mono">lk agent deploy</span> in the same folder.</p>
           <pre class="byo-command mono">{{ deployCommand }}</pre>
           <button class="ghost small" type="button" @click="copy(deployCommand, 'command')">{{ copied === 'command' ? 'Copied' : 'Copy commands' }}</button>
         </li>

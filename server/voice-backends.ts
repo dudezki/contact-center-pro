@@ -25,6 +25,9 @@ export type VoiceAccess = LiveKitAccess & { source: 'workspace' | 'platform'; ag
 export const agentName = process.env.VOICE_AGENT_NAME || 'cc-voice-agent';
 // The name agent/ registers under unless its VOICE_AGENT_NAME says otherwise.
 export const DEFAULT_WORKER_NAME = 'cc-voice-agent';
+// The published worker image a workspace deploys in its own LiveKit project (.github/workflows/voice-agent-image.yml).
+export const workerImage = /^[\w.-]+(?:\/[\w.-]+)+(?::[\w.-]+)?$/.test(process.env.VOICE_AGENT_IMAGE ?? '')
+  ? process.env.VOICE_AGENT_IMAGE! : 'ghcr.io/dudezki/contact-center-voice-agent:latest';
 
 // Filled in by the telephony provider setup (server/telephony.ts registers it).
 let workspaceLiveKit: (db: Client, tenant: string) => Promise<LiveKitAccess | undefined> = async () => undefined;
