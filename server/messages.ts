@@ -37,14 +37,14 @@ export async function inbox(db: Client, tenant: string, actor: Actor) {
     ORDER BY other, "createdAt" DESC`, [tenant, actor.id]);
   const byId = new Map(everyone.map((row) => [row.id, row]));
   const threads = rows.map((row) => ({
-    person: { name: byId.get(row.other)?.name ?? 'Former member', slug: byId.get(row.other)?.slug ?? null, active: byId.get(row.other)?.active ?? false },
+    person: { id: row.other as string, name: byId.get(row.other)?.name ?? 'Former member', slug: byId.get(row.other)?.slug ?? null, active: byId.get(row.other)?.active ?? false },
     last: { body: row.body as string, createdAt: row.createdAt as string, mine: row.senderId === actor.id },
     unread: row.unread as number,
   })).sort((a, b) => Date.parse(b.last.createdAt) - Date.parse(a.last.createdAt));
   return {
     threads,
     unread: threads.reduce((sum, row) => sum + row.unread, 0),
-    people: everyone.filter((row) => row.active && row.id !== actor.id).map(({ name, slug, role }) => ({ name, slug, role })),
+    people: everyone.filter((row) => row.active && row.id !== actor.id).map(({ id, name, slug, role }) => ({ id, name, slug, role })),
   };
 }
 

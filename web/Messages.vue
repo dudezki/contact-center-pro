@@ -1,102 +1,28 @@
 <script setup lang="ts">
-// Direct messages: the people you talk with on the left, the open chat on the right. On a phone only one side
-// shows at a time. The chat lives at /workspaces/:workspace/messages/:member-slug; slugs are names, not access.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+// Direct messages, full page: the people you talk with on the left, the open chat on the right. On a phone only one
+// side shows at a time. The chat lives at /workspaces/:workspace/messages/:member-slug; slugs are names, not access.
+// Day to day, chats open in windows from the header's chat button (web/ChatList.vue, web/ChatWindows.vue); this page
+// keeps direct links and bookmarks working and gives a roomier view.
+import { computed, ref } from 'vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
-import { api, ApiError } from './api';
-import { dms, loadInbox, markOpenRead, onDm, onDmRead, type Dm } from './dms';
-import { isLive } from './realtime';
+import { dms, isOnline } from './dms';
+import { initials, roleNames, tone, useChat, when } from './chat';
 
 const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string] }>();
 
-type Chat = { person: { id: string; name: string; slug: string; role: string; active: boolean }; messages: Dm[] };
-const chat = ref<Chat>();
-const problem = ref('');
-const draft = ref('');
-const sending = ref(false);
 const log = ref<HTMLElement>();
 const input = ref<HTMLTextAreaElement>();
-let controller = new AbortController();
-let poll: number | undefined;
+const { chat, problem, draft, sending, lastMine, send: post } = useChat(() => props.tenant, () => props.slug, () => true, log);
 
 const url = (slug: string) => `/workspaces/${props.tenant}/messages/${slug}`;
-const roleNames: Record<string, string> = { admin: 'Admin', manager: 'Manager', supervisor: 'Supervisor', quality: 'Quality analyst', agent: 'Agent', viewer: 'Viewer' };
 const startOptions = computed<SelectOption[]>(() => dms.people.map((item) => ({ value: item.slug, label: item.name, detail: roleNames[item.role] ?? item.role, avatar: item.name })));
-const when = (value: string) => {
-  const date = new Date(value);
-  return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-    : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-};
-const initial = (name: string) => name.slice(0, 1).toUpperCase();
-const lastMine = computed(() => [...(chat.value?.messages ?? [])].reverse().find((item) => item.senderId !== chat.value?.person.id));
 
-async function scrollDown() {
-  await nextTick();
-  log.value?.lastElementChild?.scrollIntoView({ block: 'end', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-}
-
-async function load(quiet = false) {
-  if (!props.slug) return;
-  const slug = props.slug;
-  try {
-    const data = await api<Chat>(`/api/tenants/${props.tenant}/messages/${slug}`, 'GET', {}, controller.signal);
-    if (slug !== props.slug) return;
-    const grew = data.messages.length !== chat.value?.messages.length;
-    chat.value = data; problem.value = '';
-    markOpenRead(slug);
-    if (grew) await scrollDown();
-  } catch (reason) {
-    if (controller.signal.aborted || quiet) return;
-    problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
-  }
-}
-
-function open() {
-  controller.abort(); controller = new AbortController();
-  chat.value = undefined; problem.value = ''; draft.value = '';
-  dms.open = props.slug;
-  if (props.slug) void load();
-}
-
-async function send() {
-  const text = draft.value.trim();
-  if (!text || sending.value || !chat.value) return;
-  sending.value = true; problem.value = '';
-  try {
-    const message = await api<Dm>(`/api/tenants/${props.tenant}/messages/${props.slug}`, 'POST', { body: text });
-    draft.value = '';
-    if (!chat.value.messages.some((item) => item.id === message.id)) chat.value.messages.push(message);
-    await scrollDown();
-    if (!isLive()) void loadInbox();
-  } catch (reason) {
-    problem.value = reason instanceof ApiError ? reason.message : 'The message was not sent. Try again.';
-  } finally {
-    sending.value = false;
-    input.value?.focus();
-  }
-}
-
+async function send() { await post(); input.value?.focus(); }
 function keydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send(); }
 }
-
-// A message in the open chat: the other person's re-reads the chat (which marks it read); ours is appended.
-const stopDm = onDm((message) => {
-  if (!chat.value || message.with?.slug !== props.slug) return;
-  if (message.senderId === chat.value.person.id) void load(true);
-  else if (!chat.value.messages.some((item) => item.id === message.id)) { chat.value.messages.push(message); void scrollDown(); }
-});
-const stopRead = onDmRead(() => { if (chat.value) void load(true); });
-
-onMounted(() => {
-  open();
-  poll = window.setInterval(() => { if (!isLive() && !document.hidden && props.slug) void load(true); }, 5000);
-});
-watch(() => props.slug, open);
-onBeforeUnmount(() => { controller.abort(); stopDm(); stopRead(); window.clearInterval(poll); dms.open = ''; });
 </script>
 
 <template>
@@ -109,7 +35,7 @@ onBeforeUnmount(() => { controller.abort(); stopDm(); stopRead(); window.clearIn
         <li v-for="row in dms.threads" :key="row.person.slug ?? row.person.name">
           <a v-if="row.person.slug" class="dm-row" :href="url(row.person.slug)" :aria-current="row.person.slug === slug ? 'page' : undefined"
             @click.prevent="emit('navigate', url(row.person.slug))">
-            <span class="avatar" aria-hidden="true">{{ initial(row.person.name) }}</span>
+            <span class="avatar chat-avatar" :class="'tone-' + tone(row.person.name)" aria-hidden="true">{{ initials(row.person.name) }}<i v-if="isOnline(row.person.id)" class="presence"></i></span>
             <span class="dm-row-text">
               <span class="dm-row-top"><span class="dm-name">{{ row.person.name }}</span><time :datetime="row.last.createdAt">{{ when(row.last.createdAt) }}</time></span>
               <span class="dm-preview">{{ row.last.mine ? 'You: ' : '' }}{{ row.last.body }}</span>
@@ -126,8 +52,8 @@ onBeforeUnmount(() => { controller.abort(); stopDm(); stopRead(); window.clearIn
         <header class="dm-head">
           <a class="dm-back" :href="'/workspaces/' + tenant + '/messages'" aria-label="All chats" @click.prevent="emit('navigate', '/workspaces/' + tenant + '/messages')"><Icon name="back" /></a>
           <template v-if="chat">
-            <span class="avatar" aria-hidden="true">{{ initial(chat.person.name) }}</span>
-            <div><h2>{{ chat.person.name }}</h2><p>{{ roleNames[chat.person.role] ?? chat.person.role }}{{ chat.person.active ? '' : ' · no longer in this workspace' }}</p></div>
+            <span class="avatar chat-avatar" :class="'tone-' + tone(chat.person.name)" aria-hidden="true">{{ initials(chat.person.name) }}<i v-if="isOnline(chat.person.id)" class="presence"></i></span>
+            <div><h2>{{ chat.person.name }}</h2><p>{{ roleNames[chat.person.role] ?? chat.person.role }}{{ chat.person.active ? isOnline(chat.person.id) ? ' · Online' : '' : ' · no longer in this workspace' }}</p></div>
           </template>
         </header>
         <ol v-if="chat?.messages.length" ref="log" class="dm-log" aria-live="polite">

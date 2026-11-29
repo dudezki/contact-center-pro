@@ -794,8 +794,10 @@ test('live updates: scoped tokens, post-commit publishing and notifications', as
   const access = (await call(N + '/realtime', manager)).data;
   assert.equal(access.enabled, true);
   const granted = JSON.parse(access.tokenRequest.capability);
-  assert.deepEqual(Object.keys(granted).sort(), [`t:${northstar.id}:all`, `t:${northstar.id}:floor`, `t:${northstar.id}:u:${managerId}`].sort());
-  assert.ok(Object.values(granted).every((ops) => JSON.stringify(ops) === '["subscribe"]'));
+  assert.deepEqual(Object.keys(granted).sort(), [`t:${northstar.id}:all`, `t:${northstar.id}:floor`, `t:${northstar.id}:online`, `t:${northstar.id}:u:${managerId}`].sort());
+  // Everything is subscribe-only except the online channel, where members also announce their own presence.
+  assert.deepEqual(granted[`t:${northstar.id}:online`], ['presence', 'subscribe']);
+  assert.ok(Object.entries(granted).every(([name, ops]) => name.endsWith(':online') || JSON.stringify(ops) === '["subscribe"]'));
   assert.equal(access.tokenRequest.clientId, managerId);
   assert.ok(!JSON.stringify(access).includes('check-secret'));
   const sdk = await new Ably.Rest({ key: 'appid.keyid:check-secret' }).auth.createTokenRequest({

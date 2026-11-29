@@ -324,9 +324,67 @@ try {
   assert.equal(await aiAgent.getByText('Usage by day').count(), 0);
   assert.ok(await aiAgent.evaluate(() => document.documentElement.scrollWidth <= 390));
   await aiPhone.close();
+
+  // Chats: the header's chat button opens the contact list; picking someone opens a chat window at the bottom right,
+  // which can be minimized and closed. The other person sees the message when they open the same chat.
+  const chatDesk = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const chatter = await chatDesk.newPage();
+  chatter.on('pageerror', (error) => failures.push(error.message));
+  await login(chatter, 'ns-manager');
+  await chatter.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await chatter.getByRole('button', { name: /^Chats/ }).click();
+  const list = chatter.getByRole('region', { name: 'Chats', exact: true });
+  await list.getByLabel('Search people').fill('ns-agent');
+  if (process.env.CHECK_CHAT_SHOTS) {
+    await list.getByLabel('Search people').fill('');
+    await chatter.screenshot({ path: process.env.CHECK_CHAT_SHOTS + '/chat-list.png' });
+    await list.getByLabel('Search people').fill('ns-agent');
+  }
+  await list.getByRole('button', { name: /ns-agent/ }).click();
+  await list.waitFor({ state: 'detached' });
+  const chatWindow = chatter.getByRole('region', { name: 'ns-agent' });
+  await chatWindow.getByText('Only the two of you can read this chat.').waitFor();
+  await chatWindow.getByLabel('Message ns-agent').fill('Can you take the 3pm callback?');
+  await chatWindow.getByLabel('Message ns-agent').press('Enter');
+  await chatWindow.locator('.chat-bubble', { hasText: 'Can you take the 3pm callback?' }).waitFor();
+  if (process.env.CHECK_CHAT_SHOTS) {
+    await chatWindow.getByLabel('Message ns-agent').fill('Thanks! Also, the Q4 list is ready.');
+    await chatWindow.getByLabel('Message ns-agent').press('Enter');
+    await chatWindow.locator('.chat-bubble', { hasText: 'Q4 list' }).waitFor();
+    await chatter.screenshot({ path: process.env.CHECK_CHAT_SHOTS + '/chat-window.png' });
+  }
+  const box = await chatWindow.boundingBox();
+  assert.ok(box && box.x + box.width <= 1440 - 20 && box.y + box.height >= 899, 'window docked at the bottom right');
+  await chatWindow.getByRole('button', { name: 'Minimize', exact: true }).click();
+  assert.equal(await chatWindow.getByLabel('Message ns-agent').count(), 0);
+  await chatWindow.getByRole('button', { name: 'Expand chat with ns-agent' }).click();
+  await chatWindow.getByLabel('Message ns-agent').waitFor();
+  await chatWindow.getByRole('button', { name: 'Close chat with ns-agent' }).click();
+  await chatter.locator('.chat-window').waitFor({ state: 'detached' });
+  // The full-page view still works for direct links.
+  await chatter.goto(chatter.url().replace(/\/command$/, '/messages/ns-agent'));
+  await chatter.locator('.dm-bubble', { hasText: 'Can you take the 3pm callback?' }).waitFor();
+  await chatDesk.close();
+  const chatPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', isMobile: true, hasTouch: true });
+  const reader = await chatPhone.newPage();
+  reader.on('pageerror', (error) => failures.push(error.message));
+  await login(reader, 'ns-agent');
+  await reader.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await reader.getByRole('button', { name: 'Chats, 1 unread' }).click();
+  await reader.getByRole('region', { name: 'Chats', exact: true }).getByRole('button', { name: /ns-manager.*1 unread/ }).click();
+  const phoneWindow = reader.getByRole('region', { name: 'ns-manager' });
+  await phoneWindow.locator('.chat-bubble', { hasText: 'Can you take the 3pm callback?' }).waitFor();
+  const phoneBox = await phoneWindow.boundingBox();
+  assert.ok(phoneBox && phoneBox.width === 390 && phoneBox.height >= 840, 'chat fills the phone screen');
+  await reader.getByRole('button', { name: 'Chats' }).waitFor({ state: 'attached' });
+  assert.ok(await reader.evaluate(() => document.documentElement.scrollWidth <= 390));
+  if (process.env.CHECK_CHAT_SHOTS) {
+    await reader.screenshot({ path: process.env.CHECK_CHAT_SHOTS + '/chat-phone.png' });
+  }
+  await chatPhone.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the AI Layer page by role, and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the AI Layer page by role, chat list and chat windows on desktop and phone, and sign-out.');
 } finally {
   await browser.close();
 }

@@ -11,6 +11,8 @@
 //   t:<tenant>:u:<user>     one member's own events: notifications, report status, an agent's own floor view
 //   t:<tenant>:call:<call>  the live transcript of a call, only for the person barged into it
 //   t:<tenant>:pulse        presence only, used to keep the demo simulator moving (DEMO_SIMULATION=1)
+//   t:<tenant>:online       presence only: which members have the app open, for the green dot in chats.
+//                           Members of the workspace can already see each other, so this reveals nothing new.
 // Most events are signals with no data, and the browser re-reads the endpoint, which authorizes as usual.
 // Floor, transcript and notification events carry the data the subscriber's endpoint would have returned.
 import { createHmac, randomBytes } from 'node:crypto';
@@ -33,6 +35,7 @@ export const channels = {
   user: (tenant: string, user: string) => `t:${tenant}:u:${user}`,
   call: (tenant: string, call: string) => `t:${tenant}:call:${call}`,
   pulse: (tenant: string) => `t:${tenant}:pulse`,
+  online: (tenant: string) => `t:${tenant}:online`,
 };
 
 // A signed Ably token request (https://ably.com/docs/auth/token): the browser trades it with Ably for a token
@@ -52,6 +55,8 @@ export async function realtimeAccess(db: Client, tenant: string, actor: Actor) {
   const capability: Record<string, string[]> = {
     [channels.all(tenant)]: ['subscribe'],
     [channels.user(tenant, actor.id)]: ['subscribe'],
+    // Presence is keyed by the token's client id (the member's id), so nobody can appear online as someone else.
+    [channels.online(tenant)]: ['presence', 'subscribe'],
   };
   const calls = workspace.permissions.includes('calls');
   if (calls && workspace.role !== 'agent') capability[channels.floor(tenant)] = ['subscribe'];

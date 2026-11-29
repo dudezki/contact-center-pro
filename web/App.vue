@@ -24,7 +24,9 @@ import NotificationBell from './NotificationBell.vue';
 import { channel, connect, disconnect, isLive, listen, live, onResume, projectFloor, reauthorize, shareFloor, startPulse, stopPulse } from './realtime';
 import { follow, unfollow } from './notifications';
 import Messages from './Messages.vue';
-import { dms, followDms, unfollowDms } from './dms';
+import { dms, followDms, openChat, unfollowDms } from './dms';
+import ChatList from './ChatList.vue';
+import ChatWindows from './ChatWindows.vue';
 import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
@@ -382,6 +384,18 @@ function navigate(destination: string) {
   if (!canLeave()) return;
   history.pushState(null,'',destination);
   void route(true);
+}
+
+// Links to a chat (from the bell) open its chat window over the current page instead of leaving it.
+function openLink(destination: string) {
+  const chat = current.value && destination.match(new RegExp('^/workspaces/' + current.value.id + '/messages/([^/?#]+)$'));
+  if (chat) { openChat(decodeURIComponent(chat[1]!)); return; }
+  navigate(destination);
+}
+// The sidebar's Messages item opens the contact list, like the header's chat button.
+function showChats() {
+  closeDrawer(false);
+  setTimeout(() => { dms.listOpen = true; });
 }
 
 async function run(work: () => Promise<void>) {
@@ -1129,7 +1143,7 @@ onBeforeUnmount(() => {
       </nav>
       <nav v-else aria-label="Workspace">
         <a v-for="item in sections.filter((entry) => !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
-          @click.prevent="navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}<span v-if="item === 'messages' && dms.unread" class="nav-count" :aria-label="dms.unread + ' unread'">{{ dms.unread > 99 ? '99+' : dms.unread }}</span></a>
+          @click.prevent="item === 'messages' ? showChats() : navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}<span v-if="item === 'messages' && dms.unread" class="nav-count" :aria-label="dms.unread + ' unread'">{{ dms.unread > 99 ? '99+' : dms.unread }}</span></a>
         <template v-for="group in visibleGroups" :key="group.key">
         <a v-if="group.key === 'operations' && sections.includes('campaigns')" class="nav-campaigns" :href="'/workspaces/' + current.id + '/campaigns'" :aria-current="section === 'campaigns' ? 'page' : undefined"
           @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')"><Icon name="campaigns" />Campaigns</a>
@@ -1169,7 +1183,7 @@ onBeforeUnmount(() => {
         </template>
         <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
-        <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><a class="ghost icon-button bell-button chat-button" :href="'/workspaces/' + current.id + '/messages'" :aria-label="dms.unread ? `Messages, ${dms.unread} unread` : 'Messages'" :title="dms.unread ? `Messages, ${dms.unread} unread` : 'Messages'" @click.prevent="navigate('/workspaces/' + current.id + '/messages')"><Icon name="messages" /><span v-if="dms.unread" class="bell-badge" aria-hidden="true">{{ dms.unread > 9 ? '9+' : dms.unread }}</span></a><NotificationBell @navigate="navigate" /><ThemeToggle /></div>
+        <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
         </template>
       </header>
 
@@ -1930,6 +1944,7 @@ onBeforeUnmount(() => {
         </div>
         </Transition>
       </main>
+      <ChatWindows v-if="view === 'workspace' && current" :tenant="current.id" :dock="showDock ? assistant.dock === 'open' ? 'open' : 'icon' : 'none'" @navigate="navigate" />
       <AssistantDock v-if="showDock && current" :workspace-id="current.id" @navigate="navigate" />
     </div>
   </div>
