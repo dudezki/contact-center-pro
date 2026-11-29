@@ -3,6 +3,7 @@
 // for and what it reads for them; admins also see its instructions and 30 days of usage, and edit it here.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import AgentEditor from './AgentEditor.vue';
+import AgentVoice from './AgentVoice.vue';
 import Icon from './Icon.vue';
 import ProfileState from './ProfileState.vue';
 import { api, ApiError, type AiAgent, type AiLayerView } from './api';
@@ -91,6 +92,8 @@ onBeforeUnmount(() => controller.abort());
       <div class="block-head section-gap"><h2>Instructions</h2><span>what the agent is told, after the platform's own rules</span></div>
       <p v-if="data.agent.instructions" class="agent-instructions">{{ data.agent.instructions }}</p>
       <p v-else class="empty">No instructions. The agent works from its purpose alone.</p>
+
+      <AgentVoice :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :agent-name="data.agent.name" />
 
       <div class="block-head section-gap"><h2 id="agent-usage">Usage by day</h2><span>last 30 days</span></div>
       <p v-if="!data.daily.length" class="empty">The Command Center hasn't handed this agent a task in the last 30 days.</p>

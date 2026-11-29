@@ -5,6 +5,10 @@ export type AgentConfig = {
   name: string;
   instructions: string;
   greeting: string;
+  // Added with the standard voice profile; an older app leaves them out.
+  speaksFirst?: boolean;
+  maxCallSeconds?: number;
+  direction?: 'inbound' | 'outbound';
   models: { stt: string; llm: string; tts: string; voice: string; language: string };
 };
 type Started = { sessionId: string; sessionToken: string; agent: AgentConfig };

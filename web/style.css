@@ -1619,3 +1619,24 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
   .dialer-panel { position: fixed; inset: auto 0 0 0; top: auto; width: auto; max-height: 92vh; border-radius: 12px 12px 0 0; padding-bottom: env(safe-area-inset-bottom); }
   .pair.three { grid-template-columns: 1fr; }
 }
+
+/* Voice agents: campaign voice agent picker, Telephony voice settings, AI Layer voice profile and simulator. */
+.campaign-voice { display: grid; gap: 10px; min-width: 0; }
+.campaign-voice > label { max-width: 420px; }
+.phone-test { display: grid; grid-template-columns: minmax(0, 260px) auto; align-items: end; gap: 6px 10px; }
+.phone-test .hint { grid-column: 1 / -1; margin: 0; }
+.voice-settings { display: grid; gap: 12px; }
+.voice-settings-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; max-width: 980px; }
+.voice-settings-form label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); min-width: 0; }
+.voice-settings-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.voice-settings-notes { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.agent-voice { margin-top: 4px; gap: 16px; }
+.agent-voice-models summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.agent-voice-models[open] { display: grid; gap: 10px; }
+.agent-simulator { display: grid; gap: 10px; max-width: 980px; }
+.simulator-controls { display: flex; gap: 10px; flex-wrap: wrap; }
+.simulator-input { display: flex; gap: 8px; }
+.simulator-input input { flex: 1; min-width: 0; }
+@media (max-width: 720px) {
+  .voice-settings-form, .phone-test { grid-template-columns: 1fr; }
+}

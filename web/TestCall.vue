@@ -1,14 +1,15 @@
 <script setup lang="ts">
-// Test call: talk to this campaign's AI agent from the browser, with a live transcript. The server checks that
-// the viewer manages the campaign, then returns a LiveKit room token that also dispatches the voice agent worker
-// (server/voice.ts, agent/). Audio goes browser ↔ LiveKit ↔ agent; nothing passes through our API. The agent
-// reads the saved setup when it picks up, so unsaved edits are not part of the call.
+// Test call: talk to a voice agent from the browser, with a live transcript. Used by a campaign's Setup tab and by
+// an AI Layer agent's simulator. The server checks who may test, then returns a LiveKit room token that also
+// dispatches the voice agent worker (server/voice.ts, agent/). Audio goes browser ↔ LiveKit ↔ agent; nothing passes
+// through our API. The agent reads the saved setup when it picks up, so unsaved edits are not part of the call.
 import { computed, onBeforeUnmount, ref } from 'vue';
 import Icon from './Icon.vue';
 import { api, ApiError } from './api';
 import type { Room } from 'livekit-client';
 
-const props = defineProps<{ tenant: string; campaign: string; unsaved: boolean; agent: string }>();
+const props = withDefaults(defineProps<{ endpoint: string; body?: Record<string, unknown>; unsaved: boolean; agent: string; title?: string; intro?: string }>(),
+  { body: () => ({}), title: 'Test call', intro: '' });
 
 type Line = { id: string; speaker: 'caller' | 'agent'; text: string };
 type Phase = 'idle' | 'connecting' | 'waiting' | 'live' | 'ended';
@@ -38,7 +39,7 @@ async function start() {
   try {
     const [{ Room, RoomEvent, Track }, grant] = await Promise.all([
       import('livekit-client'),
-      api<{ url: string; token: string }>(`/api/tenants/${props.tenant}/campaigns/${props.campaign}/test-call`, 'POST'),
+      api<{ url: string; token: string }>(props.endpoint, 'POST', props.body),
     ]);
     room = new Room();
     room.on(RoomEvent.TrackSubscribed, (track) => {
@@ -104,9 +105,9 @@ onBeforeUnmount(() => { void hangUp(); });
   <section class="test-call" aria-labelledby="test-call-title">
     <div class="test-call-head">
       <div>
-        <h3 id="test-call-title"><span v-if="live" class="live-dot" :class="{ off: phase !== 'live' }" aria-hidden="true"></span>Test call</h3>
+        <h3 id="test-call-title"><span v-if="live" class="live-dot" :class="{ off: phase !== 'live' }" aria-hidden="true"></span>{{ title }}</h3>
         <p class="hint">{{ phase === 'live' ? `${agent} · ${stateLabel}` : phase === 'waiting' ? 'Waiting for the agent to pick up…'
-          : phase === 'connecting' ? 'Connecting…' : `Talk to ${agent} from your browser, using the saved setup.` }}</p>
+          : phase === 'connecting' ? 'Connecting…' : intro || `Talk to ${agent} from your browser, using the saved setup.` }}</p>
       </div>
       <div class="test-call-actions">
         <template v-if="live">
