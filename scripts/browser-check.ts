@@ -304,7 +304,14 @@ try {
   await ai.getByRole('heading', { name: 'Campaign analyst', level: 1 }).waitFor();
   assert.match(ai.url(), /\/agents\/campaign-analyst$/);
   await ai.getByText('You can use it in the Command Center, edit it and delete it.').waitFor();
-  await ai.getByText('Usage by day').waitFor();
+  // Laid out like a contact: details left, activity log center (setup in tabs for admins), connections right.
+  await ai.getByRole('heading', { name: 'About' }).waitFor();
+  await ai.getByRole('heading', { name: 'Data tools' }).waitFor();
+  await ai.getByRole('tab', { name: /^Instructions/ }).click();
+  await ai.getByText('Change it with Edit agent.').waitFor();
+  await ai.getByRole('tab', { name: /^Usage/ }).click();
+  await ai.getByRole('tab', { name: /^Activity/ }).click();
+  if (shots) { await ai.waitForTimeout(400); await ai.screenshot({ path: shots + '/agent-profile.png' }); }
   await ai.getByRole('button', { name: 'Edit agent' }).click();
   await ai.getByLabel('Instructions').waitFor();
   await ai.keyboard.press('Escape');
@@ -326,7 +333,8 @@ try {
   assert.equal(await aiAgent.getByRole('button', { name: 'Edit agent' }).count(), 0);
   assert.equal(await aiAgent.getByRole('button', { name: 'Delete' }).count(), 0);
   await aiAgent.getByText('You can use it in the Command Center.').waitFor();
-  assert.equal(await aiAgent.getByText('Usage by day').count(), 0);
+  assert.equal(await aiAgent.getByRole('tab', { name: /^Instructions/ }).count(), 0);
+  await aiAgent.getByRole('heading', { name: 'Reads for you' }).waitFor();
   assert.ok(await aiAgent.evaluate(() => document.documentElement.scrollWidth <= 390));
   await aiPhone.close();
 

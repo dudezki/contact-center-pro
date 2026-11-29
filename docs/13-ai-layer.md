@@ -103,3 +103,15 @@ was gathered. Live step-by-step progress over the same request is the Command Ce
 | `PATCH /api/tenants/:id/ai-agents/:agent` | admins | Update; send the loaded `version`, a stale one is 409 `agent_changed` |
 | `DELETE /api/tenants/:id/ai-agents/:agent` | admins | Delete |
 | `PUT /api/tenants/:id/ai-agents/settings` | admins | `{ dailyTokenCap }`, 10,000 to 100,000,000 |
+
+## Profile page layout and activity log
+
+The profile uses the contact record layout (`.contact-profile`): basic details on the left (status, who can use it,
+models, voice, slug, last change, 30-day usage), the activity log in the middle, and connections on the right (data
+tools, voice role and backend, campaigns that use it for calls, agents it hands tasks to and gets tasks from).
+Admins get tabs in the middle for Instructions, Voice and simulator, and Usage by day. On phones the columns stack.
+
+The activity log reads `dashboard.ai_layer_agent_events` (migration 023, append only, tenant RLS) and, for admins,
+the agent's voice sessions (test and phone calls). Events: created, edited (field names and version, never the
+text), voice profile saved, campaign assigned or removed, and each hand-off (task cut to 200 characters, outcome,
+model, tokens, time). Admins see every entry; other members see setup changes and only their own hand-offs.

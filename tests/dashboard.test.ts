@@ -1015,6 +1015,12 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   const edited = await call(N + '/ai-agents/' + created.data.id, admin, 'PATCH', { ...body, purpose: 'Finds leads.', version: created.data.version });
   assert.equal(edited.data.version, created.data.version + 1);
   assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'PATCH', { ...body, version: created.data.version })).data.code, 'agent_changed');
+  // The profile's activity log records setup changes by field name, never their text.
+  const log1 = (await call(N + '/ai-agents/leads-scout', admin)).data.activity;
+  assert.deepEqual(log1.map((item: { kind: string }) => item.kind), ['edited', 'created']);
+  assert.equal(log1[0].summary, 'Changed purpose');
+  assert.deepEqual(log1[0].detail, { version: created.data.version + 1, fields: ['purpose'] });
+  assert.equal(log1[0].by, 'ns-admin');
   assert.equal((await call(N + '/ai-agents/' + created.data.id, manager, 'DELETE')).status, 403);
   assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'DELETE')).status, 200);
   assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'DELETE')).status, 404);
@@ -1040,6 +1046,13 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   const command = log.filter((item) => item.tools?.some((tool: { name: string }) => tool.name === 'delegate_to_agent')).at(-1)!;
   assert.deepEqual(command.tools.find((tool: { name: string }) => tool.name === 'delegate_to_agent').input_schema.properties.agent.enum, ['campaign-analyst']);
   // The saved chat keeps the sub-thread.
+  // The hand-off shows in the agent's activity for the person who asked and for admins, never for other members.
+  const asked = (await call(N + '/ai-agents/campaign-analyst', agent)).data.activity.find((item: { kind: string }) => item.kind === 'handoff');
+  assert.equal(asked?.summary, handoff.task.slice(0, 200));
+  assert.equal(asked?.detail.status, 'done');
+  assert.ok((await call(N + '/ai-agents/campaign-analyst', admin)).data.activity.some((item: { kind: string }) => item.kind === 'handoff'));
+  assert.ok(!(await call(N + '/ai-agents/campaign-analyst', manager)).data.activity.some((item: { kind: string; by: string }) => item.kind === 'handoff' && item.by === 'ns-agent'));
+  assert.deepEqual((await call(N + '/ai-agents/campaign-analyst', agent)).data.connections.campaigns, []);
   const saved = (await call(N + '/assistant/chats/' + answer.data.chatId, agent)).data;
   assert.equal(saved.turns.at(-1).handoffs[0].agent, 'campaign-analyst');
 

@@ -1,7 +1,9 @@
 <script setup lang="ts">
-// An AI Layer agent's profile at /workspaces/:workspace/agents/:slug. Everyone who may use the agent sees what it is
-// for and what it reads for them; admins also see its instructions and 30 days of usage, and edit it here.
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+// An AI Layer agent's profile at /workspaces/:workspace/agents/:slug, laid out like a contact record: basic details on
+// the left, the activity log in the middle (with tabs for instructions, voice and simulator, and usage), and
+// connections and tools on the right. Everyone who may use the agent sees what it is for, what it reads for them and
+// their own hand-offs; admins see everything and get the edit and delete controls. The server decides all of that.
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import AgentEditor from './AgentEditor.vue';
 import AgentVoice from './AgentVoice.vue';
 import Icon from './Icon.vue';
@@ -10,8 +12,12 @@ import { api, ApiError, type AiAgent, type AiLayerView } from './api';
 import { ago } from './labels';
 
 // `access` comes from the server: what this person may do with the agent. Each action's endpoint checks again.
+type Activity = { id: string; kind: 'created' | 'edited' | 'voice' | 'campaign' | 'handoff' | 'call'; at: string; summary: string;
+  detail: Record<string, any>; by: string | null; bySlug: string | null };
 type Profile = AiLayerView & { agent: AiAgent; daily: { day: string; runs: number; tokens: number }[]; handsTo: { slug: string; name: string }[];
-  access: { use: boolean; edit: boolean; delete: boolean } };
+  access: { use: boolean; edit: boolean; delete: boolean }; activity: Activity[];
+  connections: { voice: { direction: string | null; backend: string | null; gatekeeper: boolean };
+    campaigns: { name: string; slug: string; direction: string; status: string }[]; handsFrom: { slug: string; name: string }[] } };
 const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string]; title: [name: string]; drawer: [open: boolean] }>();
 
@@ -68,59 +74,179 @@ function accessLabel(access: Profile['access']) {
   return can.length ? `You can ${can.join(', ').replace(/, ([^,]*)$/, ' and $1')}.` : 'You can view it.';
 }
 
+// ---- Center column: the activity log and, for admins, the agent's setup in tabs ----
+type Tab = 'activity' | 'instructions' | 'voice' | 'usage';
+const tab = ref<Tab>('activity');
+const tabs = computed(() => [
+  { key: 'activity' as const, label: 'Activity', count: data.value?.activity.length },
+  ...(data.value?.canManage ? [{ key: 'instructions' as const, label: 'Instructions' }, { key: 'voice' as const, label: 'Voice and simulator' },
+    { key: 'usage' as const, label: 'Usage', count: data.value.daily.length }] : []),
+]);
+const filter = ref<'all' | 'changes' | 'handoffs' | 'calls'>('all');
+const groups: Record<typeof filter.value, Activity['kind'][]> = { all: [], changes: ['created', 'edited', 'voice', 'campaign'], handoffs: ['handoff'], calls: ['call'] };
+const filters = computed(() => (['all', 'changes', 'handoffs', 'calls'] as const)
+  .map((key) => ({ key, label: { all: 'All', changes: 'Changes', handoffs: 'Hand-offs', calls: 'Calls' }[key],
+    count: data.value?.activity.filter((item) => key === 'all' || groups[key].includes(item.kind)).length ?? 0 }))
+  .filter((item) => item.key === 'all' || item.key !== 'calls' || item.count));
+const shown = computed(() => data.value?.activity.filter((item) => filter.value === 'all' || groups[filter.value].includes(item.kind)) ?? []);
+const icons: Record<Activity['kind'], string> = { created: 'plus', edited: 'edit', voice: 'calls', campaign: 'campaigns', handoff: 'ai', call: 'inbound' };
+const fieldNames: Record<string, string> = { name: 'Name', purpose: 'Purpose', instructions: 'Instructions', tools: 'Data tools', allowedRoles: 'Who can use it',
+  canDelegate: 'Hand-offs', models: 'Models', active: 'Status' };
+function title(item: Activity) {
+  if (item.kind === 'handoff') return item.detail.nested ? 'Handed a task by another agent' : 'Handed a task by the Command Center';
+  return item.summary;
+}
+function badge(item: Activity): [string, string] | undefined {
+  if (item.kind === 'handoff') return item.detail.status === 'done' ? ['Done', 'is-closed'] : ['Could not finish', 'lead-lost'];
+  if (item.kind === 'call') return item.detail.status === 'ended' ? ['Ended', 'muted-status'] : item.detail.status === 'active' ? ['Live', 'is-open'] : ['Waiting', 'is-pending'];
+  return undefined;
+}
+function detailLine(item: Activity) {
+  const seconds = (value: number) => value < 60 ? `${value}s` : `${Math.floor(value / 60)}m ${value % 60}s`;
+  if (item.kind === 'handoff') return [item.detail.model, item.detail.tokens != null && `${number(item.detail.tokens)} tokens`, item.detail.durationMs != null && seconds(Math.round(item.detail.durationMs / 1000))].filter(Boolean).join(' · ');
+  if (item.kind === 'call') return [item.detail.seconds != null && seconds(item.detail.seconds), item.detail.endReason].filter(Boolean).join(' · ');
+  if (item.kind === 'edited' && item.detail.version) return `Version ${item.detail.version}`;
+  return '';
+}
+const memberUrl = (slug: string) => `/workspaces/${props.tenant}/members/${slug}`;
+const campaignUrl = (slug: string) => `/workspaces/${props.tenant}/campaigns/${slug}`;
+const directionLabels: Record<string, string> = { inbound: 'Inbound calls', outbound: 'Outbound calls', both: 'Inbound and outbound calls' };
+const initials = computed(() => (data.value?.agent.name ?? '').split(/\s+/).filter((word) => /^[A-Za-z0-9]/.test(word)).slice(0, 2).map((word) => word[0]!.toUpperCase()).join(''));
+
 onMounted(load);
-watch(() => props.slug, load);
+watch(() => props.slug, () => { tab.value = 'activity'; filter.value = 'all'; void load(); });
 onBeforeUnmount(() => controller.abort());
 </script>
 
 <template>
-  <div class="page-head">
-    <div>
-      <p class="back"><a :href="page()" @click.prevent="emit('navigate', page())">← AI Layer</a></p>
-      <h1>{{ data?.agent.name ?? 'Agent' }}</h1>
-      <p v-if="data" class="subtitle">{{ data.agent.purpose }}</p>
-    </div>
-    <div v-if="data" class="actions">
-      <button v-if="data.access.edit" class="ghost" type="button" @click="editing = true"><Icon name="edit" />Edit agent</button>
-      <button v-if="data.access.delete" class="ghost danger-text" type="button" @click="remove">Delete</button>
-      <span class="status" :class="data.agent.active ? 'is-closed' : 'muted-status'">{{ data.agent.active ? 'Active' : 'Off' }}</span>
+  <div class="contact-profile agent-profile">
+    <header class="record-head">
+      <div class="record-title">
+        <p class="back"><a :href="page()" @click.prevent="emit('navigate', page())">← AI Layer</a></p>
+        <div class="record-name">
+          <span v-if="data" class="record-avatar agent-avatar-ai" aria-hidden="true"><Icon name="ai" /></span>
+          <div>
+            <h1>{{ data?.agent.name ?? 'Agent' }}</h1>
+            <p v-if="data" class="subtitle">{{ data.agent.purpose }}</p>
+          </div>
+        </div>
+      </div>
+      <div v-if="data" class="record-compose record-access"><p><strong>Your access.</strong> {{ accessLabel(data.access) }}
+        <span v-if="data.access.edit && !data.access.use" class="muted">Your role is not in its audience, so the Command Center won't hand it your questions.</span></p></div>
+      <div v-if="data" class="actions record-tools">
+        <button v-if="data.access.edit" class="ghost" type="button" @click="editing = true"><Icon name="edit" />Edit agent</button>
+        <button v-if="data.access.delete" class="ghost danger-text" type="button" @click="remove">Delete</button>
+        <span class="status" :class="data.agent.active ? 'is-closed' : 'muted-status'">{{ data.agent.active ? 'Active' : 'Off' }}</span>
+      </div>
+    </header>
+
+    <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page()" back-label="Back to the AI Layer" @retry="load" @navigate="(url) => emit('navigate', url)" />
+    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+
+    <div v-if="data" class="record" role="region" aria-label="Agent details, activity and connections" tabindex="0">
+      <section class="record-about" aria-labelledby="agent-about" tabindex="0">
+        <h2 id="agent-about" class="record-label">About</h2>
+        <dl class="record-props">
+          <div><dt>Status</dt><dd>{{ data.agent.active ? 'Active' : 'Off' }}</dd></div>
+          <div><dt>Who can use it</dt><dd>{{ data.agent.allowedRoles.length ? data.agent.allowedRoles.map(roleLabel).join(', ') : 'Everyone' }}</dd></div>
+          <div v-if="data.canManage"><dt>Models</dt><dd><ol class="model-order"><li v-for="label in modelLabels(data.agent)" :key="label">{{ label }}</li></ol>
+            <span v-if="data.agent.models.length > 1" class="muted small-note">Tried in order. The next answers if one fails.</span></dd></div>
+          <div v-if="data.connections.voice.direction"><dt>Voice</dt><dd>{{ directionLabels[data.connections.voice.direction] }}</dd></div>
+          <div><dt>Slug</dt><dd class="mono">{{ data.agent.slug }}</dd></div>
+          <div v-if="data.canManage"><dt>Last change</dt><dd>{{ ago(data.agent.updatedAt) }} <span class="muted">· version {{ data.agent.version }}</span></dd></div>
+          <div v-if="data.canManage && data.agent.usage"><dt>Last 30 days</dt><dd>{{ data.agent.usage.runs }} runs <span class="muted">· {{ number(data.agent.usage.tokens) }} tokens</span></dd></div>
+        </dl>
+        <p class="hint section-gap">An agent never has access of its own. It reads only what the person asking could open in the dashboard.</p>
+      </section>
+
+      <section class="record-feed" aria-label="Agent activity and setup">
+        <div class="filters quality-tabs" role="tablist" aria-label="Agent sections">
+          <button v-for="item in tabs" :key="item.key" type="button" role="tab" class="filter" :aria-selected="tab === item.key" :aria-pressed="tab === item.key"
+            @click="tab = item.key">{{ item.label }}<span v-if="item.count != null"> {{ item.count }}</span></button>
+        </div>
+
+        <template v-if="tab === 'activity'">
+          <div v-if="data.activity.length" class="filters agent-filters" role="group" aria-label="Show activity">
+            <button v-for="item in filters" :key="item.key" type="button" class="filter" :aria-pressed="filter === item.key" @click="filter = item.key">{{ item.label }} <span>{{ item.count }}</span></button>
+          </div>
+          <ol v-if="shown.length" class="timeline">
+            <li v-for="item in shown" :key="item.id" :class="'tl-' + item.kind">
+              <span class="tl-mark" aria-hidden="true"><Icon :name="icons[item.kind]" /></span>
+              <div class="tl-body">
+                <div class="tl-head"><strong>{{ title(item) }}</strong>
+                  <span v-if="badge(item)" class="status" :class="badge(item)![1]">{{ badge(item)![0] }}</span></div>
+                <p v-if="item.kind === 'handoff' && item.summary" class="tl-text">{{ item.summary }}</p>
+                <p v-if="item.kind === 'edited' && item.detail.fields?.length > 1" class="tl-detail">{{ item.detail.fields.map((key: string) => fieldNames[key] ?? key).join(', ') }}</p>
+                <p v-if="detailLine(item)" class="tl-detail">{{ detailLine(item) }}</p>
+                <p class="tl-meta"><time :datetime="item.at" :title="new Date(item.at).toLocaleString()">{{ ago(item.at) }}</time><template v-if="item.by"> · 
+                  <a v-if="item.bySlug && data.canManage" :href="memberUrl(item.bySlug)" @click.prevent="emit('navigate', memberUrl(item.bySlug))">{{ item.by }}</a><template v-else>{{ item.by }}</template></template></p>
+              </div>
+              <a v-if="item.kind === 'campaign' && item.detail.campaign && data.canManage" class="view-button" :href="campaignUrl(item.detail.campaign)" aria-label="Open the campaign" data-tip="Open"
+                @click.prevent="emit('navigate', campaignUrl(item.detail.campaign))"><Icon name="view" /></a>
+            </li>
+          </ol>
+          <p v-else class="empty">{{ data.canManage ? 'Nothing yet. Changes, hand-offs and test calls show here.' : 'Nothing yet. Setup changes and the tasks it handled for you show here.' }}</p>
+        </template>
+
+        <template v-else-if="tab === 'instructions'">
+          <p v-if="data.agent.instructions" class="agent-instructions">{{ data.agent.instructions }}</p>
+          <p v-else class="empty">No instructions. The agent works from its purpose alone.</p>
+          <p class="hint">What the agent is told, after the platform's own rules. Change it with Edit agent.</p>
+        </template>
+
+        <AgentVoice v-else-if="tab === 'voice'" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :agent-name="data.agent.name" />
+
+        <template v-else-if="tab === 'usage'">
+          <p v-if="!data.daily.length" class="empty">The Command Center hasn't handed this agent a task in the last 30 days.</p>
+          <div v-else class="table-wrap"><table v-cards class="inbox" aria-label="Usage by day, last 30 days">
+            <thead><tr><th scope="col">Day</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Tokens</th></tr></thead>
+            <tbody><tr v-for="row in data.daily" :key="row.day"><td>{{ row.day }}</td><td class="num">{{ row.runs }}</td><td class="num">{{ number(row.tokens) }}</td></tr></tbody>
+          </table></div>
+        </template>
+      </section>
+
+      <aside class="record-related" aria-label="Connections and tools" tabindex="0">
+        <section aria-labelledby="agent-tools">
+          <div class="record-label-row"><h2 id="agent-tools" class="record-label">{{ data.canManage ? 'Data tools' : 'Reads for you' }}</h2><span>{{ (data.canManage ? data.agent.tools : data.agent.yourTools).length }}</span></div>
+          <ul v-if="(data.canManage ? data.agent.tools : data.agent.yourTools).length" class="related-list">
+            <li v-for="name in (data.canManage ? data.agent.tools : data.agent.yourTools)" :key="name">
+              <div><strong>{{ toolLabel(name) }}</strong><span v-if="data.canManage && !data.agent.yourTools.includes(name)" class="meta"><span>Not for your role</span></span></div></li>
+          </ul>
+          <p v-else class="related-empty">No data tools. It reasons over the task it is given.</p>
+        </section>
+        <section v-if="data.connections.voice.direction || data.connections.voice.gatekeeper" aria-labelledby="agent-voice">
+          <h2 id="agent-voice" class="record-label">Voice</h2>
+          <ul class="related-list">
+            <li><div><strong>{{ data.connections.voice.gatekeeper ? 'Workspace Gatekeeper' : 'Voice agent' }}</strong>
+              <span class="meta"><span>{{ directionLabels[data.connections.voice.direction ?? ''] ?? 'Voice off' }}</span><span v-if="data.connections.voice.backend">{{ data.connections.voice.backend === 'livekit' ? 'LiveKit' : data.connections.voice.backend }}</span></span></div></li>
+          </ul>
+        </section>
+        <section v-if="data.canManage" aria-labelledby="agent-campaigns">
+          <div class="record-label-row"><h2 id="agent-campaigns" class="record-label">Campaigns</h2><span>{{ data.connections.campaigns.length }}</span></div>
+          <ul v-if="data.connections.campaigns.length" class="related-list">
+            <li v-for="item in data.connections.campaigns" :key="item.slug">
+              <div><a :href="campaignUrl(item.slug)" @click.prevent="emit('navigate', campaignUrl(item.slug))">{{ item.name }}</a>
+                <span class="meta"><span>{{ item.direction === 'inbound' ? 'Inbound' : 'Outbound' }}</span><span>{{ item.status[0]!.toUpperCase() + item.status.slice(1) }}</span></span></div></li>
+          </ul>
+          <p v-else class="related-empty">No campaign uses it for calls.</p>
+        </section>
+        <section aria-labelledby="agent-handsto">
+          <div class="record-label-row"><h2 id="agent-handsto" class="record-label">Hands tasks to</h2><span>{{ data.handsTo.length }}</span></div>
+          <ul v-if="data.handsTo.length" class="related-list">
+            <li v-for="item in data.handsTo" :key="item.slug"><div><a :href="page(item.slug)" @click.prevent="emit('navigate', page(item.slug))">{{ item.name }}</a></div></li>
+          </ul>
+          <p v-else class="related-empty">{{ data.agent.canDelegate ? 'No other agents yet.' : 'No one; it works alone.' }}</p>
+        </section>
+        <section v-if="data.connections.handsFrom.length" aria-labelledby="agent-handsfrom">
+          <div class="record-label-row"><h2 id="agent-handsfrom" class="record-label">Gets tasks from</h2><span>{{ data.connections.handsFrom.length + 1 }}</span></div>
+          <ul class="related-list">
+            <li><div><strong>Command Center</strong></div></li>
+            <li v-for="item in data.connections.handsFrom" :key="item.slug"><div><a :href="page(item.slug)" @click.prevent="emit('navigate', page(item.slug))">{{ item.name }}</a></div></li>
+          </ul>
+        </section>
+      </aside>
     </div>
   </div>
-
-  <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page()" back-label="Back to the AI Layer" @retry="load" @navigate="(url) => emit('navigate', url)" />
-  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-
-  <template v-if="data">
-    <dl class="facts">
-      <div><dt>{{ data.canManage ? 'Data tools' : 'Reads for you' }}</dt><dd>{{ (data.canManage ? data.agent.tools : data.agent.yourTools).map(toolLabel).join(', ') || 'None' }}</dd></div>
-      <div v-if="data.canManage"><dt>Reads for you</dt><dd>{{ data.agent.yourTools.map(toolLabel).join(', ') || 'None' }}</dd></div>
-      <div><dt>Your access</dt><dd>{{ accessLabel(data.access) }}<span v-if="data.access.edit && !data.access.use" class="muted"> Your role is not in its audience, so the Command Center won't hand it your questions.</span></dd></div>
-      <div><dt>Who can use it</dt><dd>{{ data.agent.allowedRoles.length ? data.agent.allowedRoles.map(roleLabel).join(', ') : 'Everyone' }}</dd></div>
-      <div v-if="data.canManage"><dt>Models</dt><dd><ol class="model-order"><li v-for="label in modelLabels(data.agent)" :key="label">{{ label }}</li></ol>
-        <span v-if="data.agent.models.length > 1" class="muted">Tried in this order. The next one answers if one fails.</span></dd></div>
-      <div><dt>Hands tasks to</dt><dd>
-        <template v-if="data.handsTo.length"><template v-for="(item, index) in data.handsTo" :key="item.slug"><a class="row-link" :href="page(item.slug)" @click.prevent="emit('navigate', page(item.slug))">{{ item.name }}</a>{{ index < data.handsTo.length - 1 ? ', ' : '' }}</template></template>
-        <template v-else>{{ data.agent.canDelegate ? 'No other agents yet' : 'No one; it works alone' }}</template></dd></div>
-      <div v-if="data.canManage"><dt>Last change</dt><dd>{{ ago(data.agent.updatedAt) }} <span class="muted">· version {{ data.agent.version }}</span></dd></div>
-      <div v-if="data.canManage && data.agent.usage"><dt>Last 30 days</dt><dd>{{ data.agent.usage.runs }} runs <span class="muted">· {{ number(data.agent.usage.tokens) }} tokens</span></dd></div>
-    </dl>
-
-    <template v-if="data.canManage">
-      <div class="block-head section-gap"><h2>Instructions</h2><span>what the agent is told, after the platform's own rules</span></div>
-      <p v-if="data.agent.instructions" class="agent-instructions">{{ data.agent.instructions }}</p>
-      <p v-else class="empty">No instructions. The agent works from its purpose alone.</p>
-
-      <AgentVoice :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :agent-name="data.agent.name" />
-
-      <div class="block-head section-gap"><h2 id="agent-usage">Usage by day</h2><span>last 30 days</span></div>
-      <p v-if="!data.daily.length" class="empty">The Command Center hasn't handed this agent a task in the last 30 days.</p>
-      <div v-else class="table-wrap bleed"><table v-cards class="inbox" aria-labelledby="agent-usage">
-        <thead><tr><th scope="col">Day</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Tokens</th></tr></thead>
-        <tbody><tr v-for="row in data.daily" :key="row.day"><td>{{ row.day }}</td><td class="num">{{ row.runs }}</td><td class="num">{{ number(row.tokens) }}</td></tr></tbody>
-      </table></div>
-    </template>
-    <p class="hint section-note">An agent never has access of its own. It reads only what the person asking could open in the dashboard.</p>
-  </template>
 
   <AgentEditor v-if="editing && data" :tenant="tenant" :view="data" :agent="data.agent"
     @close="editing = false" @saved="saved" @deleted="deleted" @drawer="(open) => emit('drawer', open)" />

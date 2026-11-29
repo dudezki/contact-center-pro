@@ -17,7 +17,7 @@ import { audit, enterControl, enterTenant, HttpError, reject, transaction, type 
 import { context, uuid } from './policy.ts';
 import { editable, readSetup, type CampaignSetup } from './campaigns.ts';
 import { publishBarges, publishFloor } from './callcenter.ts';
-import { MAX_AGENTS, todayUsage, type AgentModel } from './agents.ts';
+import { agentEvent, MAX_AGENTS, todayUsage, type AgentModel } from './agents.ts';
 import { agentProvider, assistantConfig, type AssistantConfig } from './integrations.ts';
 import { ProviderError, startChat, type Turn } from './llm.ts';
 import { agentName, backendAccess, backends, browserGrant, DEFAULT_WORKER_NAME, dialOut, liveKitFor, supportedBackend } from './voice-backends.ts';
@@ -337,6 +337,7 @@ export async function createGatekeeper(db: Client, tenant: string, actor: Actor,
   await db.query(`INSERT INTO dashboard.voice_settings (tenant_id, backend, inbound_agent_id, outbound_trunk, updated_by) VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (tenant_id) DO UPDATE SET inbound_agent_id = excluded.inbound_agent_id, updated_by = excluded.updated_by, updated_at = now()`,
     [tenant, settings.backend, agent.id, settings.outboundTrunk, actor.id]);
+  await agentEvent(db, tenant, agent.id, 'created', actor.id, 'Created as the workspace Gatekeeper', { version: 1 });
   await enterControl(db);
   await audit(db, actor.id, tenant, 'ai_agent.create', correlation, agent.id);
   return { ...(await voiceSettings(db, tenant, actor)), created: { id: agent.id as string, slug: agent.slug as string } };
@@ -379,6 +380,7 @@ export async function saveAgentVoice(db: Client, tenant: string, actor: Actor, i
     const { rowCount } = await db.query('SELECT 1 FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2', [tenant, id]);
     return reject(rowCount ? 409 : 404, rowCount ? 'agent_changed' : 'agent_not_found');
   }
+  await agentEvent(db, tenant, id, 'voice', actor.id, direction ? `Saved the voice profile (${direction === 'both' ? 'inbound and outbound' : direction})` : 'Turned voice off', { voiceVersion: body.version as number + 1 });
   await enterControl(db);
   await audit(db, actor.id, tenant, 'ai_agent.voice', correlation, id);
   return agentVoice(db, tenant, actor, id);
@@ -487,7 +489,13 @@ export async function setCampaignVoiceAgent(db: Client, tenant: string, actor: A
     if (!agent) reject(400, 'invalid_voice_agent');
     if (!covers(agent!.direction, campaign.direction as CallDirection)) reject(409, 'voice_agent_wrong_direction');
   }
+  const { rows: [previous] } = await db.query('SELECT voice_agent_id, name, slug FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
   await db.query('UPDATE dashboard.campaigns SET voice_agent_id = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2', [tenant, id, agentId]);
+  if (previous?.voice_agent_id !== agentId) {
+    const campaignDetail = { campaign: previous?.slug ?? null };
+    if (previous?.voice_agent_id) await agentEvent(db, tenant, previous.voice_agent_id, 'campaign', actor.id, `Removed from ${previous.name}`, campaignDetail);
+    if (agentId) await agentEvent(db, tenant, agentId, 'campaign', actor.id, `Assigned to ${previous?.name ?? 'a campaign'}`, campaignDetail);
+  }
   await enterControl(db);
   await audit(db, actor.id, tenant, 'campaign.voice_agent', correlation, id);
   await enterTenant(db, tenant);

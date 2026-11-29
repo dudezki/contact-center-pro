@@ -109,7 +109,45 @@ export async function agentProfile(db: Client, tenant: string, actor: Actor, slu
   // Agents this one can hand tasks to, as the Command Center would offer them to this person.
   const handsTo = agent.canDelegate ? view.agents.filter((item) => item.active && item.id !== agent.id).map((item) => ({ slug: item.slug, name: item.name })) : [];
   const use = agent.active && invocable(agent, view.yourRole);
-  return { ...view, agent, daily, handsTo, access: { use, edit: view.canManage, delete: view.canManage } };
+  const manage = view.canManage;
+
+  // Activity log, newest first. Admins see everything; others see setup changes and their own hand-offs.
+  const { rows: events } = await db.query(`SELECT id::text, kind, actor_id AS "actorId", summary, detail, created_at AS at
+      FROM dashboard.ai_layer_agent_events WHERE tenant_id=$1 AND agent_id=$2 AND ($3 OR kind <> 'handoff' OR actor_id = $4)
+      ORDER BY created_at DESC LIMIT 100`, [tenant, agent.id, manage, actor.id]);
+  // Test and phone calls the agent took (voice sessions), for admins.
+  const { rows: calls } = manage ? await db.query(`SELECT v.id::text, v.channel, v.direction, v.status, v.end_reason AS "endReason",
+        v.started_by AS "actorId", v.created_at AS at, v.started_at AS "startedAt", v.ended_at AS "endedAt", c.name AS campaign
+      FROM dashboard.voice_sessions v LEFT JOIN dashboard.campaigns c ON c.tenant_id = v.tenant_id AND c.id = v.campaign_id
+      WHERE v.tenant_id=$1 AND v.agent_id=$2 ORDER BY v.created_at DESC LIMIT 50`, [tenant, agent.id]) : { rows: [] };
+
+  // Connections: campaigns that use it for voice, whether it answers inbound calls, and agents that can hand it work.
+  const { rows: [voice] } = await db.query(`SELECT a.voice_direction AS direction, s.backend, s.inbound_agent_id = a.id AS gatekeeper
+      FROM dashboard.ai_layer_agents a LEFT JOIN dashboard.voice_settings s ON s.tenant_id = a.tenant_id
+      WHERE a.tenant_id=$1 AND a.id=$2`, [tenant, agent.id]);
+  const { rows: campaigns } = manage ? await db.query(`SELECT name, slug, direction, status FROM dashboard.campaigns
+      WHERE tenant_id=$1 AND voice_agent_id=$2 ORDER BY name`, [tenant, agent.id]) : { rows: [] };
+  const handsFrom = view.agents.filter((item) => item.active && item.canDelegate && item.id !== agent.id).map((item) => ({ slug: item.slug, name: item.name }));
+
+  // Names for the people in the log, read as the control role, then back to the workspace.
+  await enterControl(db);
+  const ids = [...new Set([...events, ...calls].map((row) => row.actorId).filter(Boolean))];
+  const { rows: people } = ids.length ? await db.query(`SELECT m.user_id AS id, u.subject, m.slug FROM dashboard.memberships m
+      JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id=$1 AND m.user_id = ANY($2)`, [tenant, ids]) : { rows: [] };
+  await enterTenant(db, tenant);
+  const person = (id: string | null) => people.find((row) => row.id === id) ?? null;
+  const activity = [
+    ...events.map((row) => ({ id: 'e' + row.id, kind: row.kind as string, at: row.at as string, summary: row.summary as string, detail: row.detail as Record<string, unknown>,
+      by: person(row.actorId)?.subject ?? null, bySlug: person(row.actorId)?.slug ?? null })),
+    ...calls.map((row) => ({ id: 'v' + row.id, kind: 'call', at: row.at as string,
+      summary: `${row.channel === 'browser' ? 'Test call' : 'Phone call'}, ${row.direction}${row.campaign ? ` · ${row.campaign}` : ''}`,
+      detail: { status: row.status, endReason: row.endReason, seconds: row.startedAt && row.endedAt ? Math.round((+new Date(row.endedAt) - +new Date(row.startedAt)) / 1000) : null },
+      by: person(row.actorId)?.subject ?? null, bySlug: person(row.actorId)?.slug ?? null })),
+  ].sort((a, b) => +new Date(b.at) - +new Date(a.at));
+
+  return { ...view, agent, daily, handsTo, access: { use, edit: manage, delete: manage }, activity,
+    connections: { voice: { direction: (voice?.direction as string | null) ?? null, backend: (voice?.backend as string | null) ?? null, gatekeeper: !!voice?.gatekeeper },
+      campaigns, handsFrom: agent.active ? handsFrom : [] } };
 }
 
 function invocable(agent: Pick<Agent, 'allowedRoles'>, role: string) {
@@ -157,6 +195,16 @@ async function checkModels(db: Client, tenant: string, models: AgentModel[]) {
   }
 }
 
+// One line in an agent's activity log (dashboard.ai_layer_agent_events). The session must be in the tenant role.
+export async function agentEvent(db: Client, tenant: string, agent: string, kind: 'created' | 'edited' | 'voice' | 'campaign' | 'handoff',
+  actor: string | null, summary: string, detail: Record<string, unknown> = {}) {
+  await db.query('INSERT INTO dashboard.ai_layer_agent_events (tenant_id, agent_id, kind, actor_id, summary, detail) VALUES ($1,$2,$3,$4,$5,$6)',
+    [tenant, agent, kind, actor, summary.slice(0, 400), JSON.stringify(detail)]);
+}
+
+const fieldLabels: Record<string, string> = { name: 'name', purpose: 'purpose', instructions: 'instructions', tools: 'data tools',
+  allowedRoles: 'who can use it', canDelegate: 'hand-offs', models: 'models', active: 'status' };
+
 export async function createAgent(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, catalog: DataTool[], correlation: string) {
   await context(db, tenant, actor.id, 'ai_manage');
   const fields = agentFields(body, catalog);
@@ -168,6 +216,7 @@ export async function createAgent(db: Client, tenant: string, actor: Actor, body
       (tenant_id, name, purpose, instructions, tools, allowed_roles, can_delegate, models, active, created_by, updated_by)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) RETURNING ${columns}`,
     [tenant, fields.name, fields.purpose, fields.instructions, fields.tools, fields.allowedRoles, fields.canDelegate, JSON.stringify(fields.models), fields.active, actor.id]);
+  await agentEvent(db, tenant, row.id, 'created', actor.id, `Created ${row.name}`, { version: row.version });
   await enterControl(db);
   await audit(db, actor.id, tenant, 'ai_agent.create', correlation, row.id);
   return row;
@@ -180,6 +229,7 @@ export async function updateAgent(db: Client, tenant: string, actor: Actor, id: 
   if (!Number.isInteger(body.version)) reject(400, 'invalid_version');
   await checkModels(db, tenant, fields.models);
   await tenantAction(db, tenant, actor.id, 'ai_manage');
+  const { rows: [before] } = await db.query(`SELECT ${columns} FROM dashboard.ai_layer_agents WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, [tenant, id]);
   const { rows: [row] } = await db.query(`UPDATE dashboard.ai_layer_agents SET name=$3, purpose=$4, instructions=$5, tools=$6, allowed_roles=$7,
       can_delegate=$8, models=$9, active=$10, updated_by=$11, updated_at=now(), version=version+1
     WHERE tenant_id=$1 AND id=$2 AND version=$12 RETURNING ${columns}`,
@@ -188,6 +238,11 @@ export async function updateAgent(db: Client, tenant: string, actor: Actor, id: 
     const { rowCount } = await db.query('SELECT 1 FROM dashboard.ai_layer_agents WHERE tenant_id=$1 AND id=$2', [tenant, id]);
     return reject(rowCount ? 409 : 404, rowCount ? 'agent_changed' : 'agent_not_found');
   }
+  // Which fields changed, by name only: the log never copies instructions or other text.
+  const changed = Object.keys(fieldLabels).filter((key) => JSON.stringify(before[key]) !== JSON.stringify(row[key]));
+  const summary = changed.length === 1 && changed[0] === 'active' ? (row.active ? 'Turned on' : 'Turned off')
+    : changed.length ? `Changed ${changed.map((key) => fieldLabels[key]).join(', ')}` : 'Saved with no changes';
+  await agentEvent(db, tenant, id, 'edited', actor.id, summary, { version: row.version, fields: changed });
   await enterControl(db);
   await audit(db, actor.id, tenant, 'ai_agent.update', correlation, id);
   return row;
@@ -411,11 +466,18 @@ async function delegate(run: Run, call: ToolCall, chain: string[], parent: strin
   return finish('failed', 'The agent has no model available.', [], tokens, '', skipped);
 }
 
-// One audit entry per hand-off, naming the agent.
+// One audit entry per hand-off, naming the agent, and a line in the agent's activity log.
 export async function auditHandoffs(run: Run) {
   if (!run.handoffs.length) return;
   const ids = new Map(run.agents.map((agent) => [agent.slug, agent.id]));
   await transaction(async (db) => {
     for (const handoff of run.handoffs) await audit(db, run.actor.id, run.tenant, 'ai_agent.invoke', run.correlation, ids.get(handoff.agent) ?? null);
+    // The agent's activity log: the task (cut short), outcome, model and cost of each hand-off.
+    await enterTenant(db, run.tenant);
+    for (const handoff of run.handoffs) {
+      const agent = ids.get(handoff.agent);
+      if (agent) await agentEvent(db, run.tenant, agent, 'handoff', run.actor.id, handoff.task.slice(0, 200),
+        { status: handoff.status, tokens: handoff.tokens, durationMs: handoff.durationMs, model: handoff.model ?? null, nested: !!handoff.parent });
+    }
   }).catch(() => console.error('audit_failed', run.correlation));
 }
