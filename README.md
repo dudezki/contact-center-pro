@@ -62,6 +62,8 @@ Workspace keys are encrypted with AES-256-GCM using `INTEGRATIONS_SECRET` (any l
 
 Contact enrichment ([docs/10-enrichment.md](docs/10-enrichment.md)) stores third-party API keys encrypted. Set `INTEGRATIONS_SECRET` (a long random string) in the server environment before saving a key; on Vercel it falls back to a value derived from the database owner password.
 
+Real voice calls to a campaign's AI agent ([docs/15-voice-agent.md](docs/15-voice-agent.md)) use LiveKit: set `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` and `VOICE_AGENT_SECRET`, and deploy the worker in `agent/` to LiveKit Cloud. Without them, the Test call button explains what is missing.
+
 Live updates ([docs/11-live-updates.md](docs/11-live-updates.md)) replace polling when `ABLY_API_KEY` is set in the server environment. Use an Ably key with Publish, Subscribe and Presence. Without the key, pages poll as before. Members message each other one-to-one on the Messages page.
 
 Guardrails are enforced in `server/assistant.ts`, not by the prompt:

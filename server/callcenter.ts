@@ -201,12 +201,21 @@ async function bargedCalls(db: Client, tenant: string, id?: string) {
   await enterTenant(db, tenant);
   const { rows } = await db.query(`SELECT c.id, c.direction, c.status, c.agent_kind AS kind, c.human_id, c.barged_by,
       c.barged_at AS "bargedAt", c.created_at AS "createdAt", c.answered_at AS "answeredAt", c.ended_at AS "endedAt",
-      c.customer, q.name AS queue, a.name AS bot, m.reports_to, a.owner_id
+      c.customer, q.name AS queue, a.name AS bot, m.reports_to, a.owner_id, c.voice
     FROM dashboard.calls c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
     LEFT JOIN dashboard.ai_agents a ON (a.tenant_id, a.id) = (c.tenant_id, c.ai_agent_id)
     LEFT JOIN dashboard.memberships m ON (m.tenant_id, m.user_id) = (c.tenant_id, c.human_id)
     WHERE c.tenant_id = $1 AND ($2::uuid IS NULL AND c.barged_by IS NOT NULL
       AND (c.status IN ('active', 'hold') OR c.ended_at > now() - interval '15 seconds') OR c.id = $2)`, [tenant, id ?? null]);
+  // A real voice-agent call (server/voice.ts) shows what was actually said; the rest are simulated.
+  const spoken = new Map<string, { speaker: string; text: string; at: string }[]>();
+  const voiceCalls = rows.filter((call) => call.voice).map((call) => call.id);
+  if (voiceCalls.length) {
+    const { rows: lines } = await db.query(`SELECT v.call_id, l.speaker, l.text, l.at FROM dashboard.voice_sessions v
+      JOIN dashboard.voice_transcript_lines l ON (l.tenant_id, l.session_id) = (v.tenant_id, v.id)
+      WHERE v.tenant_id = $1 AND v.call_id = ANY($2::uuid[]) ORDER BY l.seq`, [tenant, voiceCalls]);
+    for (const { call_id: call, ...line } of lines) spoken.set(call, [...(spoken.get(call) ?? []), line]);
+  }
   return rows.map((call) => {
     const agent = call.kind === 'ai' ? call.bot ?? 'AI agent' : people.get(call.human_id) ?? 'Agent';
     const live = ['active', 'hold'].includes(call.status);
@@ -217,8 +226,8 @@ async function bargedCalls(db: Client, tenant: string, id?: string) {
       view: {
         serverTime: new Date().toISOString(),
         call: { id: call.id, direction: call.direction, status: call.status, kind: call.kind, agent, customer: call.customer,
-          queue: call.queue, createdAt: call.createdAt, answeredAt: call.answeredAt, endedAt: call.endedAt, bargedAt: call.bargedAt, live },
-        transcript: transcript(call.id, agent, call.answeredAt, call.endedAt ?? new Date()),
+          queue: call.queue, createdAt: call.createdAt, answeredAt: call.answeredAt, endedAt: call.endedAt, bargedAt: call.bargedAt, live, voice: call.voice as boolean },
+        transcript: call.voice ? spoken.get(call.id) ?? [] : transcript(call.id, agent, call.answeredAt, call.endedAt ?? new Date()),
       },
     };
   });

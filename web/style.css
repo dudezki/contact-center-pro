@@ -1173,6 +1173,13 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
 .objection { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 10px; align-items: end; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunk); }
 .warn { color: var(--signal); }
 .size-pick { margin: 0; flex-wrap: wrap; }
+.test-call { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunk); }
+.test-call-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.test-call-head h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 650; }
+.test-call-head .hint { margin: 2px 0 0; }
+.test-call-actions { display: flex; gap: 8px; }
+.test-call-log { max-height: 320px; overflow-y: auto; overscroll-behavior: contain; display: grid; align-content: start; gap: 10px; padding: 4px 0; }
+.test-call-log li { max-width: 88%; }
 .setup-actions { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 0; border-top: 1px solid var(--line); background: var(--surface); }
 .tag-input { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 36px; padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); cursor: text; font-weight: 400; }
 .tag-input:hover { border-color: var(--border-hover); }

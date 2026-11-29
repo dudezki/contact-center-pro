@@ -16,6 +16,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { audit, enterControl, enterTenant, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
 import { endpointUrl } from './integrations.ts';
 import { context } from './policy.ts';
+import { useWorkspaceLiveKit } from './voice.ts';
 import { open, seal, secretStorage } from './secrets.ts';
 import {
   adapters, defaultHttp, isTelephonyProvider, liveKitBase, specOf, telephonyProviders, TelephonyProblem,
@@ -308,3 +309,9 @@ export async function sandboxEvent(tenant: string, actor: Actor, correlation: st
   const result = await receiveWebhook(token, origin + webhookPath(token), { 'content-type': 'application/json', 'x-sandbox-signature': signature }, raw);
   return transaction(async (db) => ({ ok: result.status === 200, view: await telephony(db, tenant, actor, origin) }));
 }
+
+// The voice agent (server/voice.ts) mints LiveKit tokens with the workspace's own LiveKit connection when it has one.
+useWorkspaceLiveKit(async (db, tenant) => {
+  const creds = await providerCredentials(db, tenant, 'livekit');
+  return creds?.url && creds.apiKey && creds.apiSecret ? { url: liveKitBase(creds.url), apiKey: creds.apiKey, apiSecret: creds.apiSecret } : undefined;
+});

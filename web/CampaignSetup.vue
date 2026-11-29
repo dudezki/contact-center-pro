@@ -6,9 +6,10 @@
 import { computed, ref, watch } from 'vue';
 import TagInput from './TagInput.vue';
 import UiSelect from './UiSelect.vue';
+import TestCall from './TestCall.vue';
 import type { Campaign, CampaignSetup } from './api';
 
-const props = defineProps<{ setup: CampaignSetup; canEdit: boolean; agentMode: Campaign['agentMode']; aiAgent: string | null; direction: 'inbound' | 'outbound'; busy: boolean }>();
+const props = defineProps<{ tenant: string; campaign: string; setup: CampaignSetup; canEdit: boolean; agentMode: Campaign['agentMode']; aiAgent: string | null; direction: 'inbound' | 'outbound'; busy: boolean }>();
 const emit = defineEmits<{ save: [body: Record<string, unknown>]; dirty: [value: boolean] }>();
 
 type Form = Omit<CampaignSetup, 'updatedBy' | 'updatedAt'>;
@@ -101,6 +102,7 @@ function discard() { form.value = copy(props.setup); }
           <label>Guardrails<textarea v-model="form.guardrails" rows="3" maxlength="2000" placeholder="Never quote prices not in the script. Never ask for card numbers."></textarea></label>
           <label>Hand off to a human when<textarea v-model="form.handoff" rows="3" maxlength="1000" placeholder="The caller asks for a person, is upset, or wants to cancel."></textarea></label>
         </div>
+        <TestCall :tenant="tenant" :campaign="campaign" :unsaved="touched" :agent="setup.personaName || aiAgent || 'the AI agent'" />
       </template>
     </section>
 

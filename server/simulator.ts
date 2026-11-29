@@ -16,20 +16,20 @@ async function tick(db: Client, tenant: string) {
   await enterTenant(db, tenant);
   // Some outbound campaign calls are never picked up.
   await db.query(`UPDATE dashboard.calls SET status = 'ended', ended_at = now()
-    WHERE tenant_id = $1 AND status = 'ringing' AND campaign_id IS NOT NULL AND direction = 'outbound' AND random() < 0.25`, [tenant]);
-  // Progress calls already on the floor. AI agents skip wrap-up.
+    WHERE tenant_id = $1 AND NOT voice AND status = 'ringing' AND campaign_id IS NOT NULL AND direction = 'outbound' AND random() < 0.25`, [tenant]);
+  // Progress calls already on the floor. AI agents skip wrap-up. Real voice-agent calls (voice) end on their own.
   await db.query(`UPDATE dashboard.calls SET status = 'active', answered_at = now()
-    WHERE tenant_id = $1 AND status = 'ringing' AND random() < 0.6`, [tenant]);
+    WHERE tenant_id = $1 AND NOT voice AND status = 'ringing' AND random() < 0.6`, [tenant]);
   await db.query(`UPDATE dashboard.calls SET status = 'hold'
-    WHERE tenant_id = $1 AND status = 'active' AND agent_kind = 'human' AND random() < 0.04`, [tenant]);
+    WHERE tenant_id = $1 AND NOT voice AND status = 'active' AND agent_kind = 'human' AND random() < 0.04`, [tenant]);
   await db.query(`UPDATE dashboard.calls SET status = 'active'
-    WHERE tenant_id = $1 AND status = 'hold' AND random() < 0.35`, [tenant]);
+    WHERE tenant_id = $1 AND NOT voice AND status = 'hold' AND random() < 0.35`, [tenant]);
   await db.query(`UPDATE dashboard.calls SET status = CASE WHEN agent_kind = 'ai' THEN 'ended' ELSE 'wrap_up' END, ended_at = now()
-    WHERE tenant_id = $1 AND status = 'active' AND answered_at < now() - interval '40 seconds' AND random() < 0.1`, [tenant]);
+    WHERE tenant_id = $1 AND NOT voice AND status = 'active' AND answered_at < now() - interval '40 seconds' AND random() < 0.1`, [tenant]);
   await db.query(`UPDATE dashboard.calls SET status = 'ended'
-    WHERE tenant_id = $1 AND status = 'wrap_up' AND ended_at < now() - interval '15 seconds'`, [tenant]);
+    WHERE tenant_id = $1 AND NOT voice AND status = 'wrap_up' AND ended_at < now() - interval '15 seconds'`, [tenant]);
   await db.query(`UPDATE dashboard.calls SET status = 'abandoned', ended_at = now()
-    WHERE tenant_id = $1 AND status = 'queued' AND created_at < now() - interval '75 seconds' AND random() < 0.15`, [tenant]);
+    WHERE tenant_id = $1 AND NOT voice AND status = 'queued' AND created_at < now() - interval '75 seconds' AND random() < 0.15`, [tenant]);
 
   const { rows: queues } = await db.query('SELECT id FROM dashboard.queues WHERE tenant_id = $1', [tenant]);
   if (!queues.length) return;
@@ -67,7 +67,7 @@ async function tick(db: Client, tenant: string) {
     if (!agent && call.agent_mode) continue;
     if (!agent) break;
     await db.query(`UPDATE dashboard.calls SET status = 'ringing', agent_kind = $3, human_id = $4, ai_agent_id = $5
-      WHERE tenant_id = $1 AND id = $2 AND status = 'queued'`, [tenant, call.id, agent.kind, ...assign(agent)]);
+      WHERE tenant_id = $1 AND NOT voice AND id = $2 AND status = 'queued'`, [tenant, call.id, agent.kind, ...assign(agent)]);
   }
 
   // Keep the floor busy: roughly one open call per agent plus a short queue.
