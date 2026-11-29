@@ -69,6 +69,15 @@ try {
   await page.getByRole('heading', { name: 'Overview' }).waitFor();
   await page.goBack();
   await page.getByRole('heading', { name: 'Conversations' }).waitFor();
+  // Scrollbars stay hidden until the area scrolls, then hide again once it is idle.
+  const scrollFlag = () => page.evaluate(() => document.querySelector('.stage')!.classList.contains('cc-scroll-active'));
+  await page.setViewportSize({ width: 1440, height: 360 });
+  assert.equal(await scrollFlag(), false);
+  await page.locator('.stage').evaluate((element) => element.scrollBy(0, 120));
+  await page.waitForFunction(() => document.querySelector('.stage')!.classList.contains('cc-scroll-active'));
+  await page.waitForFunction(() => !document.querySelector('.stage')!.classList.contains('cc-scroll-active'), undefined, { timeout: 3000 });
+  await page.locator('.stage').evaluate((element) => element.scrollTo(0, 0));
+  await page.setViewportSize({ width: 1440, height: 900 });
   // The theme switch in the top bar flips light and dark and remembers the choice.
   const surface = () => page.locator('.stage').evaluate((element) => getComputedStyle(element).backgroundColor);
   const light = await surface();
