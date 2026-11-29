@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// An AI Layer agent's profile at /workspaces/:workspace/ai/:slug. Everyone who may use the agent sees what it is
+// An AI Layer agent's profile at /workspaces/:workspace/agents/:slug. Everyone who may use the agent sees what it is
 // for and what it reads for them; admins also see its instructions and 30 days of usage, and edit it here.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import AgentEditor from './AgentEditor.vue';
@@ -9,7 +9,9 @@ import ProfileState from './ProfileState.vue';
 import { api, ApiError, type AiAgent, type AiLayerView } from './api';
 import { ago } from './labels';
 
-type Profile = AiLayerView & { agent: AiAgent; daily: { day: string; runs: number; tokens: number }[]; handsTo: { slug: string; name: string }[] };
+// `access` comes from the server: what this person may do with the agent. Each action's endpoint checks again.
+type Profile = AiLayerView & { agent: AiAgent; daily: { day: string; runs: number; tokens: number }[]; handsTo: { slug: string; name: string }[];
+  access: { use: boolean; edit: boolean; delete: boolean } };
 const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string]; title: [name: string]; drawer: [open: boolean] }>();
 
@@ -19,7 +21,7 @@ const missing = ref(false);
 const notice = ref('');
 const editing = ref(false);
 let controller = new AbortController();
-const page = (slug = '') => `/workspaces/${props.tenant}/ai${slug ? '/' + slug : ''}`;
+const page = (slug = '') => `/workspaces/${props.tenant}/agents${slug ? '/' + slug : ''}`;
 
 async function load() {
   controller.abort(); controller = new AbortController();
@@ -52,6 +54,19 @@ async function saved(agent: AiAgent) {
   await load();
 }
 function deleted() { editing.value = false; emit('navigate', page()); }
+async function remove() {
+  const agent = data.value?.agent;
+  if (!agent || !window.confirm(`Delete ${agent.name}? The Command Center stops handing it tasks right away.`)) return;
+  try {
+    await api(`/api/tenants/${props.tenant}/ai-agents/${agent.id}`, 'DELETE', {});
+    emit('navigate', page());
+  } catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+}
+// One line on what this person can do here, from the server's access answer.
+function accessLabel(access: Profile['access']) {
+  const can = [access.use && 'use it in the Command Center', access.edit && 'edit it', access.delete && 'delete it'].filter(Boolean);
+  return can.length ? `You can ${can.join(', ').replace(/, ([^,]*)$/, ' and $1')}.` : 'You can view it.';
+}
 
 onMounted(load);
 watch(() => props.slug, load);
@@ -66,7 +81,8 @@ onBeforeUnmount(() => controller.abort());
       <p v-if="data" class="subtitle">{{ data.agent.purpose }}</p>
     </div>
     <div v-if="data" class="actions">
-      <button v-if="data.canManage" class="ghost" type="button" @click="editing = true"><Icon name="edit" />Edit agent</button>
+      <button v-if="data.access.edit" class="ghost" type="button" @click="editing = true"><Icon name="edit" />Edit agent</button>
+      <button v-if="data.access.delete" class="ghost danger-text" type="button" @click="remove">Delete</button>
       <span class="status" :class="data.agent.active ? 'is-closed' : 'muted-status'">{{ data.agent.active ? 'Active' : 'Off' }}</span>
     </div>
   </div>
@@ -78,6 +94,7 @@ onBeforeUnmount(() => controller.abort());
     <dl class="facts">
       <div><dt>{{ data.canManage ? 'Data tools' : 'Reads for you' }}</dt><dd>{{ (data.canManage ? data.agent.tools : data.agent.yourTools).map(toolLabel).join(', ') || 'None' }}</dd></div>
       <div v-if="data.canManage"><dt>Reads for you</dt><dd>{{ data.agent.yourTools.map(toolLabel).join(', ') || 'None' }}</dd></div>
+      <div><dt>Your access</dt><dd>{{ accessLabel(data.access) }}<span v-if="data.access.edit && !data.access.use" class="muted"> Your role is not in its audience, so the Command Center won't hand it your questions.</span></dd></div>
       <div><dt>Who can use it</dt><dd>{{ data.agent.allowedRoles.length ? data.agent.allowedRoles.map(roleLabel).join(', ') : 'Everyone' }}</dd></div>
       <div v-if="data.canManage"><dt>Models</dt><dd><ol class="model-order"><li v-for="label in modelLabels(data.agent)" :key="label">{{ label }}</li></ol>
         <span v-if="data.agent.models.length > 1" class="muted">Tried in this order. The next one answers if one fails.</span></dd></div>

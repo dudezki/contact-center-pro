@@ -25,7 +25,7 @@ const options = computed<SelectOption[]>(() => [
   ...props.voice.options.filter((item) => item.active || item.id === props.voice.agentId)
     .map((item) => ({ value: item.id, label: item.name, detail: item.active ? 'AI Layer agent' : 'Off' })),
 ]);
-const agentPage = (slug: string) => `/workspaces/${props.tenant}/ai/${slug}`;
+const agentPage = (slug: string) => `/workspaces/${props.tenant}/agents/${slug}`;
 
 async function choose(value: string) {
   busy.value = true; problem.value = '';

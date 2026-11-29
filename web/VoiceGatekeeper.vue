@@ -26,7 +26,7 @@ const options = computed<SelectOption[]>(() => [{ value: '', label: 'None', deta
     .map((agent) => ({ value: agent.id, label: agent.name, detail: agent.active ? 'Answers inbound calls' : 'Off' }))]);
 const gatekeeper = computed(() => view.value?.agents.find((agent) => agent.id === view.value?.inboundAgentId));
 const voiceAgents = computed(() => (view.value?.agents ?? []).filter((agent) => agent.direction));
-const page = (slug: string) => `/workspaces/${props.tenant}/ai/${slug}`;
+const page = (slug: string) => `/workspaces/${props.tenant}/agents/${slug}`;
 const telephonyPage = computed(() => `/workspaces/${props.tenant}/integrations/telephony`);
 const directionLabel = (value: string | null) => ({ inbound: 'Inbound', outbound: 'Outbound, in campaigns', both: 'Inbound and outbound' } as Record<string, string>)[value ?? ''] ?? '';
 

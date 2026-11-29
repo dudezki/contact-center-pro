@@ -29,9 +29,20 @@ calls. AI Layer agents live in `dashboard.ai_layer_agents`.
 ## Page and controls
 
 The AI Layer table has the usual control column. The magnifier (and the agent's name) opens the agent's profile
-at `/workspaces/:id/ai/:slug`: purpose, what it reads for the viewer, who can use it, which agents it hands tasks
-to, and for admins its model, instructions, last change and usage by day. The pencil, and Edit agent on the
-profile, open the same editor drawer (`web/AgentEditor.vue`); only admins see them.
+at `/workspaces/:id/agents/:slug` (the AI Layer itself is `/workspaces/:id/agents`; old `/ai` and `/ai/:slug`
+links redirect there). The profile shows purpose, what the agent reads for the viewer, who can use it, which agents
+it hands tasks to, and for admins its models, instructions, voice profile, simulator, last change and usage by day.
+
+The profile's controls follow the viewer's privilege, from the `access` the server returns with it:
+
+| Viewer | Sees | Controls |
+| --- | --- | --- |
+| A member whose role the agent allows, agent on | Purpose, what it reads for them, who can use it, hand-offs | None (read only) |
+| Any other member, or the agent is off | Nothing: 404, "not found" page | None |
+| Workspace admin (`ai_manage`) | Everything, any agent | Edit agent (drawer), Delete, voice profile, simulator |
+
+The pencil in the table and Edit agent on the profile open the same editor drawer (`web/AgentEditor.vue`). Every
+action is checked again by its own endpoint, so hiding a button is never the only guard.
 
 ## Permission model
 

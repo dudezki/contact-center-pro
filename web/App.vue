@@ -130,11 +130,11 @@ const invitationToken = ref('');
 const bootstrapId = ref('');
 // The CRM module opens three pages; every other module is one page.
 const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'] };
-const sectionOrder = ['command', 'ai', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members', 'general', 'integrations'];
+const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members', 'general', 'integrations'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 const sections = computed(() => [
   // The AI Layer is on every plan: everyone sees the agents they may use, and admins set them up.
-  ...(current.value?.modules.includes('overview') ? ['command', 'ai'] : []),
+  ...(current.value?.modules.includes('overview') ? ['command', 'agents'] : []),
   // Every member can message the people in their workspace.
   ...(current.value ? ['messages'] : []),
   ...(current.value?.modules ?? []).flatMap((module) => moduleSections[module] ?? [module]),
@@ -155,8 +155,8 @@ function readPage(match: RegExpExecArray | null) {
   if (section.value === 'integrations') integrationTab.value = isIntegrationTab(part) ? part : 'assistant';
   return !part || !!itemId.value || (section.value === 'integrations' && isIntegrationTab(part));
 }
-const detailSections = ['campaigns', 'contacts', 'leads', 'members', 'messages', 'ai'];
-const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members', 'ai'].includes(section.value));
+const detailSections = ['campaigns', 'contacts', 'leads', 'members', 'messages', 'agents'];
+const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members', 'agents'].includes(section.value));
 const crumb = ref('');
 const settingsDrawer = ref(false);
 const detail = ref<CampaignDetail>();
@@ -272,6 +272,9 @@ async function loadSection(controller: AbortController) {
 
 async function route(moveFocus = false) {
   const previous = view.value;
+  // The AI Layer moved from /ai to /agents (agent profiles at /agents/:slug); old links land on the new address.
+  const moved = /^(\/workspaces\/[a-f\d-]{36})\/ai(\/[a-z\d-]{1,100})?$/i.exec(location.pathname);
+  if (moved) history.replaceState(history.state, '', `${moved[1]}/agents${moved[2] ?? ''}${location.search}`);
   const routePath = location.pathname;
   const match = /^\/workspaces\/([a-f\d-]{36})(?:\/([a-z]+)(?:\/([a-z\d-]{1,100}))?)?$/i.exec(routePath);
   // Moving between pages of the open workspace keeps the shell (sidebar and top bar) mounted; only the
@@ -939,7 +942,7 @@ async function recheckAccess() {
 const filter = ref<'all'|'open'|'pending'|'closed'>('all');
 const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'performance'];
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
-const sectionLabels: Record<string, string> = { command: 'Command Center', ai: 'AI Layer', calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM' };
+const sectionLabels: Record<string, string> = { command: 'Command Center', agents: 'AI Layer', calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
 const moduleNames: Record<string, string> = { calls: 'Call dashboard', crm: 'CRM', performance: 'Team performance', exports: 'Reports' };
 const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer'];
@@ -1239,7 +1242,7 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'exports'" class="subtitle">CSV snapshots of conversation totals. Only you can download the reports you request.</p>
             <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access, and set who can use the dialer.</p>
             <p v-else-if="section === 'general'" class="subtitle">The workspace name and what its plan includes.</p>
-            <p v-else-if="section === 'ai'" class="subtitle">{{ current.permissions.includes('ai_manage') ? 'Agents the Command Center can hand tasks to. They read only what the person asking may see.' : 'Agents the Command Center can hand your questions to. They read only what you can see.' }}</p>
+            <p v-else-if="section === 'agents'" class="subtitle">{{ current.permissions.includes('ai_manage') ? 'Agents the Command Center can hand tasks to. They read only what the person asking may see.' : 'Agents the Command Center can hand your questions to. They read only what you can see.' }}</p>
             <p v-else-if="section === 'integrations'" class="subtitle">{{ integrationSubtitle }}</p>
             <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. ' + (live.status === 'live' ? 'Updates live.' : 'Refreshes every 5 seconds.') }}</p>
             <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
@@ -1828,8 +1831,8 @@ onBeforeUnmount(() => {
           </dl>
         </template>
 
-        <AgentPage v-else-if="profile && section === 'ai'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
-        <AiLayer v-else-if="section === 'ai'" :tenant="current.id" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
+        <AgentPage v-else-if="profile && section === 'agents'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
+        <AiLayer v-else-if="section === 'agents'" :tenant="current.id" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <Integrations v-else-if="section === 'integrations'" :tenant="current.id" :tab="integrationTab" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
 
         <template v-else-if="section === 'members'">

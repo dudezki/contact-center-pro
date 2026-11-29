@@ -78,6 +78,7 @@ export async function listAgents(db: Client, tenant: string, actor: Actor, catal
   const limits = await todayUsage(db, tenant);
   return {
     canManage: manage,
+    yourRole: workspace.role,
     catalog: catalog.map((tool) => ({ name: tool.name, label: tool.label, description: tool.description, yours: mine.has(tool.name) })),
     roles: ROLES,
     providers,
@@ -94,8 +95,10 @@ export async function listAgents(db: Client, tenant: string, actor: Actor, catal
   };
 }
 
-// One agent's profile at /workspaces/:id/ai/:slug. The same visibility as the list: admins see any agent with
+// One agent's profile at /workspaces/:id/agents/:slug. The same visibility as the list: admins see any agent with
 // its instructions and 30 days of daily usage; others only an active agent they may invoke, else 404.
+// `access` says what this person may do with it, so the page shows only those controls; every action is
+// checked again by its own endpoint.
 export async function agentProfile(db: Client, tenant: string, actor: Actor, slug: string, catalog: DataTool[]) {
   const view = await listAgents(db, tenant, actor, catalog);
   const agent = view.agents.find((item) => item.slug === slug);
@@ -105,7 +108,8 @@ export async function agentProfile(db: Client, tenant: string, actor: Actor, slu
       .map((row) => ({ day: row.day as string, runs: row.runs as number, tokens: Number(row.tokens) })) : [];
   // Agents this one can hand tasks to, as the Command Center would offer them to this person.
   const handsTo = agent.canDelegate ? view.agents.filter((item) => item.active && item.id !== agent.id).map((item) => ({ slug: item.slug, name: item.name })) : [];
-  return { ...view, agent, daily, handsTo };
+  const use = agent.active && invocable(agent, view.yourRole);
+  return { ...view, agent, daily, handsTo, access: { use, edit: view.canManage, delete: view.canManage } };
 }
 
 function invocable(agent: Pick<Agent, 'allowedRoles'>, role: string) {

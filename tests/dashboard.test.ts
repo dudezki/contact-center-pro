@@ -988,9 +988,11 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   const profile = (await call(N + '/ai-agents/campaign-analyst', admin)).data;
   assert.equal(profile.agent.name, 'Campaign analyst');
   assert.ok(Array.isArray(profile.daily) && typeof profile.agent.instructions === 'string');
+  assert.deepEqual(profile.access, { use: true, edit: true, delete: true });
   const agentView = (await call(N + '/ai-agents/campaign-analyst', agent)).data;
   assert.equal(agentView.agent.instructions, undefined);
   assert.deepEqual(agentView.daily, []);
+  assert.deepEqual(agentView.access, { use: true, edit: false, delete: false });
   assert.equal((await call(N + '/ai-agents/qa-reviewer', agent)).status, 404);
   assert.equal((await call(N + '/ai-agents/campaign-analyst', beaconAdmin)).status, 404);
   assert.equal((await call(N + '/ai-agents/Not_A_Slug', admin)).status, 404);

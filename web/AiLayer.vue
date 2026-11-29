@@ -41,7 +41,7 @@ const usedShare = computed(() => view.value?.limits.usedToday == null ? 0 : Math
 // ---- Controls: the magnifier opens the agent's profile page, the pencil (admins) the editor drawer ----
 const editing = ref<{ agent: AiAgent | null }>();
 const edit = (agent?: AiAgent) => { editing.value = { agent: agent ?? null }; };
-const profileUrl = (agent: AiAgent) => `/workspaces/${props.tenant}/ai/${agent.slug}`;
+const profileUrl = (agent: AiAgent) => `/workspaces/${props.tenant}/agents/${agent.slug}`;
 async function saved(agent: AiAgent) {
   notice.value = `${agent.name} ${editing.value?.agent ? 'saved' : 'created'}.`;
   editing.value = undefined;
