@@ -2,6 +2,7 @@
 // member's own live channel; without live updates the list is re-read every 30 seconds instead.
 import { reactive } from 'vue';
 import { api } from './api';
+import { dms } from './dms';
 import { channel, isLive, listen, onResume } from './realtime';
 
 export type Note = { id: string; kind: string; title: string; body: string; link: string | null; createdAt: string; readAt: string | null };
@@ -29,6 +30,12 @@ export function follow(tenant: string) {
   stop = [
     listen(channel.user(), 'notification', (note: Note) => {
       if (inbox.items.some((item) => item.id === note.id)) return;
+      // A message from the person whose chat is open on screen is already being read: no unread badge for it.
+      if (note.kind === 'direct_message' && dms.open && !document.hidden && note.link?.endsWith('/messages/' + dms.open)) {
+        inbox.items = [{ ...note, readAt: new Date().toISOString() }, ...inbox.items].slice(0, 30);
+        void markRead([note.id]);
+        return;
+      }
       inbox.items = [note, ...inbox.items].slice(0, 30);
       inbox.unread++;
     }),

@@ -981,6 +981,14 @@ test('direct messages: only the two people read them, pushed live to both', asyn
   assert.equal(toManager?.with.slug, 'ns-agent');
   const toAgent = await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'dm' && data.id === sent.data.id);
   assert.equal(toAgent?.with.slug, 'ns-manager');
+  // The recipient's bell gets a notification linking to the chat, pushed live; the sender's does not.
+  const bell = await published((channel, name, data) => channel === `t:${northstar.id}:u:${managerId}` && name === 'notification'
+    && data.kind === 'direct_message' && data.body === 'Can you join my next call?');
+  assert.equal(bell?.link, `/workspaces/${northstar.id}/messages/ns-agent`);
+  assert.match(bell?.title, /^New message from /);
+  const managerNotes = (await call(N + '/notifications', manager)).data;
+  assert.ok(managerNotes.items.some((item: { id: string; readAt: string | null }) => item.id === bell.id && !item.readAt));
+  assert.ok(!(await call(N + '/notifications', agent)).data.items.some((item: { id: string }) => item.id === bell.id));
 
   const inbox = (await call(N + '/messages', manager)).data;
   const row = inbox.threads.find((item: { person: { slug: string } }) => item.person.slug === 'ns-agent');
@@ -998,6 +1006,11 @@ test('direct messages: only the two people read them, pushed live to both', asyn
   assert.equal(chat.person.slug, 'ns-agent');
   assert.ok(chat.messages.some((item: { id: string; readAt: string | null }) => item.id === sent.data.id && item.readAt));
   assert.ok(await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'dm-read' && data.by === managerId));
+  // Reading the chat also clears its bell notification, and the manager's other tabs hear about it.
+  const after = (await call(N + '/notifications', manager)).data;
+  assert.ok(after.items.some((item: { id: string; readAt: string | null }) => item.id === bell.id && item.readAt));
+  assert.equal(after.unread, managerNotes.unread - 1);
+  assert.ok(await published((channel, name, data) => channel === `t:${northstar.id}:u:${managerId}` && name === 'read' && data.unread === after.unread));
   assert.equal((await call(N + '/messages', manager)).data.threads.find((item: { person: { slug: string } }) => item.person.slug === 'ns-agent').unread, 0);
   const reply = await call(N + '/messages/ns-agent', manager, 'POST', { body: 'Yes, ping me when it starts.' });
   const thread = (await call(N + '/messages/ns-manager', agent)).data.messages;

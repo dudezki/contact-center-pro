@@ -6,7 +6,7 @@ import { emit } from './outbox.ts';
 import { context, uuid } from './policy.ts';
 import { channels } from './realtime.ts';
 
-export type Kind = 'export_ready' | 'conversation_assigned' | 'scorecard' | 'campaign_assigned' | 'call_barged';
+export type Kind = 'export_ready' | 'conversation_assigned' | 'scorecard' | 'campaign_assigned' | 'call_barged' | 'direct_message';
 const columns = 'id, kind, title, body, link, created_at AS "createdAt", read_at AS "readAt"';
 const keep = 100;
 
