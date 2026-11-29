@@ -1608,7 +1608,7 @@ onBeforeUnmount(() => {
           </section>
 
           <section class="panel" v-else-if="campaignTab === 'setup'">
-            <CampaignSetup :setup="detail.setup" :can-edit="detail.canEdit" :agent-mode="detail.campaign.agentMode" :ai-agent="detail.campaign.aiAgent"
+            <CampaignSetup :tenant="current.id" :campaign="detail.campaign.id" :setup="detail.setup" :can-edit="detail.canEdit" :agent-mode="detail.campaign.agentMode" :ai-agent="detail.campaign.aiAgent"
               :direction="detail.campaign.direction" :busy="busy" @dirty="(value) => dirty = value" @save="saveSetup" />
           </section>
 
