@@ -1201,6 +1201,99 @@ test('model providers: platform admins edit versioned definitions, roll back, te
   assert.equal((await call('/platform/ai-usage', admin)).status, 403);
 });
 
+test('telephony: admins only, write-only credentials, numbers routed within the workspace, webhooks isolated per workspace', async () => {
+  const { createHmac } = await import('node:crypto');
+  const admin = await signIn('ns-admin');
+  const manager = await signIn('ns-manager');
+  const beaconAdmin = await signIn('beacon-admin');
+  const northstar = (await call('/me/tenants', admin)).data.find((item: { displayName: string }) => item.displayName.startsWith('Northstar'));
+  const beacon = (await call('/me/tenants', beaconAdmin)).data.find((item: { displayName: string }) => item.displayName === 'Beacon CX');
+  const N = `/tenants/${northstar.id}/telephony`;
+  const B = `/tenants/${beacon.id}/telephony`;
+  const hook = async (url: string, body: string, headers: Record<string, string> = {}) => {
+    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
+    return { status: res.status, text: await res.text() };
+  };
+  const signed = (url: string, body: string) => hook(url, body, { 'x-sandbox-signature': 'sha256=' + createHmac('sha256', url.split('/').pop()!).update(body).digest('hex') });
+
+  // Only the workspace's own admins.
+  assert.equal((await call(N, manager)).status, 403);
+  assert.equal((await call(N, beaconAdmin)).status, 404);
+  assert.equal((await call(N + '/sandbox', beaconAdmin, 'PUT', { fields: {} })).status, 404);
+  assert.equal((await call(N + '/sandbox/sync', beaconAdmin, 'POST', {})).status, 404);
+  assert.equal((await call(N + '/sandbox', admin, 'PUT', { fields: {} }, false)).status, 403);
+  const initial = await call(N, admin);
+  assert.equal(initial.status, 200, JSON.stringify(initial.data));
+  assert.deepEqual(initial.data.providers.map((item: { provider: string }) => item.provider), ['sandbox', 'twilio', 'vapi', 'telnyx', 'vonage', 'azure-acs', 'livekit']);
+  assert.equal((await call(N + '/nope', admin, 'PUT', { fields: {} })).status, 404);
+
+  // Credentials are validated on the server and never come back.
+  assert.equal((await call(N + '/twilio', admin, 'PUT', { fields: { accountSid: 'nope', authToken: 'f'.repeat(32) } })).data.code, 'invalid_accountSid');
+  assert.equal((await call(N + '/twilio', admin, 'PUT', { fields: { accountSid: 'AC' + '1'.repeat(32) } })).data.code, 'authToken_required');
+  assert.equal((await call(N + '/livekit', admin, 'PUT', { fields: { url: 'ftp://x', apiKey: 'APIdemo', apiSecret: 'l'.repeat(32) } })).status, 400);
+  const token = 'abcdef0123456789'.repeat(2);
+  const twilio = await call(N + '/twilio', admin, 'PUT', { fields: { accountSid: 'AC' + '1'.repeat(32), authToken: token } });
+  assert.equal(twilio.status, 200, JSON.stringify(twilio.data));
+  const saved = twilio.data.providers.find((item: { provider: string }) => item.provider === 'twilio');
+  assert.equal(saved.fields.find((field: { key: string }) => field.key === 'authToken').hint4, '6789');
+  assert.ok(!JSON.stringify(twilio.data).includes(token));
+  assert.match(saved.webhookUrl, /\/api\/webhooks\/telephony\/[\w-]{43}$/);
+  // Saving again without the secret keeps it.
+  assert.equal((await call(N + '/twilio', admin, 'PUT', { fields: { accountSid: 'AC' + '2'.repeat(32) } })).status, 200);
+  // A Twilio webhook without a valid signature is rejected and logged with no details.
+  assert.equal((await hook(saved.webhookUrl, '{}', { 'x-twilio-signature': 'forged' })).status, 401);
+
+  // Sandbox in both workspaces: numbers sync, events land only in the workspace that owns the URL.
+  const sandbox = (await call(N + '/sandbox', admin, 'PUT', { fields: {} })).data.providers.find((item: { provider: string }) => item.provider === 'sandbox');
+  const beaconSandbox = (await call(B + '/sandbox', beaconAdmin, 'PUT', { fields: {} })).data.providers.find((item: { provider: string }) => item.provider === 'sandbox');
+  assert.notEqual(sandbox.webhookUrl, beaconSandbox.webhookUrl);
+  const synced = await call(N + '/sandbox/sync', admin, 'POST', {});
+  assert.equal(synced.data.synced, 3, JSON.stringify(synced.data));
+  assert.equal((await call(B + '/sandbox/sync', beaconAdmin, 'POST', {})).data.synced, 3);
+  assert.equal((await call(N + '/sandbox/test', admin, 'POST', {})).data.ok, true);
+
+  const body = JSON.stringify({ type: 'call.ringing', callId: 'SB-north', direction: 'inbound', from: '+15550109999', to: '+15550100201', status: 'ringing' });
+  assert.equal((await hook(sandbox.webhookUrl, body, { 'x-sandbox-signature': 'sha256=00' })).status, 401);
+  // Signed with Beacon's token but sent to Northstar's URL: rejected.
+  assert.equal((await hook(sandbox.webhookUrl, body, { 'x-sandbox-signature': 'sha256=' + createHmac('sha256', beaconSandbox.webhookUrl.split('/').pop()).update(body).digest('hex') })).status, 401);
+  assert.equal((await signed(sandbox.webhookUrl, body)).status, 200);
+  assert.equal((await hook(origin + '/api/webhooks/telephony/' + 'x'.repeat(43), body)).status, 404);
+  assert.equal((await call(N + '/sandbox/event', admin, 'POST', {})).data.ok, true);
+  const north = (await call(N, admin)).data;
+  const accepted = north.events.filter((event: { outcome: string }) => event.outcome === 'accepted');
+  assert.ok(accepted.some((event: { callRef: string }) => event.callRef === 'SB-north'));
+  assert.equal(accepted.length, 2);
+  assert.ok(north.events.filter((event: { outcome: string; type: string | null }) => event.outcome === 'rejected' && event.type === null).length >= 3);
+  const beaconView = (await call(B, beaconAdmin)).data;
+  assert.equal(beaconView.events.length, 0);
+  assert.ok(!beaconView.numbers.some((number: { id: string }) => north.numbers.some((other: { id: string }) => other.id === number.id)));
+
+  // Numbers route only to this workspace's queues and campaigns.
+  const number = north.numbers[0];
+  const queue = north.targets.queues[0];
+  const beaconQueue = beaconView.targets.queues[0];
+  assert.equal((await call(`${N}/numbers/${number.id}`, admin, 'PUT', { queueId: beaconQueue.id })).data.code, 'invalid_queue');
+  assert.equal((await call(`${B}/numbers/${number.id}`, beaconAdmin, 'PUT', { queueId: beaconQueue.id })).status, 404);
+  assert.equal((await call(`${N}/numbers/${number.id}`, manager, 'PUT', { queueId: queue.id })).status, 403);
+  const routed = await call(`${N}/numbers/${number.id}`, admin, 'PUT', { queueId: queue.id });
+  assert.equal(routed.data.numbers.find((item: { id: string }) => item.id === number.id).queueId, queue.id);
+  const inbound = north.targets.campaigns.find((campaign: { direction: string }) => campaign.direction === 'inbound');
+  assert.ok(inbound);
+  const toCampaign = await call(`${N}/numbers/${north.numbers[1].id}`, admin, 'PUT', { campaignId: inbound.id });
+  assert.equal(toCampaign.status, 200, JSON.stringify(toCampaign.data));
+  const campaigns = (await call(`/tenants/${northstar.id}/campaigns`, admin)).data.campaigns;
+  assert.equal(campaigns.find((campaign: { id: string }) => campaign.id === inbound.id).number, north.numbers[1].e164);
+  assert.equal((await call(`${N}/numbers/${number.id}`, admin, 'PUT', {})).data.numbers.find((item: { id: string }) => item.id === number.id).queueId, null);
+
+  // Removing a provider takes its numbers, events and webhook URL with it.
+  for (const key of ['sandbox', 'twilio']) assert.equal((await call(`${N}/${key}`, admin, 'DELETE', {})).status, 200);
+  assert.equal((await signed(sandbox.webhookUrl, body)).status, 404);
+  const after = (await call(N, admin)).data;
+  assert.equal(after.numbers.length, 0);
+  assert.equal(after.events.length, 0);
+  assert.equal((await call(B + '/sandbox', beaconAdmin, 'DELETE', {})).status, 200);
+});
+
 test('voice agent: managers start browser test calls; the worker reads setups and posts transcripts with scoped tokens', async () => {
   const secret = process.env.VOICE_AGENT_SECRET ?? '';
   assert.ok(secret.length >= 32, 'scripts/check-local.sh sets VOICE_AGENT_SECRET');

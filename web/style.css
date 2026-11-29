@@ -1472,3 +1472,11 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
   .chat-cards { padding-inline: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .chat-sheet-enter-from, .chat-pop-enter-from { transform: none; } }
+
+/* Telephony (web/Telephony.vue) */
+.side-panel-foot { flex-wrap: wrap; }
+.webhook-box { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.webhook-label { font-weight: 600; font-size: 13px; }
+.webhook-row { display: flex; gap: 8px; align-items: center; }
+.webhook-row input { flex: 1; min-width: 0; font-size: 12px; }
+.caps { color: var(--muted); font-size: 12px; }

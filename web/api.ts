@@ -84,6 +84,21 @@ export type DataSource = {
   hasKey: boolean; keyHint: string | null; updatedAt: string | null;
 };
 export type DataSourcesView = { canConfigure: boolean; secretStorage: boolean; sources: DataSource[] };
+// Telephony providers (server/telephony.ts). Secret fields come back only as their last four characters.
+export type TelephonyField = { key: string; label: string; secret: boolean; required: boolean; placeholder: string | null; hint: string | null; value: string | null; hint4: string | null };
+export type TelephonyProviderView = {
+  provider: string; label: string; kind: 'carrier' | 'voice_agent' | 'sandbox'; summary: string; capabilities: string[];
+  fields: TelephonyField[]; webhook: { scheme: string; setup: string };
+  configured: boolean; status: 'untested' | 'connected' | 'failed' | null; problem: string | null;
+  testedAt: string | null; syncedAt: string | null; updatedAt: string | null; updatedBy: string | null;
+  webhookUrl: string | null; numbers: number;
+};
+export type TelephonyNumber = { id: string; provider: string; e164: string; label: string | null; capabilities: string[]; queueId: string | null; campaignId: string | null; syncedAt: string };
+export type TelephonyEvent = { id: string; provider: string; receivedAt: string; outcome: 'accepted' | 'rejected'; reason: string | null; type: string | null; callRef: string | null; direction: 'inbound' | 'outbound' | null; from: string | null; to: string | null; status: string | null };
+export type TelephonyView = {
+  secretStorage: boolean; providers: TelephonyProviderView[]; numbers: TelephonyNumber[]; events: TelephonyEvent[];
+  targets: { queues: { id: string; name: string }[]; campaigns: { id: string; name: string; direction: 'inbound' | 'outbound'; status: string }[] };
+};
 // AI Layer (server/agents.ts). Instructions and usage come back only for admins.
 // An agent's ordered model list; a null model uses the model saved for that provider. The first that answers is used.
 export type AgentModel = { provider: LlmProvider; model: string | null };

@@ -1203,7 +1203,7 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access.</p>
             <p v-else-if="section === 'general'" class="subtitle">The workspace name and what its plan includes.</p>
             <p v-else-if="section === 'ai'" class="subtitle">{{ current.permissions.includes('ai_manage') ? 'Agents the Command Center can hand tasks to. They read only what the person asking may see.' : 'Agents the Command Center can hand your questions to. They read only what you can see.' }}</p>
-            <p v-else-if="section === 'integrations'" class="subtitle">Choose the language model behind the Command Center and the data providers enrichment can use. Keys are stored encrypted and never shown again.</p>
+            <p v-else-if="section === 'integrations'" class="subtitle">Choose the language model behind the Command Center, the data providers enrichment can use, and the telephony providers that carry calls. Keys are stored encrypted and never shown again.</p>
             <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. ' + (live.status === 'live' ? 'Updates live.' : 'Refreshes every 5 seconds.') }}</p>
             <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
             <p v-else-if="section === 'contacts'" class="subtitle">{{ people.length }} people · {{ people.filter((item) => item.doNotCall).length }} do not call</p>
