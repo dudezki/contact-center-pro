@@ -30,9 +30,12 @@ const THINKING_CHARS = 20_000;
 
 const clip = (value: string, size: number) => value.length > size ? value.slice(0, size - 1) + '…' : value;
 
+/** Finishes a running step; `id` is the step's id, for nesting an agent's steps under it with `child`. */
+export type Finish = ((status?: Exclude<StepStatus, 'running'>, detail?: string) => Step) & { readonly id: string };
+
 export interface Activity {
   /** Starts a step and returns a function that finishes it. */
-  start(kind: StepKind, label: string, detail?: string): (status?: Exclude<StepStatus, 'running'>, detail?: string) => Step;
+  start(kind: StepKind, label: string, detail?: string): Finish;
   /** Records a finished step, such as a note between tool calls. */
   note(label: string, detail?: string, kind?: StepKind): Step;
   thinking(text: string): void;
@@ -62,13 +65,13 @@ export function createActivity(send: (event: ActivityEvent) => void = () => {}):
     return {
       start(kind, label, detail) {
         const step = record(kind, label, 'running', detail);
-        return (status = 'done', finished) => {
+        return Object.assign((status: Exclude<StepStatus, 'running'> = 'done', finished?: string) => {
           step.status = status;
           step.endedAt = new Date().toISOString();
           if (finished) step.detail = clip(finished, DETAIL_CHARS);
           emit(step);
           return step;
-        };
+        }, { id: step.id });
       },
       note: (label, detail, kind = 'note') => record(kind, label, 'done', detail),
       thinking(text) {

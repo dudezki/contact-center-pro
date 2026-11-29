@@ -255,9 +255,33 @@ try {
   await staff.goto(origin + '/platform/grants');
   await staff.getByText('Your platform role does not allow this page.').waitFor();
   await staffContext.close();
+
+  // AI Layer: admins edit agents in a drawer; an agent-role member sees only the agents and tools they may use.
+  const aiContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const ai = await aiContext.newPage();
+  ai.on('pageerror', (error) => failures.push(error.message));
+  await login(ai, 'ns-admin');
+  await ai.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await ai.getByRole('link', { name: 'AI Layer' }).click();
+  await ai.getByRole('button', { name: 'Edit QA reviewer' }).click();
+  await ai.getByLabel('Instructions').waitFor();
+  assert.equal(await ai.getByRole('checkbox', { name: 'Quality', exact: true }).first().isChecked(), true);
+  await ai.keyboard.press('Escape');
+  await ai.getByRole('button', { name: 'New agent' }).waitFor();
+  await aiContext.close();
+  const aiPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', isMobile: true, hasTouch: true });
+  const aiAgent = await aiPhone.newPage();
+  await login(aiAgent, 'ns-agent');
+  await aiAgent.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await aiAgent.goto(aiAgent.url().replace(/\/command$/, '/ai'));
+  await aiAgent.getByText('Reads for you').first().waitFor();
+  assert.equal(await aiAgent.getByText('QA reviewer').count(), 0);
+  assert.equal(await aiAgent.getByRole('button', { name: 'New agent' }).count(), 0);
+  assert.ok(await aiAgent.evaluate(() => document.documentElement.scrollWidth <= 390));
+  await aiPhone.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, contact enrichment, and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, contact enrichment, the AI Layer page by role, and sign-out.');
 } finally {
   await browser.close();
 }

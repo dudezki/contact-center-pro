@@ -5,6 +5,10 @@
 // GET /log returns the requests it received, so tests can check which tools each role was offered.
 import { createServer } from 'node:http';
 
+// The AI Layer's hand-off tool takes input: the mock hands every task to the first agent it is offered.
+type Schema = { properties?: Record<string, { enum?: string[] }> };
+const mockInput = (schema?: Schema) => schema?.properties?.agent?.enum
+  ? { agent: schema.properties.agent.enum[0], task: 'Mock task: summarize what you can see.' } : {};
 type Block = { type: string; name?: string; content?: string; tool_use_id?: string };
 const log: unknown[] = [];
 const apolloLog: unknown[] = [];
@@ -48,10 +52,10 @@ createServer(async (req, res) => {
   log.push(body);
   const last = body.messages.at(-1);
   const results: Block[] = Array.isArray(last.content) ? last.content.filter((block: Block) => block.type === 'tool_result') : [];
-  const tools: { name: string }[] = body.tools ?? [];
+  const tools: { name: string; input_schema?: Schema }[] = body.tools ?? [];
   const message = (content: Record<string, unknown>[], stop: string) => {
     const value = { id: 'msg_mock_' + log.length, type: 'message', role: 'assistant', model: body.model, content,
-      stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } };
+      stop_reason: stop, stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 10 } };
     if (!body.stream) return send(200, value);
     // The same message as server-sent events, the way the Messages API streams it.
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -68,7 +72,7 @@ createServer(async (req, res) => {
         for (const part of String(block.text).match(/[\s\S]{1,12}/g) ?? []) event('content_block_delta', { index, delta: { type: 'text_delta', text: part } });
       } else {
         event('content_block_start', { index, content_block: { ...block, input: {} } });
-        event('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: '{}' } });
+        event('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input ?? {}) } });
       }
       event('content_block_stop', { index });
     });
@@ -85,7 +89,7 @@ createServer(async (req, res) => {
     .map((block: Block & { title?: string }) => block.type === 'image' ? 'an image' : `document ${block.title}`) : [];
   if (!results.length && tools.length && body.tool_choice?.type !== 'none') {
     return message([{ type: 'thinking', thinking: 'The person wants a briefing, so I will read each source first.', signature: 'mock' },
-      ...tools.map((tool, index) => ({ type: 'tool_use', id: `toolu_${log.length}_${index}`, name: tool.name, input: {} }))], 'tool_use');
+      ...tools.map((tool, index) => ({ type: 'tool_use', id: `toolu_${log.length}_${index}`, name: tool.name, input: mockInput(tool.input_schema) }))], 'tool_use');
   }
   return message([{ type: 'text', text: `**Checked ${results.length} sources.**${seen.length ? `\n\nAttachments: ${seen.join(', ')}.` : ''}\n\n- ${tools.map((tool) => tool.name).join('\n- ')}` }], 'end_turn');
 }).listen(port, '127.0.0.1');
@@ -102,12 +106,12 @@ async function completions(req: import('node:http').IncomingMessage, send: Send)
   const messages: { role: string }[] = body.messages;
   let results = 0;
   for (let index = messages.length - 1; index >= 0 && messages[index].role === 'tool'; index--) results++;
-  const tools: { function: { name: string } }[] = body.tools ?? [];
+  const tools: { function: { name: string; parameters?: Schema } }[] = body.tools ?? [];
   const reply = (message: unknown, finish: string) => send(200, { id: 'chatcmpl_' + log.length, object: 'chat.completion', model: body.model,
     choices: [{ index: 0, message, finish_reason: finish }] });
   if (!results && tools.length && body.tool_choice !== 'none') {
     return reply({ role: 'assistant', content: null, extra_content: { signature: 'mock' },
-      tool_calls: tools.map((tool, index) => ({ id: `call_${log.length}_${index}`, type: 'function', function: { name: tool.function.name, arguments: '{}' } })) }, 'tool_calls');
+      tool_calls: tools.map((tool, index) => ({ id: `call_${log.length}_${index}`, type: 'function', function: { name: tool.function.name, arguments: JSON.stringify(mockInput(tool.function.parameters)) } })) }, 'tool_calls');
   }
   return reply({ role: 'assistant', content: tools.length ? `**Checked ${results} sources.**\n\n- ${tools.map((tool) => tool.function.name).join('\n- ')}` : 'OK' }, 'stop');
 }

@@ -13,7 +13,8 @@ import { createActivity, type Activity } from './activity.ts';
 import { isImage, type StoredFile } from './files.ts';
 import { endpointUrl, type AssistantConfig } from './integrations.ts';
 
-export type ToolSpec = { name: string; description: string };
+// `parameters` is a JSON schema for tools that take input (the AI Layer's delegate tool). Data tools take none.
+export type ToolSpec = { name: string; description: string; parameters?: Record<string, unknown> };
 // `files` are the attachments of a question; `missing` names attachments no longer stored.
 export type Turn = { role: 'user' | 'assistant'; content: string; files?: StoredFile[]; missing?: string[] };
 export type Prompt = { stable: string; person: string };
@@ -21,11 +22,18 @@ export type ToolOutcome = { id: string; content: string; isError: boolean };
 export type Step =
   | { kind: 'answer'; text: string }
   | { kind: 'refusal' }
-  | { kind: 'tools'; calls: { id: string; name: string }[] };
+  | { kind: 'tools'; calls: ToolCall[] };
+export type ToolCall = { id: string; name: string; input: Record<string, unknown> };
+export type Usage = { input: number; output: number };
 export interface Chat {
   next(final: boolean): Promise<Step>;
   results(outcomes: ToolOutcome[]): void;
+  // Tokens used so far by this chat, as the provider reports them (zero when it reports none).
+  readonly usage: Usage;
 }
+
+const emptySchema = { type: 'object', properties: {}, required: [], additionalProperties: false };
+const asInput = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 // Why a provider call failed, without its message (which may echo request details).
 export class ProviderError extends Error {
@@ -95,10 +103,12 @@ function anthropicChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[
     ? { role: 'assistant', content: turn.content } : { role: 'user', content: anthropicContent(turn) });
   const definitions: Anthropic.Beta.BetaTool[] = tools.map((tool) => ({
     name: tool.name, description: tool.description, strict: true,
-    input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    input_schema: (tool.parameters ?? emptySchema) as Anthropic.Beta.BetaTool.InputSchema,
   }));
+  const usage: Usage = { input: 0, output: 0 };
   const system = [{ type: 'text' as const, text: prompt.stable, cache_control: { type: 'ephemeral' as const } }, { type: 'text' as const, text: prompt.person }];
   return {
+    usage,
     async next(final) {
       let response: Anthropic.Beta.BetaMessage;
       let streamed = '';
@@ -123,6 +133,8 @@ function anthropicChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[
       } catch (error) {
         throw anthropicError(error);
       }
+      usage.input += (response.usage?.input_tokens ?? 0) + (response.usage?.cache_read_input_tokens ?? 0) + (response.usage?.cache_creation_input_tokens ?? 0);
+      usage.output += response.usage?.output_tokens ?? 0;
       if (response.stop_reason === 'refusal') { if (streamed) activity.discard(); return { kind: 'refusal' }; }
       const text = response.content.flatMap((block) => block.type === 'text' ? [block.text] : []).join('').trim();
       if (response.stop_reason !== 'tool_use') return { kind: 'answer', text };
@@ -130,7 +142,7 @@ function anthropicChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[
       if (streamed) { activity.discard(); if (text) activity.note(text.length > 120 ? text.slice(0, 117) + '…' : text, text); }
       // Keep the assistant turn exactly as returned (thinking blocks included) for the next step.
       messages.push({ role: 'assistant', content: response.content });
-      return { kind: 'tools', calls: response.content.flatMap((block) => block.type === 'tool_use' ? [{ id: block.id, name: block.name }] : []) };
+      return { kind: 'tools', calls: response.content.flatMap((block) => block.type === 'tool_use' ? [{ id: block.id, name: block.name, input: asInput(block.input) }] : []) };
     },
     results(outcomes) {
       messages.push({ role: 'user', content: outcomes.map((item) => ({ type: 'tool_result' as const, tool_use_id: item.id, content: item.content, ...(item.isError ? { is_error: true } : {}) })) });
@@ -186,10 +198,10 @@ async function completion(config: AssistantConfig, body: Record<string, unknown>
   if (response.status === 429) throw new ProviderError('rate', 429);
   if (!response.ok) throw new ProviderError('failed', response.status);
   try {
-    const data = JSON.parse(text) as { choices?: { message?: CompatMessage; finish_reason?: string }[] };
+    const data = JSON.parse(text) as { choices?: { message?: CompatMessage; finish_reason?: string }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
     const choice = data.choices?.[0];
     if (!choice?.message) throw new Error('no choice');
-    return choice as { message: CompatMessage; finish_reason?: string };
+    return { ...choice, usage: data.usage } as { message: CompatMessage; finish_reason?: string; usage?: { prompt_tokens?: number; completion_tokens?: number } };
   } catch {
     throw new ProviderError('failed', response.status);
   }
@@ -214,16 +226,24 @@ function compatContent(config: AssistantConfig, turn: Turn): CompatMessage['cont
   return parts;
 }
 
+function parseArguments(value: string | undefined) {
+  try { return asInput(JSON.parse(value || '{}')); } catch { return {}; }
+}
+
 function compatChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], turns: Turn[], activity: Activity): Chat {
   const messages: CompatMessage[] = [{ role: 'system', content: `${prompt.stable}\n\n${prompt.person}` },
     ...turns.map((turn) => ({ role: turn.role, content: compatContent(config, turn) }))];
-  // The tools take no arguments, so no parameter schema is sent (some providers reject an empty object schema).
-  const definitions = tools.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description } }));
+  // Tools without arguments send no parameter schema (some providers reject an empty object schema).
+  const definitions = tools.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, ...(tool.parameters ? { parameters: tool.parameters } : {}) } }));
+  const usage: Usage = { input: 0, output: 0 };
   return {
+    usage,
     async next(final) {
       const choice = await completion(config, {
         messages, ...(definitions.length ? { tools: definitions, tool_choice: final ? 'none' : 'auto' } : {}),
       });
+      usage.input += choice.usage?.prompt_tokens ?? 0;
+      usage.output += choice.usage?.completion_tokens ?? 0;
       const message = choice.message;
       if (message.refusal || choice.finish_reason === 'content_filter') return { kind: 'refusal' };
       const calls = (message.tool_calls ?? []).filter((call) => call.type === 'function' && call.id && call.function?.name);
@@ -231,7 +251,7 @@ function compatChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], 
         if (typeof message.content === 'string' && message.content.trim()) activity.note(message.content.trim().slice(0, 120), message.content.trim());
         // Echo the assistant turn back unchanged: some providers attach state (such as thought signatures) to it.
         messages.push(message);
-        return { kind: 'tools', calls: calls.map((call) => ({ id: call.id, name: call.function.name })) };
+        return { kind: 'tools', calls: calls.map((call) => ({ id: call.id, name: call.function.name, input: parseArguments(call.function.arguments) })) };
       }
       const text = typeof message.content === 'string' ? message.content.trim() : '';
       activity.text(text);

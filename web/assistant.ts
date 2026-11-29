@@ -7,12 +7,12 @@
 // can show them from the server (the page's Content-Security-Policy allows no blob: or data: images). Answers
 // stream: the activity log, the reasoning summary and the answer text arrive while the assistant works.
 import { reactive } from 'vue';
-import { api, ApiError } from './api';
+import { api, ApiError, type Handoff } from './api';
 
 export type FileMeta = { id: string; name: string; type: string; size: number };
 export type Step = { id: string; kind: 'read' | 'file' | 'agent' | 'note' | 'error'; label: string; status: 'running' | 'done' | 'error';
   parent?: string | null; agent?: string; detail?: string; startedAt: string; endedAt?: string };
-export type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[]; files?: FileMeta[]; activity?: Step[]; thinking?: string };
+export type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[]; files?: FileMeta[]; activity?: Step[]; thinking?: string; handoffs?: Handoff[] };
 export type Attachment = { key: number; name: string; size: number; status: 'uploading' | 'ready' | 'failed'; file?: FileMeta; problem?: string };
 export type Live = { steps: Step[]; thinking: string; text: string; startedAt: number };
 
@@ -60,7 +60,7 @@ export async function loadStatus() {
   }
 }
 
-type Done = { reply: string; sources: string[]; chatId: string | null; activity?: Step[]; thinking?: string };
+type Done = { reply: string; sources: string[]; chatId: string | null; activity?: Step[]; thinking?: string; handoffs?: Handoff[] };
 type Event = { type: 'step'; step: Step } | { type: 'thinking' | 'text'; text: string } | { type: 'discard' }
   | ({ type: 'done' } & Done) | { type: 'error'; code: string };
 
@@ -128,7 +128,8 @@ export async function send(text = assistant.draft) {
     const answer = (response.headers.get('content-type') ?? '').includes('ndjson') ? await stream(response, live) : await response.json() as Done;
     if (signal.aborted || tenant !== assistant.tenant) return false;
     assistant.turns.push({ role: 'assistant', content: answer.reply, sources: answer.sources,
-      ...(answer.activity?.length ? { activity: answer.activity } : {}), ...(answer.thinking ? { thinking: answer.thinking } : {}) });
+      ...(answer.activity?.length ? { activity: answer.activity } : {}), ...(answer.thinking ? { thinking: answer.thinking } : {}),
+      ...(answer.handoffs?.length ? { handoffs: answer.handoffs } : {}) });
     if (answer.chatId) assistant.chatId = answer.chatId;
     if (assistant.chatsLoaded) void loadChats();
     return true;

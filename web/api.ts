@@ -83,6 +83,26 @@ export type DataSource = {
   hasKey: boolean; keyHint: string | null; updatedAt: string | null;
 };
 export type DataSourcesView = { canConfigure: boolean; secretStorage: boolean; sources: DataSource[] };
+// AI Layer (server/agents.ts). Instructions and usage come back only for admins.
+export type AiAgent = {
+  id: string; slug: string; name: string; purpose: string; instructions?: string; tools: string[]; allowedRoles: string[];
+  canDelegate: boolean; provider: LlmProvider | null; active: boolean; version: number; updatedAt: string;
+  yourTools: string[]; usage?: { runs: number; tokens: number };
+};
+export type AiLayerView = {
+  canManage: boolean;
+  catalog: { name: string; label: string; description: string; yours: boolean }[];
+  roles: string[];
+  providers: { provider: LlmProvider; label: string; model: string }[];
+  limits: { dailyTokenCap: number; usedToday: number | null };
+  command: { runs: number; tokens: number } | null;
+  agents: AiAgent[];
+};
+// One agent hand-off inside a Command Center answer: a sub-thread of the chat.
+export type Handoff = {
+  id: string; parent: string | null; agent: string; agentName: string; task: string;
+  status: 'done' | 'failed'; reply: string; sources: string[]; tokens: number; durationMs: number;
+};
 
 // Quick view: profile pages opened by slug, and drawers for summarized rows opened by id.
 export type EnrichmentField = 'email' | 'company' | 'title' | 'location' | 'industry' | 'company_size' | 'linkedin_url' | 'website';

@@ -30,6 +30,8 @@ const { rows: [{ users }] } = await db.query('SELECT count(*)::int AS users FROM
 if (users) {
   const added = await (await import('./seed-data-hub.ts')).seedDataHub(db);
   if (added) console.log(`vercel-db: added ${added} sample Data Hub records.`);
+  const agents = await (await import('./seed-ai-agents.ts')).seedAiAgents(db);
+  if (agents) console.log(`vercel-db: added ${agents} sample AI Layer agents.`);
 }
 await db.end();
 if (users === 0) {
