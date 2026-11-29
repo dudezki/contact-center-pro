@@ -109,7 +109,7 @@ was gathered. Live step-by-step progress over the same request is the Command Ce
 The profile uses the contact record layout (`.contact-profile`): basic details on the left (status, who can use it,
 models, voice, slug, last change, 30-day usage), the activity log in the middle, and connections on the right (data
 tools, voice role and backend, campaigns that use it for calls, agents it hands tasks to and gets tasks from).
-Admins get tabs in the middle for Instructions, Voice and simulator, and Usage by day. On phones the columns stack.
+Admins get tabs in the middle for Instructions, Voice and Usage by day, and the simulator (Type or Talk, as a caller or as the person the agent rings) is pinned at the top of the center column (`web/AgentSimulator.vue`). On phones the columns stack.
 
 The activity log reads `dashboard.ai_layer_agent_events` (migration 023, append only, tenant RLS) and, for admins,
 the agent's voice sessions (test and phone calls). Events: created, edited (field names and version, never the

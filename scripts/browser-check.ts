@@ -311,6 +311,11 @@ try {
   await ai.getByText('Change it with Edit agent.').waitFor();
   await ai.getByRole('tab', { name: /^Usage/ }).click();
   await ai.getByRole('tab', { name: /^Activity/ }).click();
+  // The simulator is pinned at the top of the center column; with voice off it points to the Voice tab.
+  await ai.getByRole('heading', { name: 'Simulator' }).waitFor();
+  await ai.getByRole('button', { name: 'Set up voice' }).click();
+  await ai.getByLabel('Introduces itself as').waitFor();
+  await ai.getByRole('tab', { name: /^Activity/ }).click();
   if (shots) { await ai.waitForTimeout(400); await ai.screenshot({ path: shots + '/agent-profile.png' }); }
   await ai.getByRole('button', { name: 'Edit agent' }).click();
   await ai.getByLabel('Instructions').waitFor();
@@ -334,6 +339,7 @@ try {
   assert.equal(await aiAgent.getByRole('button', { name: 'Delete' }).count(), 0);
   await aiAgent.getByText('You can use it in the Command Center.').waitFor();
   assert.equal(await aiAgent.getByRole('tab', { name: /^Instructions/ }).count(), 0);
+  assert.equal(await aiAgent.getByRole('heading', { name: 'Simulator' }).count(), 0);
   await aiAgent.getByRole('heading', { name: 'Reads for you' }).waitFor();
   assert.ok(await aiAgent.evaluate(() => document.documentElement.scrollWidth <= 390));
   await aiPhone.close();

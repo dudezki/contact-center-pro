@@ -1673,3 +1673,14 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .agent-profile .small-note { display: block; font-size: 12px; font-weight: 400; }
 .agent-profile .record-feed .agent-instructions { margin-top: 0; max-width: none; }
 li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transparent; color: var(--violet); }
+/* The simulator pinned at the top of the agent profile's center column. */
+.pinned-sim { gap: 8px; max-width: none; }
+.sim-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sim-bar .record-label { margin: 0 4px 0 0; }
+.sim-bar .sim-hide { margin-left: auto; }
+.pinned-sim .test-call-log { max-height: 200px; }
+.pinned-sim .test-call-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pinned-sim .hint { margin: 0; }
+.sim-off { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.record-access { display: grid; gap: 12px; align-content: start; }
+.record-access .access-line { color: var(--muted); }

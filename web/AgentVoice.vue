@@ -1,14 +1,14 @@
 <script setup lang="ts">
-// An AI Layer agent's Voice section (admins): its standard voice profile (cc.voice-agent/v1), which directions it
-// takes calls in, and a simulator to talk to it by typing or by voice in the browser before any campaign uses it.
+// An AI Layer agent's Voice section (admins): its standard voice profile (cc.voice-agent/v1) and which directions it
+// takes calls in. The simulator that tries the saved profile is pinned in the profile's header (AgentSimulator.vue).
 // The server validates the profile and checks the version on save (server/voice.ts, server/voice-profile.ts).
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import Icon from './Icon.vue';
-import TestCall from './TestCall.vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type AgentVoiceView, type VoiceDirection, type VoiceProfile } from './api';
 
 const props = defineProps<{ tenant: string; agentId: string; agentName: string }>();
+// saved: the simulator reloads the profile it uses. dirty: it warns that unsaved edits are not simulated yet.
+const emit = defineEmits<{ saved: []; dirty: [value: boolean] }>();
 
 const base = `/api/tenants/${props.tenant}/ai-agents/${props.agentId}/voice`;
 const view = ref<AgentVoiceView>();
@@ -29,6 +29,7 @@ async function load() {
   try { show(await api<AgentVoiceView>(base)); problem.value = ''; } catch (reason) { problem.value = describe(reason); }
 }
 const dirty = computed(() => !!view.value && (direction.value !== (view.value.direction ?? '') || JSON.stringify(profile.value) !== JSON.stringify(view.value.profile)));
+watch(dirty, (value) => emit('dirty', value));
 const takes = (call: 'inbound' | 'outbound') => direction.value === 'both' || direction.value === call;
 
 const directionOptions: SelectOption[] = [
@@ -52,43 +53,10 @@ async function save() {
   try {
     show(await api<AgentVoiceView>(base, 'PUT', { direction: direction.value || null, profile: profile.value, version: view.value.version }));
     notice.value = 'Voice profile saved. New calls and simulations use it.';
+    emit('saved');
   } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
 }
 function discard() { if (view.value) show(view.value); }
-
-// ---- Simulator ----
-type Turn = { role: 'user' | 'assistant'; content: string };
-const savedDirections = computed(() => {
-  const saved = view.value?.direction;
-  return saved === 'both' ? ['inbound', 'outbound'] as const : saved ? [saved] as const : [] as const;
-});
-const simDirection = ref<'inbound' | 'outbound'>('inbound');
-watch(savedDirections, (list) => { if (list.length && !list.includes(simDirection.value as never)) simDirection.value = list[0]!; }, { immediate: true });
-const mode = ref<'type' | 'talk'>('type');
-const turns = ref<Turn[]>([]);
-const draft = ref('');
-const thinking = ref(false);
-const simProblem = ref('');
-const log = ref<HTMLElement>();
-const simulating = computed(() => turns.value.length > 0);
-
-async function exchange(next: Turn[]) {
-  thinking.value = true; simProblem.value = '';
-  try {
-    const { reply } = await api<{ reply: string }>(`${base}/simulate`, 'POST', { direction: simDirection.value, turns: next });
-    turns.value = [...next, { role: 'assistant', content: reply }];
-    await nextTick();
-    log.value?.lastElementChild?.scrollIntoView({ block: 'end' });
-  } catch (reason) { simProblem.value = describe(reason); } finally { thinking.value = false; }
-}
-function startTyped() { turns.value = []; void exchange([]); }
-function send() {
-  const text = draft.value.trim();
-  if (!text || thinking.value || turns.value.length >= 39) return;
-  draft.value = '';
-  void exchange([...turns.value, { role: 'user', content: text }]);
-}
-watch(simDirection, () => { turns.value = []; simProblem.value = ''; });
 
 onMounted(load);
 </script>
@@ -147,37 +115,4 @@ onMounted(load);
     </div>
   </form>
 
-  <section v-if="view && savedDirections.length" class="agent-simulator section-gap" aria-labelledby="agent-simulator">
-    <div class="block-head"><h2 id="agent-simulator">Simulator</h2><span>talk to {{ view.profile.identity.name }} before a campaign uses it</span></div>
-    <div class="simulator-controls">
-      <div class="filters quality-tabs" role="tablist" aria-label="Simulator mode">
-        <button type="button" class="filter" role="tab" :aria-selected="mode === 'type'" @click="mode = 'type'">Type</button>
-        <button type="button" class="filter" role="tab" :aria-selected="mode === 'talk'" @click="mode = 'talk'">Talk</button>
-      </div>
-      <div v-if="savedDirections.length > 1" class="filters quality-tabs" role="tablist" aria-label="Call direction">
-        <button v-for="item in savedDirections" :key="item" type="button" class="filter" role="tab" :aria-selected="simDirection === item" @click="simDirection = item">{{ item === 'inbound' ? 'They call' : 'Agent calls' }}</button>
-      </div>
-    </div>
-    <p v-if="dirty" class="hint warn">Save the voice profile first: the simulator uses the saved version.</p>
-
-    <div v-if="mode === 'type'" class="test-call simulator-text">
-      <div class="test-call-head">
-        <div><h3>Typed call</h3><p class="hint">{{ simDirection === 'inbound' ? 'You are the caller.' : 'You are the person the agent rings.' }} Uses the agent's AI Layer model and counts toward the daily AI budget.</p></div>
-        <div class="test-call-actions"><button class="primary small" type="button" :disabled="thinking || dirty" @click="startTyped">{{ simulating ? 'Start over' : 'Start' }}</button></div>
-      </div>
-      <p v-if="simProblem" class="hint warn" role="alert">{{ simProblem }}</p>
-      <ol v-if="turns.length" ref="log" class="test-call-log barge-transcript" aria-live="polite" aria-label="Simulated transcript">
-        <li v-for="(turn, index) in turns" :key="index" :class="turn.role === 'assistant' ? 'line-agent' : 'line-caller'">
-          <p class="line-who">{{ turn.role === 'assistant' ? view.profile.identity.name : 'You' }}</p>
-          <p class="line-text">{{ turn.content }}</p>
-        </li>
-      </ol>
-      <form v-if="simulating" class="simulator-input" @submit.prevent="send">
-        <input v-model="draft" maxlength="2000" :placeholder="thinking ? `${view.profile.identity.name} is replying…` : 'Say something…'" :disabled="thinking" aria-label="Your reply">
-        <button class="primary small" type="submit" :disabled="thinking || !draft.trim()"><Icon name="arrow" />Send</button>
-      </form>
-    </div>
-    <TestCall v-else :endpoint="`${base}/test`" :body="{ direction: simDirection }" :unsaved="dirty" :agent="view.profile.identity.name"
-      title="Voice call" :intro="simDirection === 'inbound' ? `Call ${view.profile.identity.name} from your browser, as a caller would.` : `${view.profile.identity.name} calls you in the browser and opens the call.`" />
-  </section>
 </template>
