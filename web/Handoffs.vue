@@ -20,6 +20,7 @@ const seconds = (ms: number) => ms < 1000 ? '<1s' : `${Math.round(ms / 1000)}s`;
           <span class="cc-handoff-meta">{{ seconds(item.durationMs) }}<template v-if="item.sources.length"> · {{ item.sources.join(', ') }}</template></span></summary>
         <div class="cc-handoff-body">
           <p class="cc-handoff-task"><span class="sr-only">Task: </span>{{ item.task }}</p>
+          <p v-if="item.model" class="cc-handoff-model">{{ item.model }}<template v-if="item.skipped?.length"> · after {{ item.skipped.join(', ') }} failed</template></p>
           <Handoffs :handoffs="handoffs" :parent="item.id" />
           <!-- render() escapes all text before adding its own tags. -->
           <div class="cc-text" v-html="render(item.reply)"></div>

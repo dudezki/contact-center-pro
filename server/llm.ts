@@ -12,6 +12,7 @@ import { HttpError } from './db.ts';
 import { createActivity, type Activity } from './activity.ts';
 import { isImage, type StoredFile } from './files.ts';
 import { endpointUrl, type AssistantConfig } from './integrations.ts';
+import { pathNumber } from './providers.ts';
 
 // `parameters` is a JSON schema for tools that take input (the AI Layer's delegate tool). Data tools take none.
 export type ToolSpec = { name: string; description: string; parameters?: Record<string, unknown> };
@@ -68,13 +69,17 @@ const RESPONSE_BYTES = 2_000_000;
 
 // Claude Opus 5.5 and Sonnet 5.5 take the server-side refusal fallback; Haiku 5.5 has none.
 const withFallback = new Set(['claude-opus-5-5', 'claude-sonnet-5-5']);
-let platformClient: Anthropic | undefined;
-
+// The client follows the registry definition (server/providers.ts): base URL, static headers and query, and whether
+// the key goes in x-api-key or as a bearer token. ANTHROPIC_BASE_URL still wins, so tests run against a stand-in.
+// Every request gets its own client, so one workspace's key is never used for another.
 function anthropicClient(config: AssistantConfig) {
-  // ANTHROPIC_BASE_URL is honored by the SDK, which lets tests run against a local stand-in.
-  // A workspace's own key gets its own client, so one workspace's key is never used for another.
-  if (config.source === 'platform') return platformClient ??= new Anthropic({ timeout: TIMEOUT_MS, maxRetries: 1 });
-  return new Anthropic({ apiKey: config.apiKey, authToken: null, timeout: TIMEOUT_MS, maxRetries: 1 });
+  const definition = config.definition;
+  const bearer = definition.auth.type === 'bearer';
+  return new Anthropic({
+    apiKey: bearer ? null : config.apiKey ?? null, authToken: bearer ? config.apiKey ?? null : null,
+    baseURL: process.env.ANTHROPIC_BASE_URL ?? definition.baseUrl ?? undefined,
+    defaultHeaders: definition.headers, defaultQuery: definition.query, timeout: TIMEOUT_MS, maxRetries: 1,
+  });
 }
 
 function anthropicError(error: unknown): ProviderError {
@@ -114,6 +119,8 @@ function anthropicChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[
       let streamed = '';
       try {
         const stream = client.beta.messages.stream({
+          // Extra parameters from the provider's definition first, so the ones the server sets always win.
+          ...(config.definition.body as object),
           model: config.model,
           max_tokens: 16000,
           ...(withFallback.has(config.model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
@@ -150,16 +157,29 @@ function anthropicChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[
   };
 }
 
-// ---- OpenAI-compatible (OpenAI, Google AI, Ollama) -------------------------------------------------------------
+// ---- OpenAI-compatible (OpenAI, Google AI, Azure OpenAI, Ollama and any registry provider in that format) -------------------------------------------------------------
 
-async function baseUrl(config: AssistantConfig) {
-  if (config.provider === 'openai') return process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1';
-  if (config.provider === 'google') return process.env.GOOGLE_AI_BASE_URL ?? 'https://generativelanguage.googleapis.com/v1beta/openai';
-  // Checked again on every request: the name may resolve somewhere else than when it was saved.
-  try { return (await endpointUrl(config.endpoint)) + '/v1'; } catch (error) {
+// The request URL from the provider's definition. A fixed base URL and a workspace endpoint are both checked
+// again before every request, since a name may resolve somewhere else than when it was saved.
+// OPENAI_BASE_URL and GOOGLE_AI_BASE_URL override the built-ins for local checks against a stand-in.
+async function requestUrl(config: AssistantConfig) {
+  const definition = config.definition;
+  const override = config.provider === 'openai' ? process.env.OPENAI_BASE_URL : config.provider === 'google' ? process.env.GOOGLE_AI_BASE_URL : undefined;
+  let base: string;
+  try {
+    base = override ?? (definition.endpoint === 'tenant' ? await endpointUrl(config.endpoint) : await endpointUrl(definition.baseUrl, true));
+  } catch (error) {
     if (error instanceof HttpError) throw new ProviderError('unreachable');
     throw error;
   }
+  const query = new URLSearchParams(definition.query).toString();
+  return base + definition.path.replaceAll('{model}', encodeURIComponent(config.model)) + (query ? '?' + query : '');
+}
+
+function authHeaders(config: AssistantConfig): Record<string, string> {
+  const { auth } = config.definition;
+  if (!config.apiKey || auth.type === 'none') return {};
+  return auth.type === 'bearer' ? { authorization: `Bearer ${config.apiKey}` } : { [auth.header!]: config.apiKey };
 }
 
 async function readCapped(response: Response) {
@@ -181,13 +201,14 @@ type CompatMessage = { role: string; content?: string | unknown[] | null; refusa
   tool_calls?: { id: string; type: string; function: { name: string; arguments?: string } }[]; [key: string]: unknown };
 
 async function completion(config: AssistantConfig, body: Record<string, unknown>) {
-  const url = (await baseUrl(config)) + '/chat/completions';
+  const url = await requestUrl(config);
+  const definition = config.definition;
   let response: Response;
   try {
     response = await fetch(url, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { 'content-type': 'application/json', ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) },
-      body: JSON.stringify({ model: config.model, ...body }),
+      headers: { ...definition.headers, 'content-type': 'application/json', ...authHeaders(config) },
+      body: JSON.stringify({ ...definition.body, ...(definition.modelInBody ? { model: config.model } : {}), ...body }),
     });
   } catch {
     throw new ProviderError('unreachable');
@@ -201,7 +222,10 @@ async function completion(config: AssistantConfig, body: Record<string, unknown>
     const data = JSON.parse(text) as { choices?: { message?: CompatMessage; finish_reason?: string }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
     const choice = data.choices?.[0];
     if (!choice?.message) throw new Error('no choice');
-    return { ...choice, usage: data.usage } as { message: CompatMessage; finish_reason?: string; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+    // Token counts where the definition says the provider reports them, else the usual place.
+    const usage = { prompt_tokens: pathNumber(data, definition.usage.input) ?? data.usage?.prompt_tokens,
+      completion_tokens: pathNumber(data, definition.usage.output) ?? data.usage?.completion_tokens };
+    return { ...choice, usage } as { message: CompatMessage; finish_reason?: string; usage?: { prompt_tokens?: number; completion_tokens?: number } };
   } catch {
     throw new ProviderError('failed', response.status);
   }
@@ -217,7 +241,7 @@ function compatContent(config: AssistantConfig, turn: Turn): CompatMessage['cont
     const url = () => `data:${file.type};base64,${file.data.toString('base64')}`;
     if (isImage(file.type)) parts.push({ type: 'image_url', image_url: { url: url() } });
     else if (file.type === 'application/pdf') {
-      if (config.provider === 'openai') parts.push({ type: 'file', file: { filename: file.name, file_data: url() } });
+      if (config.definition.pdfInput) parts.push({ type: 'file', file: { filename: file.name, file_data: url() } });
       else unread.push(file.name);
     } else parts.push({ type: 'text', text: `Contents of the attached file "${file.name}":\n${fileText(file)}` });
   }
@@ -264,7 +288,7 @@ function compatChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], 
 }
 
 export function startChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], turns: Turn[], activity: Activity = createActivity()): Chat {
-  return config.provider === 'anthropic' ? anthropicChat(config, prompt, tools, turns, activity) : compatChat(config, prompt, tools, turns, activity);
+  return config.definition.format === 'anthropic-messages' ? anthropicChat(config, prompt, tools, turns, activity) : compatChat(config, prompt, tools, turns, activity);
 }
 
 // A connection test: one short request with no tools and no workspace data.

@@ -1,0 +1,79 @@
+# Model providers
+
+The language model platforms the product can call (Anthropic, OpenAI, Google AI, Microsoft Azure OpenAI, Ollama,
+and any other that speaks one of the two supported protocols) are rows in a registry, not code. When a platform
+changes its endpoint, its API version or a header, a platform admin changes the provider's definition in the
+Platform console and every workspace uses it from its next request, with no deploy.
+
+- Tables: `dashboard.model_providers` (key, label, on or off, current version) and
+  `dashboard.model_provider_versions` (every saved definition, with a note, who saved it and when). Migration
+  016 adds them and seeds the five built-in providers as version 1.
+- Code: `server/providers.ts` (validation, versions, platform API, platform usage), `server/llm.ts` (the two
+  wire protocols, driven by the definition), `server/integrations.ts` (workspace keys and endpoints).
+- Page: Platform console, Model providers (`/platform/models`), for the `platform_admin` grant.
+
+## Definition
+
+A definition is JSON, at most 12 KB. It holds no credentials: each workspace's key stays encrypted in
+`tenant_integrations` (docs/10-tenant-settings.md).
+
+| Field | Meaning |
+| --- | --- |
+| `format` | `anthropic-messages` or `openai-chat`: which of the two built-in protocols to speak. Message, tool and file translation for each lives in server/llm.ts. |
+| `endpoint` | `fixed`: everyone calls `baseUrl`. `tenant`: each workspace enters its own server or resource address. |
+| `baseUrl` | For `fixed`. Public HTTPS only, checked when saved and again before every request. |
+| `path` | Appended to the base URL. `{model}` is replaced with the model, for providers such as Azure OpenAI that put the deployment in the path. The Anthropic format ignores it (its SDK sets the path). |
+| `query` | Query parameters, such as Azure's `api-version`. |
+| `auth` | `{ "type": "bearer" }`, `{ "type": "header", "header": "api-key" }` or `{ "type": "none" }`: how the workspace's key is sent. |
+| `headers` | Extra static headers. Credentials and transport headers (`Authorization`, `Cookie`, `Host`, `x-api-key`, `api-key`, …) are refused. |
+| `body` | Extra request parameters, such as `{ "temperature": 0.2 }`. Keys the server sets (`model`, `messages`, `tools`, `tool_choice`, `system`, `stream`, `max_tokens`, …) are refused. |
+| `modelInBody` | Whether `model` goes in the request body (false for Azure, where the deployment is in the path). |
+| `keyRequired` | Whether a workspace must save a key. |
+| `models` | A fixed list workspaces choose from, or `null` for any name the provider accepts. |
+| `suggestedModel` | Shown as the example in Settings, Integrations. |
+| `pdfInput` | Whether PDF attachments are sent to the model or described as unreadable. |
+| `usage` | Dot paths to token counts when a provider reports them somewhere unusual, such as `{ "input": "meta.tokens.in" }`. |
+
+Environment overrides for local checks still apply: `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_AI_BASE_URL`,
+and `ALLOW_PRIVATE_LLM_ENDPOINTS=1` (loopback and private addresses, for the check script only).
+
+## Versions, rollback, on and off
+
+- Every save is a new version and becomes current. A save names the version it was based on, so two admins
+  editing at once get `provider_changed` instead of overwriting each other.
+- Restore makes an older version current again.
+- Turning a provider off hides it from Settings, Integrations; workspaces using it answer with the platform
+  default, and agents skip it in their model lists. Turning it on restores both.
+- A new key creates a new provider, which workspaces can set up straight away.
+- Every change is audited (`model_provider.create`, `.update`, `.rollback`, `.enable`, `.disable`, `.test`).
+
+## Test
+
+The editor's Test sends one short message with no tools and no workspace data, using the definition as it is in
+the editor (saved or not) and a model, address and key typed for the test. None of them is stored. The result is
+connected, rejected key, rejected model, rate limited or no answer.
+
+## Usage
+
+`dashboard.ai_layer_usage` records tokens per day, workspace, agent (or the Command Center), provider, model and
+person. Workspace admins see their own on the AI Layer page (by agent, by model, by person); platform admins see
+30-day totals across workspaces by workspace, by provider and model, and by day at `/platform/usage`. Only counts
+are kept, never questions or answers. Prices per model, and so costs, come later.
+
+## API (platform_admin only)
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/platform/model-providers` | Providers with their current definition, version count and how many workspaces use each |
+| `GET /api/platform/model-providers/:key` | The provider and its last 50 versions |
+| `PUT /api/platform/model-providers/:key` | `{ label, definition, note?, expectedVersion? }`: create, or save a new version |
+| `POST /api/platform/model-providers/:key/rollback` | `{ version }` |
+| `PUT /api/platform/model-providers/:key/active` | `{ active }` |
+| `POST /api/platform/model-providers/:key/test` | `{ definition?, model, endpoint?, apiKey? }` → `{ ok, problem }` |
+| `GET /api/platform/ai-usage` | 30-day totals by workspace, by provider and model, and by day |
+
+## Why not LangChain
+
+The server needs two wire protocols, a tool loop that runs every tool as the person asking, and usage counts it
+controls. Each of those is a few hundred lines here, with no framework between the permission model and the
+provider, and new providers are data rather than new dependencies.

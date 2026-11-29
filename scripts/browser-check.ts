@@ -265,6 +265,26 @@ try {
   await staff.getByText('Your platform role does not allow this page.').waitFor();
   await staffContext.close();
 
+  // Platform admins edit model provider definitions as versioned JSON and see usage across workspaces.
+  const modelsContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const models = await modelsContext.newPage();
+  models.on('pageerror', (error) => failures.push(error.message));
+  await login(models, 'platform-admin');
+  await models.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await models.getByRole('navigation', { name: 'Platform' }).getByRole('link', { name: 'Model providers' }).click();
+  await models.getByRole('heading', { name: 'Model providers', level: 1 }).waitFor();
+  await models.getByRole('button', { name: 'Edit Microsoft Azure OpenAI' }).click();
+  await models.getByLabel('Definition').waitFor();
+  assert.match(await models.getByLabel('Definition').inputValue(), /"api-version"/);
+  await models.getByRole('button', { name: 'Run test' }).waitFor();
+  await models.getByText('Version 1', { exact: true }).waitFor();
+  if (shots) { await models.waitForTimeout(400); await models.screenshot({ path: shots + '/model-providers.png' }); }
+  await models.keyboard.press('Escape');
+  await models.goto(origin + '/platform/usage');
+  await models.getByRole('heading', { name: 'AI usage', level: 1 }).waitFor();
+  await models.getByRole('heading', { name: 'By workspace' }).waitFor();
+  await modelsContext.close();
+
   // AI Layer: admins edit agents in a drawer; an agent-role member sees only the agents and tools they may use.
   const aiContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   const ai = await aiContext.newPage();
@@ -274,6 +294,8 @@ try {
   await ai.getByRole('link', { name: 'AI Layer' }).click();
   await ai.getByRole('button', { name: 'Edit QA reviewer' }).click();
   await ai.getByLabel('Instructions').waitFor();
+  // Models come from Settings, Integrations; none are saved on a fresh database, so the agent uses the default.
+  await ai.getByText('Set up a provider in Settings, Integrations to choose models here.').waitFor();
   assert.equal(await ai.getByRole('checkbox', { name: 'Quality', exact: true }).first().isChecked(), true);
   await ai.keyboard.press('Escape');
   await ai.getByRole('button', { name: 'New agent' }).waitFor();
@@ -304,7 +326,7 @@ try {
   await aiPhone.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, contact enrichment, the AI Layer page by role, and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the AI Layer page by role, and sign-out.');
 } finally {
   await browser.close();
 }

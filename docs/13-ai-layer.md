@@ -15,7 +15,7 @@ Code: `server/agents.ts` (API and runtime), the hand-off tool in `server/assista
 | Instructions | Up to 8,000 characters from the admin: how the agent works and what its answers look like. |
 | Data tools | Picked from the Command Center's read-only catalog (overview, conversations, call floor, campaigns, contacts, prospecting, leads, quality, team performance). |
 | Who can use it | Roles that may invoke it. None ticked means every role. |
-| Model | One of the workspace's saved providers, or the Command Center's own. If the provider is later removed, the agent falls back to the Command Center's. |
+| Models | An ordered list of up to 4 `{ provider, model }` from the workspace's saved providers (a blank model uses the one saved in Settings, Integrations). The first is used; if it fails on its first request (down, rate limited, rejected key or model) the next takes over. An entry whose provider is removed or turned off is skipped. An empty list, or none left, uses the Command Center's own. |
 | Can hand tasks to other agents | Lets the agent call other agents itself. |
 | Active | Off means the Command Center never offers it. |
 
@@ -51,13 +51,15 @@ An agent has no access of its own. It always acts as the person who asked:
 
 1. The Command Center's model gets a `delegate_to_agent` tool with an `agent` (enum of the slugs this person may
    invoke) and a `task` in plain words.
-2. Each hand-off runs the agent's own tool loop (up to 6 steps) with its instructions and provider. Hand-offs in
+2. Each hand-off runs the agent's own tool loop (up to 6 steps) with its instructions, on the first of its models
+   that answers. Once an agent has started on a model it stays on it, so no tool call or hand-off runs twice. Hand-offs in
    one turn run in parallel, alongside that turn's data tools.
 3. The agent's reply goes back to the Command Center as a tool result, which its prompt treats as data. The
    Command Center writes the answer.
 4. An agent set up to hand off may call other agents: at most 2 levels below the Command Center, never an agent
    already in the chain.
-5. The answer carries `handoffs` (agent, task, status, reply, sources, tokens, duration, parent hand-off), and
+5. The answer carries `handoffs` (agent, task, status, reply, sources, tokens, duration, parent hand-off, the
+   model that answered and any skipped first), and
    the saved chat turn keeps them, so the chat shows each as a collapsible sub-thread, nested when an agent called
    another, also after reopening the chat from history.
 
@@ -68,7 +70,10 @@ An agent has no access of its own. It always acts as the person who asked:
   the Command Center and all agents in `dashboard.ai_layer_usage`. From 90% of the cap no agents are offered; at
   the cap the Command Center answers in basic mode and says why.
 - The per-person rate limit (10 questions a minute) still applies.
-- The page shows each agent's runs and tokens for the last 30 days, and today's total against the cap.
+- Usage is recorded per day, agent, provider, model and person. Admins see each agent's runs and tokens, today's
+  total against the cap, and 30-day tables by model and by person. Platform admins see totals across workspaces
+  (Platform console, AI usage). Rows from before this was tracked show as "Before per-model tracking".
+- Costs are not shown yet: they need a price per million tokens per model on the Model providers page.
 
 ## Timeouts
 

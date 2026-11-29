@@ -19,7 +19,8 @@ import { ask, assistantStatus, deleteChat, listChats, readChat, tools as dataToo
 import { agentProfile, createAgent, deleteAgent, listAgents, saveAiSettings, updateAgent } from './agents.ts';
 import { createActivity, type ActivityEvent } from './activity.ts';
 import { deleteFile, serveFile, uploadFile } from './files.ts';
-import { chooseAssistant, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
+import { chooseAssistant, draftConfig, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
+import { listProviders, platformUsage, providerVersions, rollbackProvider, saveProvider, setProviderActive } from './providers.ts';
 import { probe, ProviderError } from './llm.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
@@ -139,7 +140,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     });
   }
 
-  const testPath = /^\/api\/tenants\/([^/]+)\/integrations\/([a-z]+)\/test$/.exec(path);
+  const testPath = /^\/api\/tenants\/([^/]+)\/integrations\/([a-z0-9-]+)\/test$/.exec(path);
   if (testPath && method === 'POST') {
     // A connection test calls the provider, so like the assistant it holds no transaction while it waits.
     const actor = await transaction((db) => authenticate(db, session));
@@ -151,6 +152,18 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       }
       throw error;
     });
+    try {
+      return { ok: await probe(config), problem: null };
+    } catch (error) {
+      if (!(error instanceof ProviderError)) throw error;
+      return { ok: false, problem: error.kind };
+    }
+  }
+
+  const providerTest = /^\/api\/platform\/model-providers\/([a-z0-9-]{1,40})\/test$/.exec(path);
+  if (providerTest && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    const config = await transaction((db) => draftConfig(db, actor, providerTest[1], body, correlation));
     try {
       return { ok: await probe(config), problem: null };
     } catch (error) {
@@ -188,6 +201,16 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       return (await db.query(`SELECT t.id,t.display_name AS "displayName",s.plan_key AS plan,s.status,
         coalesce(s.revision,0) AS revision FROM dashboard.tenants t
         LEFT JOIN dashboard.subscriptions s ON s.tenant_id=t.id ORDER BY t.display_name`)).rows;
+    }
+    if (method === 'GET' && path === '/api/platform/model-providers') return listProviders(db, actor);
+    if (method === 'GET' && path === '/api/platform/ai-usage') return platformUsage(db, actor);
+    const providerPath = /^\/api\/platform\/model-providers\/([a-z0-9-]{1,40})(?:\/(rollback|active))?$/.exec(path);
+    if (providerPath) {
+      const [, key, action] = providerPath;
+      if (method === 'GET' && !action) return providerVersions(db, actor, key);
+      if (method === 'PUT' && !action) return saveProvider(db, actor, key, body, correlation);
+      if (method === 'POST' && action === 'rollback') return rollbackProvider(db, actor, key, body, correlation);
+      if (method === 'PUT' && action === 'active') return setProviderActive(db, actor, key, body, correlation);
     }
     if (method === 'POST' && path === '/api/invitations/accept') return accept(db, actor, body, correlation);
 
@@ -435,7 +458,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
     }
     if (req.method !== 'GET') reject(404, 'route_not_found');
     const asset = /^\/assets\/[\w.-]+\.(css|js)$/.exec(path);
-    const route = path === '/' || /^\/platform(?:\/(?:workspaces|subscriptions|grants))?$/.test(path) || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
+    const route = path === '/' || /^\/platform(?:\/(?:workspaces|subscriptions|grants|models|usage))?$/.test(path) || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
     if (!asset && !route) reject(404, 'route_not_found');
     const data = await readFile(resolve('dist', asset ? path.slice(1) : 'index.html')).catch(() => reject(404, 'page_not_found'));
     res.writeHead(200, { 'Content-Type': `${staticTypes[asset?.[1] ?? 'html']}; charset=utf-8` });

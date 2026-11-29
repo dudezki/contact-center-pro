@@ -19,7 +19,11 @@ sets up and chooses its own provider:
 | Anthropic | Claude Opus 5.5, Sonnet 5.5 or Haiku 5.5 (fixed list) | required | `@anthropic-ai/sdk` |
 | OpenAI | as OpenAI names it | required | `https://api.openai.com/v1/chat/completions` (`OPENAI_BASE_URL`) |
 | Google AI | as Google names it | required | Gemini's OpenAI-compatible endpoint (`GOOGLE_AI_BASE_URL`) |
+| Microsoft Azure OpenAI | the deployment name | required (`api-key` header) | `<resource>/openai/deployments/<deployment>/chat/completions?api-version=…` |
 | Ollama | as the server names it | optional | `<server address>/v1/chat/completions` |
+
+This list is the platform's Model providers registry ([14-model-providers.md](14-model-providers.md)): platform
+admins can change an endpoint, add a provider or turn one off without a code change.
 
 The tool loop, tools, data redaction, rate limits and audit are the same for every provider (server/assistant.ts);
 server/llm.ts adapts the request and response shapes.
@@ -42,7 +46,7 @@ API (all admin-only, JSON):
   policy shows and accepts only the workspace the transaction names. The tenant role has no access.
   db/tests/integration_isolation.sql checks both.
 - A workspace's Anthropic key gets its own SDK client, so keys never mix between workspaces.
-- Ollama server addresses must be public HTTPS. Loopback, private, link-local and similar addresses are refused when
+- Workspace server addresses (Ollama, Azure OpenAI and any provider with a workspace endpoint) must be public HTTPS. Loopback, private, link-local and similar addresses are refused when
   saved and again before every request (`ALLOW_PRIVATE_LLM_ENDPOINTS=1` lifts this for local development only).
   Redirects are not followed and responses are capped at 2 MB.
 - Choosing a provider other than the platform default sends questions and the (redacted) figures the assistant reads

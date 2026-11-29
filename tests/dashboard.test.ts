@@ -594,7 +594,7 @@ test('tenant admins choose the assistant provider, and keys stay encrypted and w
   assert.equal(initial.status, 200, JSON.stringify(initial.data));
   assert.equal(initial.data.active, 'platform');
   assert.equal(initial.data.secretStorage, true);
-  assert.deepEqual(initial.data.providers.map((item: { provider: string }) => item.provider), ['anthropic', 'openai', 'google', 'ollama']);
+  assert.deepEqual(initial.data.providers.map((item: { provider: string }) => item.provider), ['anthropic', 'openai', 'google', 'azure-openai', 'ollama']);
 
   // Validation happens on the server.
   assert.equal((await call(N + '/integrations/openai', admin, 'PUT', { model: 'gpt-test' })).data.code, 'api_key_required');
@@ -992,8 +992,11 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, tools: ['drop_tables'] })).data.code, 'invalid_tools');
   assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, allowedRoles: ['owner'] })).data.code, 'invalid_roles');
   assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, name: ' ' })).data.code, 'invalid_name');
-  const unsaved = ['anthropic', 'openai', 'google', 'ollama'].find((provider) => !full.providers.some((item: { provider: string }) => item.provider === provider));
-  if (unsaved) assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, provider: unsaved })).data.code, 'provider_not_configured');
+  const unsaved = ['anthropic', 'openai', 'google', 'azure-openai', 'ollama'].find((provider) => !full.providers.some((item: { provider: string }) => item.provider === provider));
+  if (unsaved) assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, models: [{ provider: unsaved, model: null }] })).data.code, 'provider_not_configured');
+  assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, models: 'ollama' })).data.code, 'invalid_models');
+  assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, models: Array.from({ length: 5 }, (_, index) => ({ provider: 'ollama', model: 'm' + index })) })).data.code, 'invalid_models');
+  assert.equal((await call(N + '/ai-agents', admin, 'POST', { ...body, models: [{ provider: 'ollama', model: 'a' }, { provider: 'ollama', model: 'a' }] })).data.code, 'invalid_models');
   const created = await call(N + '/ai-agents', admin, 'POST', body);
   assert.equal(created.status, 200, JSON.stringify(created.data));
   assert.equal(created.data.slug, 'leads-scout');
@@ -1027,6 +1030,27 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   // The saved chat keeps the sub-thread.
   const saved = (await call(N + '/assistant/chats/' + answer.data.chatId, agent)).data;
   assert.equal(saved.turns.at(-1).handoffs[0].agent, 'campaign-analyst');
+
+  // An agent lists models in order: when the first fails on its first request, the next one takes the task.
+  // Ollama runs on the local stand-in, where 'missing-model' answers 404.
+  assert.equal((await call(N + '/integrations/ollama', admin, 'PUT', { model: 'llama-test', endpoint: process.env.MOCK_ANTHROPIC_URL })).status, 200);
+  const analyst = (await call(N + '/ai-agents', admin)).data.agents.find((item: { slug: string }) => item.slug === 'campaign-analyst');
+  const fallback = await call(N + '/ai-agents/' + analyst.id, admin, 'PATCH', { ...analyst, models: [{ provider: 'ollama', model: 'missing-model' }, { provider: 'ollama', model: null }] });
+  assert.equal(fallback.status, 200, JSON.stringify(fallback.data));
+  assert.deepEqual(fallback.data.models, [{ provider: 'ollama', model: 'missing-model' }, { provider: 'ollama', model: null }]);
+  const switched = await call(N + '/assistant', agent, 'POST', { messages: [{ role: 'user', content: 'How are my campaigns doing?' }] });
+  assert.equal(switched.status, 200, JSON.stringify(switched.data));
+  const [rerouted] = switched.data.handoffs;
+  assert.equal(rerouted.status, 'done', JSON.stringify(rerouted));
+  assert.equal(rerouted.model, 'Ollama · llama-test');
+  assert.deepEqual(rerouted.skipped, ['Ollama · missing-model (model)']);
+  assert.ok((await mockLog()).some((item) => item.format === 'openai' && item.model === 'llama-test' && JSON.stringify(item.messages).includes('Campaign analyst')));
+  // Usage by model and by person, for admins.
+  const breakdown = (await call(N + '/ai-agents', admin)).data.usage;
+  assert.ok(breakdown.byModel.some((row: { provider: string; model: string; runs: number }) => row.provider === 'ollama' && row.model === 'llama-test' && row.runs >= 1));
+  assert.ok(breakdown.byPerson.some((row: { name: string; questions: number }) => row.name === 'ns-agent' && row.questions >= 2));
+  assert.equal((await call(N + '/ai-agents', agent)).data.usage, null);
+  assert.equal((await call(N + '/ai-agents/' + analyst.id, admin, 'PATCH', { ...analyst, version: fallback.data.version, models: [] })).status, 200);
 
   // A role the agent does not allow never gets it: QA reviewer is for admins, managers and quality reviewers.
   await setAgents(northstar.id, admin, (slug) => slug === 'qa-reviewer');
@@ -1113,4 +1137,64 @@ test('direct messages: only the two people read them, pushed live to both', asyn
   const thread = (await call(N + '/messages/ns-manager', agent)).data.messages;
   assert.deepEqual(thread.slice(-2).map((item: { body: string }) => item.body), ['Can you join my next call?', 'Yes, ping me when it starts.']);
   assert.equal(thread.at(-1).id, reply.data.id);
+});
+
+test('model providers: platform admins edit versioned definitions, roll back, test, and see usage', async () => {
+  const platformAdmin = await signIn('platform-admin');
+  const provisioner = await signIn('provisioner');
+  const admin = await signIn('ns-admin');
+  assert.equal((await call('/platform/model-providers', provisioner)).status, 403);
+  assert.equal((await call('/platform/model-providers', admin)).status, 403);
+  const listed = (await call('/platform/model-providers', platformAdmin)).data;
+  assert.deepEqual(listed.map((item: { key: string }) => item.key).slice(0, 5), ['anthropic', 'openai', 'google', 'azure-openai', 'ollama']);
+  const ollama = listed.find((item: { key: string }) => item.key === 'ollama');
+
+  // Definitions are validated: no credentials in static headers, no overriding what the server sets, public HTTPS only.
+  const definition = { ...ollama.definition };
+  const save = (body: object) => call('/platform/model-providers/ollama', platformAdmin, 'PUT', { label: 'Ollama', ...body });
+  assert.equal((await save({ definition: { ...definition, headers: { Authorization: 'Bearer x' } } })).data.code, 'invalid_definition_headers');
+  assert.equal((await save({ definition: { ...definition, body: { model: 'other' } } })).data.code, 'invalid_definition_body');
+  assert.equal((await save({ definition: { ...definition, format: 'soap' } })).data.code, 'invalid_definition_format');
+  assert.equal((await call('/platform/model-providers/ollama', admin, 'PUT', { label: 'Ollama', definition })).status, 403);
+
+  // A new version applies to the next request, and rollback restores the old one.
+  const changed = await save({ definition: { ...definition, body: { temperature: 0.2 } }, note: 'Lower temperature', expectedVersion: ollama.version });
+  assert.equal(changed.status, 200, JSON.stringify(changed.data));
+  assert.equal(changed.data.provider.version, ollama.version + 1);
+  assert.equal((await save({ definition, expectedVersion: ollama.version })).data.code, 'provider_changed');
+  const northstar = (await call('/me/tenants', admin)).data.find((item: { displayName: string }) => item.displayName.startsWith('Northstar'));
+  const N = '/tenants/' + northstar.id;
+  await call(N + '/integrations/assistant', admin, 'PUT', { provider: 'ollama' });
+  await setAgents(northstar.id, admin, () => false);
+  assert.equal((await call(N + '/assistant', admin, 'POST', { messages: [{ role: 'user', content: 'Hello' }] })).status, 200);
+  const mockLog = async () => (await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()) as Record<string, any>[];
+  assert.equal((await mockLog()).at(-1)!.temperature, 0.2);
+  const back = await call('/platform/model-providers/ollama/rollback', platformAdmin, 'POST', { version: ollama.version });
+  assert.equal(back.data.provider.version, ollama.version);
+  assert.equal((await call('/platform/model-providers/ollama/rollback', platformAdmin, 'POST', { version: 999 })).status, 404);
+
+  // Turning a provider off sends its workspaces back to the platform default.
+  assert.equal((await call('/platform/model-providers/ollama/active', platformAdmin, 'PUT', { active: false })).status, 200);
+  assert.equal((await call(N + '/assistant', admin)).data.provider.source, 'platform');
+  assert.equal((await call('/platform/model-providers/ollama/active', platformAdmin, 'PUT', { active: true })).status, 200);
+  await call(N + '/integrations/assistant', admin, 'PUT', { provider: 'platform' });
+
+  // A draft definition can be tested with a key typed for the test; nothing is stored.
+  const draft = { ...definition, endpoint: 'tenant' };
+  assert.deepEqual((await call('/platform/model-providers/ollama/test', platformAdmin, 'POST', { definition: draft, model: 'llama-test', endpoint: process.env.MOCK_ANTHROPIC_URL })).data, { ok: true, problem: null });
+  assert.deepEqual((await call('/platform/model-providers/ollama/test', platformAdmin, 'POST', { definition: draft, model: 'missing-model', endpoint: process.env.MOCK_ANTHROPIC_URL })).data, { ok: false, problem: 'model' });
+  assert.equal((await call('/platform/model-providers/ollama/test', admin, 'POST', { model: 'llama-test', endpoint: process.env.MOCK_ANTHROPIC_URL })).status, 403);
+
+  // A new provider (any OpenAI-compatible platform) is created from a definition alone.
+  const created = await call('/platform/model-providers/mock-compatible', platformAdmin, 'PUT', { label: 'Mock compatible', definition: { ...definition, keyRequired: true, auth: { type: 'bearer' } } });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.ok((await call(N + '/integrations', admin)).data.providers.some((item: { provider: string }) => item.provider === 'mock-compatible'));
+  assert.equal((await call('/platform/model-providers/mock-compatible/active', platformAdmin, 'PUT', { active: false })).status, 200);
+
+  // Platform usage: totals across workspaces, never for workspace admins.
+  const usage = await call('/platform/ai-usage', platformAdmin);
+  assert.equal(usage.status, 200, JSON.stringify(usage.data));
+  assert.ok(usage.data.workspaces.some((row: { workspace: string }) => row.workspace.startsWith('Northstar')));
+  assert.ok(usage.data.models.some((row: { provider: string }) => row.provider === 'ollama'));
+  assert.equal((await call('/platform/ai-usage', admin)).status, 403);
 });

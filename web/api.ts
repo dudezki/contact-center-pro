@@ -66,9 +66,10 @@ export type Report = { id: string; status: string };
 export type Member = { id: string; subject: string; slug?: string; role: string; active: boolean };
 
 // Settings, Integrations (admins only). Keys are write-only: responses carry only the last four characters.
-export type LlmProvider = 'anthropic' | 'openai' | 'google' | 'ollama';
+// Any key in the platform's Model providers registry (anthropic, openai, google, azure-openai, ollama, ...).
+export type LlmProvider = string;
 export type LlmIntegration = {
-  provider: LlmProvider; label: string; keyRequired: boolean; customEndpoint: boolean; models: string[] | null; suggestedModel: string;
+  provider: LlmProvider; label: string; keyRequired: boolean; customEndpoint: boolean; models: string[] | null; suggestedModel: string; available: boolean;
   configured: boolean; model: string | null; endpoint: string | null; hasKey: boolean; keyHint: string | null;
   active: boolean; updatedAt: string | null; updatedBy: string | null;
 };
@@ -84,24 +85,40 @@ export type DataSource = {
 };
 export type DataSourcesView = { canConfigure: boolean; secretStorage: boolean; sources: DataSource[] };
 // AI Layer (server/agents.ts). Instructions and usage come back only for admins.
+// An agent's ordered model list; a null model uses the model saved for that provider. The first that answers is used.
+export type AgentModel = { provider: LlmProvider; model: string | null };
 export type AiAgent = {
   id: string; slug: string; name: string; purpose: string; instructions?: string; tools: string[]; allowedRoles: string[];
-  canDelegate: boolean; provider: LlmProvider | null; active: boolean; version: number; updatedAt: string;
+  canDelegate: boolean; models: AgentModel[]; active: boolean; version: number; updatedAt: string;
   yourTools: string[]; usage?: { runs: number; tokens: number };
 };
 export type AiLayerView = {
   canManage: boolean;
   catalog: { name: string; label: string; description: string; yours: boolean }[];
   roles: string[];
-  providers: { provider: LlmProvider; label: string; model: string }[];
+  providers: { provider: LlmProvider; label: string; model: string; models: string[] | null }[];
   limits: { dailyTokenCap: number; usedToday: number | null };
   command: { runs: number; tokens: number } | null;
+  // Last 30 days, admins only.
+  usage: { byModel: ModelUsage[]; byPerson: { id: string; name: string | null; questions: number; tokens: number }[] } | null;
   agents: AiAgent[];
 };
 // One agent hand-off inside a Command Center answer: a sub-thread of the chat.
 export type Handoff = {
   id: string; parent: string | null; agent: string; agentName: string; task: string;
   status: 'done' | 'failed'; reply: string; sources: string[]; tokens: number; durationMs: number;
+  // "Provider · model" that answered, and any that failed first and were skipped.
+  model?: string; skipped?: string[];
+};
+export type ModelUsage = { provider: string; model: string; runs: number; input: number; output: number; workspaces?: number };
+
+// Platform console, Model providers (server/providers.ts). Platform admins only.
+export type ProviderDefinition = Record<string, unknown> & { format: string; endpoint: 'fixed' | 'tenant'; models: string[] | null; suggestedModel: string; keyRequired: boolean };
+export type ModelProvider = { key: string; label: string; active: boolean; version: number; definition: ProviderDefinition; versions: number; workspaces: number };
+export type ProviderVersion = { version: number; definition: ProviderDefinition; note: string; createdAt: string; createdBy: string | null };
+export type PlatformUsage = {
+  workspaces: { tenantId: string; workspace: string; runs: number; input: number; output: number }[];
+  models: ModelUsage[]; days: { day: string; runs: number; tokens: number }[];
 };
 
 // Quick view: profile pages opened by slug, and drawers for summarized rows opened by id.
@@ -257,6 +274,13 @@ const messages: Record<string,string> = {
   integration_key_unreadable: 'The saved key can no longer be read on this server. Enter it again.',
   assistant_key_unreadable: 'The assistant’s saved API key can no longer be read. An administrator needs to enter it again.',
   invalid_provider: 'Choose a provider.',
+  invalid_models: 'Each model can be listed once, up to four, and must be one the provider offers.',
+  provider_not_configured: 'Set up that provider in Settings, Integrations first.',
+  invalid_provider_key: 'Use lowercase letters, digits and hyphens for the key.',
+  invalid_label: 'Enter a label of up to 60 characters.',
+  provider_changed: 'Someone else changed this provider. Reload to see their version.',
+  provider_not_found: 'That provider is not in the registry.',
+  version_not_found: 'That version does not exist.',
   invalid_source: 'Choose a data provider.',
   invalid_enrichment_people: 'Choose between 1 and 100 contacts to enrich.',
   source_disabled: 'That data provider is turned off for this workspace.',
@@ -274,7 +298,8 @@ const messages: Record<string,string> = {
 };
 export class ApiError extends Error {
   constructor(status: number, code: string) {
-    super(messages[code] ?? `The action could not be completed (${code || `HTTP ${status}`}).`);
+    const field = /^invalid_definition_(.+)$/.exec(code)?.[1];
+    super(messages[code] ?? (field ? `The definition's "${field}" field is not valid.` : `The action could not be completed (${code || `HTTP ${status}`}).`));
     this.status = status;
   }
   readonly status: number;

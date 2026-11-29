@@ -36,10 +36,13 @@ async function load() {
 const toolLabel = (name: string) => data.value?.catalog.find((tool) => tool.name === name)?.label ?? name;
 const roleLabel = (role: string) => role[0]!.toUpperCase() + role.slice(1);
 const number = (value: number) => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1000 ? `${Math.round(value / 1000)}k` : String(value);
-function providerLabel(agent: AiAgent) {
-  if (!agent.provider) return 'Command Center default';
-  const saved = data.value?.providers.find((item) => item.provider === agent.provider);
-  return saved ? `${saved.label} · ${saved.model}` : 'Not set up (uses the Command Center default)';
+// The agent's models in the order they are tried; an entry whose provider is no longer set up is skipped.
+function modelLabels(agent: AiAgent) {
+  if (!agent.models.length) return ['Command Center default'];
+  return agent.models.map((item) => {
+    const saved = data.value?.providers.find((entry) => entry.provider === item.provider);
+    return saved ? `${saved.label} · ${item.model ?? saved.model}` : `${item.provider} (not set up, skipped)`;
+  });
 }
 
 async function saved(agent: AiAgent) {
@@ -75,7 +78,8 @@ onBeforeUnmount(() => controller.abort());
       <div><dt>{{ data.canManage ? 'Data tools' : 'Reads for you' }}</dt><dd>{{ (data.canManage ? data.agent.tools : data.agent.yourTools).map(toolLabel).join(', ') || 'None' }}</dd></div>
       <div v-if="data.canManage"><dt>Reads for you</dt><dd>{{ data.agent.yourTools.map(toolLabel).join(', ') || 'None' }}</dd></div>
       <div><dt>Who can use it</dt><dd>{{ data.agent.allowedRoles.length ? data.agent.allowedRoles.map(roleLabel).join(', ') : 'Everyone' }}</dd></div>
-      <div v-if="data.canManage"><dt>Model</dt><dd>{{ providerLabel(data.agent) }}</dd></div>
+      <div v-if="data.canManage"><dt>Models</dt><dd><ol class="model-order"><li v-for="label in modelLabels(data.agent)" :key="label">{{ label }}</li></ol>
+        <span v-if="data.agent.models.length > 1" class="muted">Tried in this order. The next one answers if one fails.</span></dd></div>
       <div><dt>Hands tasks to</dt><dd>
         <template v-if="data.handsTo.length"><template v-for="(item, index) in data.handsTo" :key="item.slug"><a class="row-link" :href="page(item.slug)" @click.prevent="emit('navigate', page(item.slug))">{{ item.name }}</a>{{ index < data.handsTo.length - 1 ? ', ' : '' }}</template></template>
         <template v-else>{{ data.agent.canDelegate ? 'No other agents yet' : 'No one; it works alone' }}</template></dd></div>

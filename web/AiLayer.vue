@@ -26,7 +26,14 @@ async function load() {
 
 const toolLabel = (name: string) => view.value?.catalog.find((tool) => tool.name === name)?.label ?? name;
 const roleLabel = (role: string) => role === 'quality' ? 'Quality' : role[0]!.toUpperCase() + role.slice(1);
-const providerLabel = (agent: AiAgent) => agent.provider ? view.value?.providers.find((item) => item.provider === agent.provider)?.label ?? 'Not set up' : 'Command Center default';
+const providerName = (key: string) => view.value?.providers.find((item) => item.provider === key)?.label ?? key;
+// The first model in the agent's list, and how many more stand by behind it.
+function modelLabel(agent: AiAgent) {
+  const [first, ...rest] = agent.models;
+  if (!first) return 'Command Center default';
+  return providerName(first.provider) + (first.model ? ` · ${first.model}` : '') + (rest.length ? ` (+${rest.length} fallback)` : '');
+}
+const usageLabel = (provider: string, model: string) => provider ? `${providerName(provider)} · ${model}` : 'Before per-model tracking';
 const number = (value: number) => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1000 ? `${Math.round(value / 1000)}k` : String(value);
 const usedShare = computed(() => view.value?.limits.usedToday == null ? 0 : Math.min(100, Math.round(view.value.limits.usedToday / view.value.limits.dailyTokenCap * 100)));
 
@@ -86,7 +93,7 @@ onBeforeUnmount(() => controller.abort());
         <td><span class="tool-list">{{ (view.canManage ? agent.tools : agent.yourTools).map(toolLabel).join(', ') || 'None' }}</span>
           <span v-if="agent.canDelegate" class="meta"><span>Can hand tasks to other agents</span></span></td>
         <td class="hide-sm">{{ agent.allowedRoles.length ? agent.allowedRoles.map(roleLabel).join(', ') : 'Everyone' }}</td>
-        <td v-if="view.canManage" class="hide-sm">{{ providerLabel(agent) }}</td>
+        <td v-if="view.canManage" class="hide-sm">{{ modelLabel(agent) }}</td>
         <td v-if="view.canManage" class="hide-sm num">{{ agent.usage?.runs ?? 0 }}<span class="meta"><span>{{ number(agent.usage?.tokens ?? 0) }} tokens</span></span></td>
         <td><span v-if="agent.active" class="status is-closed">Active</span><span v-else class="status muted-status">Off</span></td>
         <td class="view-col"><span class="view-actions">
@@ -108,6 +115,24 @@ onBeforeUnmount(() => controller.abort());
           <button class="ghost small" type="submit" :disabled="busy || cap === view.limits.dailyTokenCap">Save</button></div>
         <p class="hint">At 90% the Command Center stops handing tasks to agents. At the cap it answers in basic mode until tomorrow.</p>
       </form>
+
+      <template v-if="view.usage">
+        <div class="block-head section-gap"><h2 id="usage-models">By model</h2><span>last 30 days, Command Center and agents</span></div>
+        <p v-if="!view.usage.byModel.length" class="empty">No usage in the last 30 days.</p>
+        <div v-else class="table-wrap bleed"><table v-cards class="inbox" aria-labelledby="usage-models">
+          <thead><tr><th scope="col">Provider and model</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Input tokens</th><th scope="col" class="num">Output tokens</th></tr></thead>
+          <tbody><tr v-for="row in view.usage.byModel" :key="row.provider + row.model">
+            <td>{{ usageLabel(row.provider, row.model) }}</td><td class="num">{{ row.runs }}</td><td class="num">{{ number(row.input) }}</td><td class="num">{{ number(row.output) }}</td></tr></tbody>
+        </table></div>
+
+        <div class="block-head section-gap"><h2 id="usage-people">By person</h2><span>last 30 days</span></div>
+        <p v-if="!view.usage.byPerson.length" class="empty">No one has asked the Command Center anything in the last 30 days.</p>
+        <div v-else class="table-wrap bleed"><table v-cards class="inbox" aria-labelledby="usage-people">
+          <thead><tr><th scope="col">Person</th><th scope="col" class="num">Questions</th><th scope="col" class="num">Tokens</th></tr></thead>
+          <tbody><tr v-for="row in view.usage.byPerson" :key="row.id">
+            <td>{{ row.name ?? (row.id.startsWith('00000000') ? 'Before per-person tracking' : 'Former member') }}</td><td class="num">{{ row.questions }}</td><td class="num">{{ number(row.tokens) }}</td></tr></tbody>
+        </table></div>
+      </template>
     </template>
   </template>
 

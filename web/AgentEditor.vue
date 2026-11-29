@@ -2,6 +2,7 @@
 // The AI Layer agent editor drawer, used by the AI Layer table (pencil, New agent) and an agent's profile page.
 // Admins only; the server checks `ai_manage` and the agent's version on every save.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type AiAgent, type AiLayerView } from './api';
@@ -14,18 +15,34 @@ const base = `/api/tenants/${props.tenant}/ai-agents`;
 const source = props.agent;
 const form = ref({
   name: source?.name ?? '', purpose: source?.purpose ?? '', instructions: source?.instructions ?? '', tools: [...(source?.tools ?? [])],
-  allowedRoles: [...(source?.allowedRoles ?? [])], canDelegate: source?.canDelegate ?? false, provider: source?.provider ?? '', active: source?.active ?? true,
+  allowedRoles: [...(source?.allowedRoles ?? [])], canDelegate: source?.canDelegate ?? false, active: source?.active ?? true,
 });
+// The ordered model list. A blank model uses the one saved for that provider in Settings, Integrations.
+const models = ref((source?.models ?? []).map((item) => ({ provider: item.provider, model: item.model ?? '' })));
+const MAX_MODELS = 4;
 const problem = ref('');
 const busy = ref(false);
 const dirty = ref(false);
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 
 const roleLabel = (role: string) => role[0]!.toUpperCase() + role.slice(1);
-const providerOptions = computed<SelectOption[]>(() => [
-  { value: '', label: 'Command Center default', detail: 'whatever answers in the Command Center' },
-  ...props.view.providers.map((item) => ({ value: item.provider, label: item.label, detail: item.model })),
-]);
+const providerOptions = computed<SelectOption[]>(() => props.view.providers.map((item) => ({ value: item.provider, label: item.label, detail: item.model })));
+const saved = (provider: string) => props.view.providers.find((item) => item.provider === provider);
+const modelOptions = (provider: string): SelectOption[] => {
+  const entry = saved(provider);
+  return [{ value: '', label: 'Workspace default', detail: entry?.model ?? '' }, ...(entry?.models ?? []).map((name) => ({ value: name, label: name }))];
+};
+function addModel() {
+  const next = props.view.providers.find((item) => !models.value.some((entry) => entry.provider === item.provider)) ?? props.view.providers[0];
+  if (next) models.value.push({ provider: next.provider, model: '' });
+  dirty.value = true;
+}
+function move(index: number, by: number) {
+  const list = models.value;
+  [list[index], list[index + by]] = [list[index + by]!, list[index]!];
+  dirty.value = true;
+}
+function dropModel(index: number) { models.value.splice(index, 1); dirty.value = true; }
 
 function close() {
   if (dirty.value && !window.confirm('Discard unsaved changes?')) return;
@@ -38,7 +55,7 @@ async function save() {
   busy.value = true; problem.value = '';
   try {
     const saved = await api<AiAgent>(source ? `${base}/${source.id}` : base, source ? 'PATCH' : 'POST',
-      { ...value, provider: value.provider || null, version: source?.version ?? 0 });
+      { ...value, models: models.value.map((item) => ({ provider: item.provider, model: item.model.trim() || null })), version: source?.version ?? 0 });
     dirty.value = false;
     emit('saved', saved);
   } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
@@ -79,8 +96,24 @@ onBeforeUnmount(() => emit('drawer', false));
             <label v-for="role in view.roles" :key="role" class="check"><input v-model="form.allowedRoles" type="checkbox" :value="role"> {{ roleLabel(role) }}</label>
             <span class="hint">{{ form.allowedRoles.length ? 'Only these roles.' : 'None ticked means every role.' }}</span>
           </fieldset>
-          <label>Model<UiSelect v-model="form.provider" label="Model" :options="providerOptions" @change="dirty = true" />
-            <span class="hint">Providers come from Settings, Integrations, with your workspace's own keys.</span></label>
+          <fieldset class="ai-fieldset">
+            <legend>Models</legend>
+            <ol v-if="models.length" class="model-list">
+              <li v-for="(item, index) in models" :key="index">
+                <UiSelect v-model="item.provider" :label="`Provider ${index + 1}`" :options="providerOptions" @change="item.model = ''; dirty = true" />
+                <UiSelect v-if="saved(item.provider)?.models" v-model="item.model" :label="`Model ${index + 1}`" :options="modelOptions(item.provider)" @change="dirty = true" />
+                <input v-else v-model="item.model" :aria-label="`Model ${index + 1}`" maxlength="100" autocomplete="off" :placeholder="saved(item.provider)?.model ?? 'Model name'">
+                <span class="model-actions">
+                  <button class="icon-button" type="button" :disabled="index === 0" aria-label="Try earlier" @click="move(index, -1)"><Icon name="up" /></button>
+                  <button class="icon-button" type="button" :disabled="index === models.length - 1" aria-label="Try later" @click="move(index, 1)"><Icon name="down" /></button>
+                  <button class="icon-button" type="button" aria-label="Remove" @click="dropModel(index)"><Icon name="close" /></button>
+                </span>
+              </li>
+            </ol>
+            <button v-if="view.providers.length && models.length < MAX_MODELS" class="ghost" type="button" @click="addModel"><Icon name="plus" />Add a model</button>
+            <span class="hint">{{ !view.providers.length ? 'Set up a provider in Settings, Integrations to choose models here. Until then the agent uses the Command Center default.'
+              : models.length ? 'Tried in order: if one is down, rate limited or rejects its key, the next one takes the task.' : 'None listed means the Command Center default.' }}</span>
+          </fieldset>
           <label class="check"><input v-model="form.canDelegate" type="checkbox"> Can hand tasks to other agents</label>
           <label class="check"><input v-model="form.active" type="checkbox"> Active</label>
           <p v-if="source" class="hint">Updated {{ ago(source.updatedAt) }}</p>
