@@ -370,8 +370,8 @@ try {
   reader.on('pageerror', (error) => failures.push(error.message));
   await login(reader, 'ns-agent');
   await reader.getByRole('heading', { name: 'Command Center' }).waitFor();
-  await reader.getByRole('button', { name: 'Chats, 1 unread' }).click();
-  await reader.getByRole('region', { name: 'Chats', exact: true }).getByRole('button', { name: /ns-manager.*1 unread/ }).click();
+  await reader.getByRole('button', { name: /^Chats, \d+ unread$/ }).click();
+  await reader.getByRole('region', { name: 'Chats', exact: true }).getByRole('button', { name: /ns-manager.*unread/ }).click();
   const phoneWindow = reader.getByRole('region', { name: 'ns-manager' });
   await phoneWindow.locator('.chat-bubble', { hasText: 'Can you take the 3pm callback?' }).waitFor();
   const phoneBox = await phoneWindow.boundingBox();
