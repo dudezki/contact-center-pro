@@ -39,10 +39,14 @@ await writeFile(`${fn}/.vc-config.json`, JSON.stringify({
 }, null, 2));
 await writeFile(`${fn}/package.json`, JSON.stringify({ type: 'module' }));
 
+// The browser test call (web/TestCall.vue) connects to LiveKit Cloud, or to a self-hosted LiveKit server listed in
+// LIVEKIT_CSP_ORIGINS (space-separated https:// or wss:// origins), the same list server/app.ts allows.
+const liveKit = ['wss://*.livekit.cloud', 'https://*.livekit.cloud',
+  ...(process.env.LIVEKIT_CSP_ORIGINS ?? '').split(/\s+/).filter((item) => /^(?:https|wss):\/\/[\w.*-]+(?::\d+)?$/.test(item))].join(' ');
 const security = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKit}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   'Strict-Transport-Security': 'max-age=63072000',
 };
 const spa = '^/(?:platform(?:/(?:workspaces|subscriptions|grants|models|usage))?|workspaces/[0-9a-fA-F-]{36}(?:/[a-z]+(?:/[a-zA-Z0-9-]{1,100})?)?)?$';

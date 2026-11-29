@@ -84,7 +84,7 @@ onBeforeUnmount(() => { controller.abort(); stopListening.forEach((stop) => stop
     </dl>
 
     <section class="barge-transcript" aria-labelledby="transcript-title">
-      <div class="barge-transcript-head"><h3 id="transcript-title">Transcript</h3><span>Simulated · live audio comes with the voice milestone</span></div>
+      <div class="barge-transcript-head"><h3 id="transcript-title">Transcript</h3><span>{{ call?.voice ? 'Live · from the voice agent' : 'Simulated demo call' }}</span></div>
       <ol v-if="view?.transcript.length" ref="log" aria-live="polite">
         <li v-for="(line, index) in view.transcript" :key="index" :class="'line-' + line.speaker">
           <p class="line-who">{{ line.speaker === 'agent' ? call?.agent : 'Caller' }} <time :datetime="line.at">{{ stamp(line.at) }}</time></p>

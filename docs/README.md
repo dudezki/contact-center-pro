@@ -16,6 +16,7 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Light and dark mode](12-dark-mode.md) | Theme switch, stored choice, colour tokens and the pinned chat input |
 | [AI Layer](13-ai-layer.md) | Workspace agents the Command Center hands tasks to, permission model, limits and timeouts |
 | [Model providers](14-model-providers.md) | The platform's registry of language model platforms: JSON definitions, versions, rollback, tests, usage |
+| [Voice agent (LiveKit)](15-voice-agent.md) | Real calls to a campaign's AI agent: browser test calls and phone numbers, the worker, tokens, setup steps |
 | [Contact enrichment](10-enrichment.md) | Enrich selected contacts from Data Hub or Apollo, field-level review, history, key storage and isolation |
 | [Live updates, notifications and messages](11-live-updates.md) | Ably channels, scoped tokens, what pushes instead of polling, the notification bell, direct messages |
 | [Codex kickoff prompt](05-codex-kickoff.md) | Paste-ready instructions for beginning implementation |

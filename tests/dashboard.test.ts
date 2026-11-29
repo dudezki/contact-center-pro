@@ -1198,3 +1198,95 @@ test('model providers: platform admins edit versioned definitions, roll back, te
   assert.ok(usage.data.models.some((row: { provider: string }) => row.provider === 'ollama'));
   assert.equal((await call('/platform/ai-usage', admin)).status, 403);
 });
+
+test('voice agent: managers start browser test calls; the worker reads setups and posts transcripts with scoped tokens', async () => {
+  const secret = process.env.VOICE_AGENT_SECRET ?? '';
+  assert.ok(secret.length >= 32, 'scripts/check-local.sh sets VOICE_AGENT_SECRET');
+  const manager = await signIn('ns-manager');
+  const agent = await signIn('ns-agent');
+  const quality = await signIn('ns-quality');
+  const jordan = await signIn('jordan');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  const N = '/tenants/' + northstar.id;
+  const beacon = (await call('/me/tenants', jordan)).data.find((item: { displayName: string }) => item.displayName === 'Beacon CX');
+  const board = (await call(N + '/campaigns', manager)).data;
+  const hotline = board.campaigns.find((item: { name: string }) => item.name === 'Billing hotline');
+  const worker = async (path: string, body: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(origin + '/api/voice/worker' + path, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${secret}`, ...headers }, body: JSON.stringify(body)
+    });
+    return { status: res.status, data: await res.json() };
+  };
+
+  // Only the campaign's manager or an admin may start one, and only in their own workspace.
+  assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, agent, 'POST')).status, 403);
+  assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, quality, 'POST')).status, 403);
+  const beaconAdmin = await signIn('beacon-admin');
+  for (const person of [beaconAdmin, jordan]) {
+    const other = await call(`/tenants/${beacon.id}/campaigns/${hotline.id}/test-call`, person, 'POST');
+    assert.ok([403, 404].includes(other.status), 'another workspace cannot reach the campaign');
+  }
+  assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST', {}, false)).status, 403, 'needs the dashboard action header');
+
+  const started = await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST');
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+  assert.equal(started.data.url, process.env.LIVEKIT_URL);
+  const grant = JSON.parse(Buffer.from(started.data.token.split('.')[1], 'base64url').toString());
+  assert.equal(grant.video.room, started.data.room);
+  assert.equal(grant.video.roomJoin, true);
+  assert.equal(grant.video.roomAdmin ?? false, false, 'the browser gets no room admin rights');
+  const [dispatch] = grant.roomConfig.agents;
+  assert.equal(dispatch.agentName, 'cc-voice-agent');
+  const { voiceToken } = JSON.parse(dispatch.metadata);
+
+  // Worker requests need the worker secret; tokens must be untampered and of the right kind.
+  const anonymous = await fetch(origin + '/api/voice/worker/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ voiceToken }) });
+  assert.equal(anonymous.status, 401);
+  const [v, claims, mac] = voiceToken.split('.');
+  const forged = JSON.parse(Buffer.from(claims, 'base64url').toString());
+  forged.tenant = beacon.id;
+  assert.equal((await worker('/sessions', { voiceToken: [v, Buffer.from(JSON.stringify(forged)).toString('base64url'), mac].join('.'), room: started.data.room })).status, 401);
+  assert.equal((await worker('/sessions', { voiceToken, room: 'some-other-room' })).status, 400);
+
+  const session = await worker('/sessions', { voiceToken, room: started.data.room });
+  assert.equal(session.status, 200, JSON.stringify(session.data));
+  assert.equal(session.data.sessionId, started.data.sessionId);
+  assert.match(session.data.agent.instructions, /Billing hotline/);
+  assert.match(session.data.agent.instructions, /Northstar Contact Solutions/);
+  assert.equal(session.data.agent.models.stt, 'deepgram/nova-3');
+  assert.ok(session.data.agent.greeting.length > 0);
+  assert.equal((await worker('/sessions', { voiceToken, room: started.data.room })).status, 409, 'a start token works once');
+
+  const floor = (await call(N + '/calls', manager)).data;
+  const live = floor.calls.find((item: { customer: string; status: string }) => item.customer === 'Test call (browser)' && item.status === 'active');
+  assert.ok(live, 'the test call shows on the floor');
+  assert.equal(live.kind, 'ai');
+
+  const events = (body: unknown, token = session.data.sessionToken, id = session.data.sessionId) =>
+    worker(`/sessions/${id}/events`, body, { 'x-voice-session': token });
+  assert.equal((await events({ events: [{ type: 'line', speaker: 'caller', text: 'Hi' }] }, voiceToken)).status, 401, 'a start token cannot post events');
+  assert.equal((await events({ events: [{ type: 'line', speaker: 'caller', text: 'Hi' }] }, undefined, randomUUID())).status, 403);
+  assert.equal((await events({ events: [{ type: 'line', speaker: 'robot', text: 'Hi' }] })).status, 400);
+  const posted = await events({ events: [{ type: 'line', speaker: 'agent', text: 'Thanks for calling.' }, { type: 'line', speaker: 'caller', text: 'I was charged twice.' }] });
+  assert.equal(posted.status, 200, JSON.stringify(posted.data));
+  const ended = await events({ events: [{ type: 'end', reason: 'hung_up' }] });
+  assert.deepEqual(ended.data, { accepted: 1, ended: true });
+  assert.deepEqual((await events({ events: [{ type: 'line', speaker: 'caller', text: 'late' }] })).data, { accepted: 0, ended: true });
+  const after = (await call(N + '/calls', manager)).data;
+  assert.ok(!after.calls.some((item: { id: string }) => item.id === live.id), 'the call leaves the floor when it ends');
+
+  // Phone calls: the dialed number names exactly one inbound AI campaign; unknown numbers are refused.
+  assert.equal((await worker('/sessions', { dialedNumber: '+15559990000', callerNumber: '+14155550123', room: 'phone-unknown' })).status, 404);
+  const phone = await worker('/sessions', { dialedNumber: '+15550102477', callerNumber: '+14155550123', room: 'phone-check-1' });
+  assert.equal(phone.status, 200, JSON.stringify(phone.data));
+  assert.match(phone.data.agent.instructions, /After-hours tech line/);
+  assert.equal((await worker('/sessions', { dialedNumber: '+15550102477', room: 'phone-check-1' })).status, 409, 'one session per room');
+  const phoneFloor = (await call(N + '/calls', manager)).data;
+  assert.ok(phoneFloor.calls.some((item: { customer: string }) => item.customer === '•••-•••-0123'), 'the caller number is masked');
+  assert.equal((await worker(`/sessions/${phone.data.sessionId}/events`, { events: [{ type: 'end', reason: 'hung_up' }] }, { 'x-voice-session': phone.data.sessionToken })).status, 200);
+
+  // At most two open test calls per person.
+  assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')).status, 200);
+  assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')).status, 200);
+  assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')).status, 429);
+});

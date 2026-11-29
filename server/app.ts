@@ -23,6 +23,7 @@ import { chooseAssistant, draftConfig, integrations, removeIntegration, saveInte
 import { listProviders, platformUsage, providerVersions, rollbackProvider, saveProvider, setProviderActive } from './providers.ts';
 import { probe, ProviderError } from './llm.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
+import { startTestCall, workerRequest } from './voice.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
@@ -246,7 +247,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'DELETE' && chat) return deleteChat(db, uuid(id), actor, uuid(chat));
     }
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup|test-call))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -304,6 +305,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       }
       if (module === 'campaigns' && child && suffix === 'team' && method === 'PUT') return assignCampaign(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'setup' && method === 'PUT') return saveCampaignSetup(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'campaigns' && child && suffix === 'test-call' && method === 'POST') return startTestCall(db, tenant, actor, uuid(child), correlation);
       if (module === 'campaigns' && child && suffix === 'contacts' && method === 'POST') return addCampaignContacts(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);
       if (module === 'campaigns' && !suffix) {
@@ -385,6 +387,11 @@ const json = (res: ServerResponse, status: number, value: unknown) => {
   res.end(JSON.stringify(value));
 };
 
+// The browser test call connects to LiveKit (signalling over WebSocket, then WebRTC). LiveKit Cloud is allowed by
+// default; a self-hosted LiveKit server's origin can be added with LIVEKIT_CSP_ORIGINS (space-separated).
+const liveKitOrigins = ['wss://*.livekit.cloud', 'https://*.livekit.cloud',
+  ...(process.env.LIVEKIT_CSP_ORIGINS ?? '').split(/\s+/).filter((item) => /^(?:https|wss):\/\/[\w.*-]+(?::\d+)?$/.test(item))].join(' ');
+
 const staticTypes: Record<string, string> = { js: 'text/javascript', css: 'text/css', html: 'text/html' };
 
 let verified: Promise<void> | undefined;
@@ -428,7 +435,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKitOrigins}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
   try {
     const path = new URL(req.url ?? '/', origin).pathname;
     if (path === '/api/demo-password' && req.method === 'GET') {
@@ -451,6 +458,11 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
         console.error('database_unavailable', problem, (error as { code?: string }).code ?? '');
         reject(503, `database_${problem}`);
       });
+      // The voice agent worker (agent/) is not a browser: it authenticates with its own secret, not a session cookie.
+      if (path.startsWith('/api/voice/worker/')) {
+        json(res, 200, await workerRequest(req, path, () => input(req, 32_768)));
+        return;
+      }
       if (serverless) background(catchUp());
       const value = await api(req, res, path, correlation);
       if (!res.writableEnded) json(res, 200, value);
