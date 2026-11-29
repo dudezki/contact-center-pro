@@ -245,7 +245,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
   </template>
   </template>
 
-  <Telephony v-else :tenant="tenant" :part="telephonyPart" @drawer="(value) => emit('drawer', value)" />
+  <Telephony v-else :tenant="tenant" :part="telephonyPart" @drawer="(value) => emit('drawer', value)" @navigate="(url) => emit('navigate', url)" />
 
   <Teleport to="body">
     <Transition name="slide">

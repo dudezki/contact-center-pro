@@ -1614,4 +1614,53 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
 
   // Clean up: the campaign goes back to its persona.
   assert.equal((await call(N + `/campaigns/${outbound.id}/voice-agent`, admin, 'PUT', { agentId: null })).data.agentId, null);
+
+  // Settings saves are partial: saving the Gatekeeper leaves the agent name alone, and the other way round.
+  assert.equal((await call(N + '/voice/settings', admin, 'PUT', { agentName: 'northstar-voice' })).data.worker.agentName, 'northstar-voice');
+  assert.equal((await call(N + '/voice/settings', admin, 'PUT', { inboundAgentId: gatekeeper })).data.worker.agentName, 'northstar-voice');
+  assert.equal((await call(N + '/voice/settings', admin, 'PUT', { agentName: 'no spaces' })).data.code, 'invalid_agent_name');
+  assert.equal((await call(N + '/voice/settings', admin)).data.inboundAgentId, gatekeeper);
+
+  // Bring your own LiveKit: a workspace's own worker gets its own credential, shown once, limited to that workspace.
+  assert.equal((await call(N + '/voice/worker-secret', manager, 'POST')).status, 403);
+  const minted = await call(N + '/voice/worker-secret', admin, 'POST');
+  assert.equal(minted.status, 200, JSON.stringify(minted.data));
+  const own = minted.data.secret as string;
+  assert.ok(own.length >= 32);
+  const reread = (await call(N + '/voice/settings', admin)).data;
+  assert.equal(reread.worker.credential, true);
+  assert.equal(reread.worker.hint, own.slice(-4));
+  assert.equal(reread.worker.seenAt, null);
+  assert.ok(!JSON.stringify(reread).includes(own), 'the credential is never shown again');
+  const scoped = async (path: string, body: unknown, key: string, workspace: string, headers: Record<string, string> = {}) => {
+    const res = await fetch(origin + '/api/voice/worker' + path, { method: 'POST', body: JSON.stringify(body),
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}`, 'x-voice-workspace': workspace, ...headers } });
+    return { status: res.status, data: await res.json() };
+  };
+  assert.equal((await scoped('/ping', {}, own, beacon.id)).status, 401, 'the credential belongs to one workspace');
+  assert.equal((await scoped('/ping', {}, own.slice(0, -1) + (own.endsWith('A') ? 'B' : 'A'), northstar.id)).status, 401);
+  assert.equal((await scoped('/ping', {}, secret, northstar.id)).status, 401, 'the platform secret is not a workspace credential');
+  assert.equal((await scoped('/ping', {}, own, northstar.id)).status, 200);
+  assert.ok((await call(N + '/voice/settings', admin)).data.worker.seenAt, 'the check-in shows as verified');
+
+  // The scoped worker answers its own workspace's sessions only.
+  const beaconCredential = (await call(`/tenants/${beacon.id}/voice/worker-secret`, beaconAdmin, 'POST')).data.secret as string;
+  const ownTest = await call(N + `/ai-agents/${gatekeeper}/voice/test`, admin, 'POST', { direction: 'inbound' });
+  assert.equal(ownTest.status, 200, JSON.stringify(ownTest.data));
+  const ownToken = dispatched(ownTest.data.token);
+  assert.equal((await scoped('/sessions', { voiceToken: ownToken, room: ownTest.data.room }, beaconCredential, beacon.id)).status, 403);
+  assert.equal((await scoped('/sessions', { dialedNumber: '+15550197731', room: 'byo-phone-1' }, beaconCredential, beacon.id)).status, 404,
+    'another workspace\'s number is refused');
+  const ownSession = await scoped('/sessions', { voiceToken: ownToken, room: ownTest.data.room }, own, northstar.id);
+  assert.equal(ownSession.status, 200, JSON.stringify(ownSession.data));
+  assert.equal((await scoped(`/sessions/${ownSession.data.sessionId}/events`, { events: [{ type: 'end', reason: 'hung_up' }] }, beaconCredential, beacon.id,
+    { 'x-voice-session': ownSession.data.sessionToken })).status, 403);
+  assert.equal((await scoped(`/sessions/${ownSession.data.sessionId}/events`, { events: [{ type: 'end', reason: 'hung_up' }] }, own, northstar.id,
+    { 'x-voice-session': ownSession.data.sessionToken })).status, 200);
+
+  // Revoking stops the worker; both workspaces are cleaned up.
+  assert.equal((await call(N + '/voice/worker-secret', admin, 'DELETE')).data.worker.credential, false);
+  assert.equal((await scoped('/ping', {}, own, northstar.id)).status, 401);
+  assert.equal((await call(`/tenants/${beacon.id}/voice/worker-secret`, beaconAdmin, 'DELETE')).status, 200);
+  assert.equal((await call(N + '/voice/settings', admin, 'PUT', { agentName: null })).data.worker.agentName, null);
 });

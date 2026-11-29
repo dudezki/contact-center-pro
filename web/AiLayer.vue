@@ -5,6 +5,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import AgentEditor from './AgentEditor.vue';
+import VoiceGatekeeper from './VoiceGatekeeper.vue';
 import { api, ApiError, type AiAgent, type AiLayerView } from './api';
 
 const props = defineProps<{ tenant: string }>();
@@ -103,6 +104,8 @@ onBeforeUnmount(() => controller.abort());
       </tr></tbody>
     </table></div>
     <p class="hint section-note">An agent never has access of its own. It reads only what the person asking could open in the dashboard, and only through the tools it is given here.</p>
+
+    <VoiceGatekeeper v-if="view.canManage" :tenant="tenant" @navigate="(url) => emit('navigate', url)" @changed="load" />
 
     <template v-if="view.canManage && view.limits.usedToday !== null">
       <div class="block-head section-gap"><h2 id="usage-title"><Icon name="analytics" class="head-icon" />Usage today</h2><span>Command Center and agents, all providers</span></div>

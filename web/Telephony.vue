@@ -13,7 +13,7 @@ import { ago } from './labels';
 
 // Integrations shows one part per tab: the providers, the numbers synced from them, or their webhook events.
 const props = withDefaults(defineProps<{ tenant: string; part?: 'providers' | 'numbers' | 'events' }>(), { part: 'providers' });
-const emit = defineEmits<{ drawer: [open: boolean] }>();
+const emit = defineEmits<{ drawer: [open: boolean]; navigate: [url: string] }>();
 
 const base = `/api/tenants/${props.tenant}/telephony`;
 const view = ref<TelephonyView>();
@@ -140,7 +140,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading telephony…</span><i></i><i></i></div>
 
   <template v-if="view && part === 'providers'">
-    <p class="hint section-note">Carriers are setup only for now: credentials, connection tests, numbers, routing and signed webhooks are live, and their calls in this app are still simulated. Voice agents below take real test and inbound calls through LiveKit.</p>
+    <p class="hint section-note">Carriers are setup only for now: credentials, connection tests, numbers, routing and signed webhooks are live, and their calls in this app are still simulated. Voice agents (set up in the AI Layer) take real calls through the LiveKit connection and the voice settings below.</p>
     <div class="table-wrap bleed"><table v-cards class="inbox integrations" aria-labelledby="telephony-title">
       <thead><tr><th scope="col">Provider</th><th scope="col" class="hide-sm">Can do</th><th scope="col" class="hide-sm">Credentials</th><th scope="col">Numbers</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
       <tbody><tr v-for="item in view.providers" :key="item.provider">
@@ -152,7 +152,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
         <td class="view-col"><button class="view-button" type="button" :aria-label="(item.configured ? 'Edit ' : 'Set up ') + item.label" :data-tip="item.configured ? 'Edit' : 'Set up'" @click="configure(item)"><Icon :name="item.configured ? 'edit' : 'plus'" /></button></td>
       </tr></tbody>
     </table></div>
-    <VoiceSettings :tenant="tenant" />
+    <VoiceSettings :key="view.providers.find((item) => item.provider === 'livekit')?.configured ? 'own' : 'platform'" :tenant="tenant" @navigate="(url) => emit('navigate', url)" />
   </template>
 
   <template v-if="view && part === 'numbers'">

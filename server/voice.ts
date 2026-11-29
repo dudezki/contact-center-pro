@@ -11,7 +11,7 @@
 // who gets a single-use start token that travels to the worker inside LiveKit's agent dispatch. A phone call is
 // matched to a workspace by the number that was dialed. All writes run under the tenant role, so RLS keeps them
 // in that one workspace.
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { audit, enterControl, enterTenant, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
@@ -20,7 +20,7 @@ import { publishBarges, publishFloor } from './callcenter.ts';
 import { MAX_AGENTS, todayUsage, type AgentModel } from './agents.ts';
 import { agentProvider, assistantConfig, type AssistantConfig } from './integrations.ts';
 import { ProviderError, startChat, type Turn } from './llm.ts';
-import { agentName, backendAccess, backends, browserGrant, dialOut, liveKitFor, supportedBackend } from './voice-backends.ts';
+import { agentName, backendAccess, backends, browserGrant, DEFAULT_WORKER_NAME, dialOut, liveKitFor, supportedBackend } from './voice-backends.ts';
 import { compileProfile, covers, defaultProfile, directions, parseProfile, readProfile, tones, voicemailModes,
   type CallDirection, type VoiceDirection, type VoiceProfile } from './voice-profile.ts';
 
@@ -60,12 +60,32 @@ export function verifyToken(token: unknown, kind: Claims['kind'], key = secret()
   return { kind, tenant: uuid(claims.tenant), session: uuid(claims.session), exp: claims.exp };
 }
 
-// The worker's own credential, sent as a bearer token on every worker request.
+// The worker's own credential, sent as a bearer token on every worker request: the platform's VOICE_AGENT_SECRET,
+// or, for a worker a workspace deployed in its own LiveKit project, that workspace's generated credential together
+// with an X-Voice-Workspace header. Returns the workspace such a worker is limited to, or null for the platform's.
 export function workerAuthorized(header: unknown, key = secret()) {
   if (!key) return reject(503, 'voice_not_configured');
   const given = Buffer.from(typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : '');
   const expected = Buffer.from(key);
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) reject(401, 'invalid_worker_credential');
+}
+
+const bearer = (header: unknown) => typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : '';
+const digest = (value: string) => createHash('sha256').update(value).digest();
+
+async function workerScope(req: IncomingMessage): Promise<string | null> {
+  if (!secret()) return reject(503, 'voice_not_configured');
+  const named = req.headers['x-voice-workspace'];
+  if (named === undefined) { workerAuthorized(req.headers.authorization); return null; }
+  const workspace = uuid(named);
+  const given = bearer(req.headers.authorization);
+  if (given.length < 32 || given.length > 128) reject(401, 'invalid_worker_credential');
+  const stored = await transaction(async (db) => {
+    const { rows: [row] } = await db.query('SELECT dashboard.voice_worker_secret($1) AS hash', [workspace]);
+    return row?.hash as Buffer | null;
+  });
+  if (!stored || !timingSafeEqual(digest(given), stored)) reject(401, 'invalid_worker_credential');
+  return workspace;
 }
 
 // ---- What the agent says ----------------------------------------------------------------------------------------
@@ -113,9 +133,11 @@ async function voiceAgent(db: Client, tenant: string, id: string | null | undefi
 }
 
 async function settingsRow(db: Client, tenant: string) {
-  const { rows: [row] } = await db.query(`SELECT backend, inbound_agent_id AS "inboundAgentId", outbound_trunk AS "outboundTrunk"
+  const { rows: [row] } = await db.query(`SELECT backend, inbound_agent_id AS "inboundAgentId", outbound_trunk AS "outboundTrunk",
+      agent_name AS "agentName", worker_secret_hint AS "workerHint", worker_seen_at AS "workerSeenAt"
     FROM dashboard.voice_settings WHERE tenant_id = $1`, [tenant]);
-  return (row ?? { backend: 'livekit', inboundAgentId: null, outboundTrunk: null }) as { backend: string; inboundAgentId: string | null; outboundTrunk: string | null };
+  return (row ?? { backend: 'livekit', inboundAgentId: null, outboundTrunk: null, agentName: null, workerHint: null, workerSeenAt: null }) as {
+    backend: string; inboundAgentId: string | null; outboundTrunk: string | null; agentName: string | null; workerHint: string | null; workerSeenAt: string | null };
 }
 
 // The agent for a call: the one the session names (an AI Layer test), else the campaign's own, else the
@@ -141,10 +163,10 @@ async function checkOpenTests(db: Client, tenant: string, actor: string) {
 }
 
 async function openBrowserSession(db: Client, tenant: string, actor: Actor, values: { campaign: string | null; agent: string | null; direction: CallDirection },
-  audited: string, correlation: string, backend: string) {
+  audited: string, correlation: string, settings: Awaited<ReturnType<typeof settingsRow>>) {
   // Connections are read under the control role (server/telephony.ts), the session under the tenant role.
   await enterControl(db);
-  const access = await backendAccess(db, tenant, backend);
+  const access = await backendAccess(db, tenant, settings.backend, settings.agentName);
   await enterTenant(db, tenant);
   await checkOpenTests(db, tenant, actor.id);
   const { rows: [session] } = await db.query(`INSERT INTO dashboard.voice_sessions (tenant_id, campaign_id, agent_id, direction, channel, room, started_by, caller)
@@ -167,7 +189,7 @@ export async function startTestCall(db: Client, tenant: string, actor: Actor, id
   await editable(db, tenant, actor, workspace.role, id);
   const { rows: [campaign] } = await db.query('SELECT agent_mode, direction FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
   if (campaign.agent_mode === 'human') reject(409, 'campaign_has_no_ai');
-  return openBrowserSession(db, tenant, actor, { campaign: id, agent: null, direction: campaign.direction }, 'voice.test_call', correlation, settings.backend);
+  return openBrowserSession(db, tenant, actor, { campaign: id, agent: null, direction: campaign.direction }, 'voice.test_call', correlation, settings);
 }
 
 // ---- Outbound test call to a phone ------------------------------------------------------------------------------
@@ -185,7 +207,7 @@ export async function startPhoneTest(tenant: string, actor: Actor, id: string, b
     const settings = await settingsRow(db, tenant);
     if (!settings.outboundTrunk) reject(409, 'outbound_trunk_missing');
     await enterControl(db);
-    const access = await backendAccess(db, tenant, settings.backend);
+    const access = await backendAccess(db, tenant, settings.backend, settings.agentName);
     await enterTenant(db, tenant);
     await editable(db, tenant, actor, workspace.role, id);
     const { rows: [campaign] } = await db.query('SELECT agent_mode, direction, voice_agent_id FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
@@ -222,45 +244,87 @@ export async function startPhoneTest(tenant: string, actor: Actor, id: string, b
   return { sessionId: prepared.session, status: 'answered' };
 }
 
-// ---- Workspace voice settings (Settings → Integrations → Telephony) -----------------------------------------------
+// ---- Workspace voice settings (AI Layer: Gatekeeper; Telephony: backend, trunk, own worker) -----------------------------------------------
 const agentList = async (db: Client, tenant: string) => (await db.query(`SELECT id, slug, name, voice_direction AS direction, active
   FROM dashboard.ai_layer_agents WHERE tenant_id = $1 ORDER BY name`, [tenant])).rows as { id: string; slug: string; name: string; direction: VoiceDirection | null; active: boolean }[];
 
+// Workspace voice settings (admins). The AI Layer shows the Gatekeeper; Settings → Integrations → Telephony shows the
+// backend, the SIP outbound trunk and the workspace's own worker when it brings its own LiveKit project. The worker
+// credential itself is never returned, only its hint.
 export async function voiceSettings(db: Client, tenant: string, actor: Actor) {
-  await context(db, tenant, actor.id, 'settings');
-  const liveKit = !!await liveKitFor(db, tenant);
+  await context(db, tenant, actor.id, 'ai_manage');
+  const access = await liveKitFor(db, tenant);
   await enterTenant(db, tenant);
-  const settings = await settingsRow(db, tenant);
-  return { ...settings, backends, liveKit, ready: !!secret(), agentName, agents: await agentList(db, tenant) };
+  const { workerHint, workerSeenAt, agentName: ownAgent, ...settings } = await settingsRow(db, tenant);
+  return {
+    ...settings, backends, liveKit: !!access, liveKitSource: access?.source ?? null, ready: !!secret(),
+    agentName: access?.source === 'workspace' ? ownAgent || DEFAULT_WORKER_NAME : agentName,
+    worker: { agentName: ownAgent, credential: !!workerHint, hint: workerHint, seenAt: workerSeenAt, workspaceId: tenant },
+    agents: await agentList(db, tenant),
+  };
 }
 
-export async function saveVoiceSettings(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
-  await context(db, tenant, actor.id, 'settings');
-  const backend = typeof body.backend === 'string' ? body.backend : 'livekit';
-  if (!backends.some((item) => item.key === backend)) reject(400, 'invalid_voice_backend');
-  if (!supportedBackend(backend)) reject(409, 'voice_backend_unsupported');
-  const trunk = body.outboundTrunk === null || body.outboundTrunk === '' || body.outboundTrunk === undefined ? null : body.outboundTrunk;
-  if (trunk !== null && (typeof trunk !== 'string' || !/^[\w-]{1,80}$/.test(trunk))) reject(400, 'invalid_outbound_trunk');
-  const inbound = body.inboundAgentId === null || body.inboundAgentId === undefined || body.inboundAgentId === '' ? null : uuid(body.inboundAgentId);
+// Generates the credential for a worker the workspace runs in its own LiveKit project. Shown once; only its
+// SHA-256 is stored. Generating again replaces it, so the old worker stops being accepted.
+export async function rotateWorkerSecret(db: Client, tenant: string, actor: Actor, correlation: string) {
+  await context(db, tenant, actor.id, 'ai_manage');
+  const value = randomBytes(32).toString('base64url');
   await enterTenant(db, tenant);
-  if (inbound) {
+  const settings = await settingsRow(db, tenant);
+  await db.query(`INSERT INTO dashboard.voice_settings (tenant_id, backend, inbound_agent_id, outbound_trunk, agent_name, worker_secret_hash, worker_secret_hint, updated_by)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    ON CONFLICT (tenant_id) DO UPDATE SET worker_secret_hash = excluded.worker_secret_hash, worker_secret_hint = excluded.worker_secret_hint,
+      worker_seen_at = NULL, updated_by = excluded.updated_by, updated_at = now()`,
+    [tenant, settings.backend, settings.inboundAgentId, settings.outboundTrunk, settings.agentName, digest(value), value.slice(-4), actor.id]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'voice.worker_secret', correlation, null);
+  return { ...(await voiceSettings(db, tenant, actor)), secret: value };
+}
+
+export async function revokeWorkerSecret(db: Client, tenant: string, actor: Actor, correlation: string) {
+  await context(db, tenant, actor.id, 'ai_manage');
+  await enterTenant(db, tenant);
+  await db.query(`UPDATE dashboard.voice_settings SET worker_secret_hash = NULL, worker_secret_hint = NULL, worker_seen_at = NULL,
+      updated_by = $2, updated_at = now() WHERE tenant_id = $1`, [tenant, actor.id]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'voice.worker_secret_revoke', correlation, null);
+  return voiceSettings(db, tenant, actor);
+}
+
+// Partial: only the fields in the body change. The AI Layer saves the Gatekeeper; Telephony saves the backend, the
+// SIP outbound trunk and the workspace's own agent name.
+export async function saveVoiceSettings(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+  await context(db, tenant, actor.id, 'ai_manage');
+  const has = (key: string) => Object.hasOwn(body, key);
+  const blank = (value: unknown) => value === null || value === undefined || value === '';
+  await enterTenant(db, tenant);
+  const current = await settingsRow(db, tenant);
+  const backend = has('backend') ? body.backend : current.backend;
+  if (typeof backend !== 'string' || !backends.some((item) => item.key === backend)) reject(400, 'invalid_voice_backend');
+  if (!supportedBackend(backend as string)) reject(409, 'voice_backend_unsupported');
+  const trunk = has('outboundTrunk') ? (blank(body.outboundTrunk) ? null : body.outboundTrunk) : current.outboundTrunk;
+  if (trunk !== null && (typeof trunk !== 'string' || !/^[\w-]{1,80}$/.test(trunk))) reject(400, 'invalid_outbound_trunk');
+  const ownAgent = has('agentName') ? (blank(body.agentName) ? null : body.agentName) : current.agentName;
+  if (ownAgent !== null && (typeof ownAgent !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(ownAgent))) reject(400, 'invalid_agent_name');
+  const inbound = has('inboundAgentId') ? (blank(body.inboundAgentId) ? null : uuid(body.inboundAgentId)) : current.inboundAgentId;
+  if (inbound && inbound !== current.inboundAgentId) {
     const agent = await voiceAgent(db, tenant, inbound);
     if (!agent) reject(400, 'invalid_voice_agent');
     if (!covers(agent!.direction, 'inbound')) reject(409, 'voice_agent_wrong_direction');
   }
-  await db.query(`INSERT INTO dashboard.voice_settings (tenant_id, backend, inbound_agent_id, outbound_trunk, updated_by) VALUES ($1, $2, $3, $4, $5)
+  await db.query(`INSERT INTO dashboard.voice_settings (tenant_id, backend, inbound_agent_id, outbound_trunk, agent_name, updated_by) VALUES ($1, $2, $3, $4, $5, $6)
     ON CONFLICT (tenant_id) DO UPDATE SET backend = excluded.backend, inbound_agent_id = excluded.inbound_agent_id,
-      outbound_trunk = excluded.outbound_trunk, updated_by = excluded.updated_by, updated_at = now()`, [tenant, backend, inbound, trunk, actor.id]);
+      outbound_trunk = excluded.outbound_trunk, agent_name = excluded.agent_name, updated_by = excluded.updated_by, updated_at = now()`,
+    [tenant, backend, inbound, trunk, ownAgent, actor.id]);
   await enterControl(db);
   await audit(db, actor.id, tenant, 'voice.settings', correlation, null);
   return voiceSettings(db, tenant, actor);
 }
 
-// One click from the Telephony settings: an AI Layer agent named "Inbound Agent (Gatekeeper)" with the standard
+// One click from AI Layer → Voice agents: an AI Layer agent named "Inbound Agent (Gatekeeper)" with the standard
 // profile, set as the workspace's default inbound agent. Admins then shape it on its AI Layer page.
 export async function createGatekeeper(db: Client, tenant: string, actor: Actor, correlation: string) {
-  const workspace = await context(db, tenant, actor.id, 'settings');
-  if (!workspace.permissions.includes('ai_manage')) reject(403, 'forbidden');
+  await context(db, tenant, actor.id, 'ai_manage');
   await enterTenant(db, tenant);
   const settings = await settingsRow(db, tenant);
   if (settings.inboundAgentId) reject(409, 'gatekeeper_exists');
@@ -338,7 +402,7 @@ export async function startAgentTest(db: Client, tenant: string, actor: Actor, i
   await enterTenant(db, tenant);
   await testableAgent(db, tenant, id, direction);
   const settings = await settingsRow(db, tenant);
-  return openBrowserSession(db, tenant, actor, { campaign: null, agent: id, direction }, 'voice.agent_test', correlation, settings.backend);
+  return openBrowserSession(db, tenant, actor, { campaign: null, agent: id, direction }, 'voice.agent_test', correlation, settings);
 }
 
 // The simulator's text mode: the same compiled instructions, answered by the agent's own model (AI Layer) instead
@@ -461,11 +525,13 @@ async function target(db: Client, dialed: string): Promise<Target | undefined> {
   return row ? { tenant: row.tenant_id, campaign: row.campaign_id, queue: null } : undefined;
 }
 
-export async function workerStart(body: Record<string, unknown>) {
+export async function workerStart(body: Record<string, unknown>, scope: string | null = null) {
   return transaction(async (db) => {
     let tenant: string, session: string, numberQueue: string | null = null;
     if (body.voiceToken !== undefined) {
       const claims = verifyToken(body.voiceToken, 'start');
+      // A workspace's own worker only answers that workspace's sessions.
+      if (scope && claims.tenant !== scope) reject(403, 'workspace_mismatch');
       tenant = claims.tenant;
       session = claims.session;
       await enterTenant(db, tenant);
@@ -480,6 +546,7 @@ export async function workerStart(body: Record<string, unknown>) {
       const found = await target(db, dialed);
       if (!found) reject(404, 'number_not_assigned');
       tenant = found!.tenant;
+      if (scope && tenant !== scope) reject(404, 'number_not_assigned');
       await enterTenant(db, tenant);
       // A number with no campaign needs a Gatekeeper to answer it.
       const gatekeeper = found!.campaign ? null : await resolveAgent(db, tenant, 'inbound', null, null);
@@ -554,8 +621,9 @@ function parseEvents(body: Record<string, unknown>): WorkerEvent[] {
   });
 }
 
-export async function workerEvents(id: string, sessionToken: unknown, body: Record<string, unknown>) {
+export async function workerEvents(id: string, sessionToken: unknown, body: Record<string, unknown>, scope: string | null = null) {
   const claims = verifyToken(sessionToken, 'session');
+  if (scope && claims.tenant !== scope) reject(403, 'workspace_mismatch');
   if (claims.session !== uuid(id)) reject(403, 'session_mismatch');
   const events = parseEvents(body);
   return transaction(async (db) => {
@@ -588,12 +656,27 @@ export async function workerEvents(id: string, sessionToken: unknown, body: Reco
   });
 }
 
+// A workspace's own worker checks in when it starts (and on every call), so the AI Layer can show it is deployed.
+async function workerPing(scope: string | null) {
+  if (!scope) return { ok: true, workspace: null };
+  await transaction(async (db) => {
+    await enterTenant(db, scope);
+    await db.query('UPDATE dashboard.voice_settings SET worker_seen_at = now() WHERE tenant_id = $1', [scope]);
+  });
+  return { ok: true, workspace: scope };
+}
+
 // Routes /api/voice/worker/*. These requests come from the worker, not a browser: no cookie and no origin.
 export async function workerRequest(req: IncomingMessage, path: string, readBody: () => Promise<Record<string, unknown>>) {
-  workerAuthorized(req.headers.authorization);
+  const scope = await workerScope(req);
   if (req.method !== 'POST') return reject(404, 'route_not_found');
-  if (path === '/api/voice/worker/sessions') return workerStart(await readBody());
+  if (path === '/api/voice/worker/ping') return workerPing(scope);
+  if (path === '/api/voice/worker/sessions') {
+    const started = await workerStart(await readBody(), scope);
+    if (scope) await workerPing(scope);
+    return started;
+  }
   const events = /^\/api\/voice\/worker\/sessions\/([^/]+)\/events$/.exec(path);
-  if (events) return workerEvents(events[1]!, req.headers['x-voice-session'], await readBody());
+  if (events) return workerEvents(events[1]!, req.headers['x-voice-session'], await readBody(), scope);
   return reject(404, 'route_not_found');
 }

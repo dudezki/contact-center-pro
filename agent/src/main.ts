@@ -72,4 +72,6 @@ export default defineAgent({
   },
 });
 
+if (process.env.CC_WORKSPACE_ID) void api.ping().then(() => console.info('voice_worker_checked_in'), (error) => console.warn('voice_worker_ping_failed', (error as Error).message));
+
 cli.runApp(new ServerOptions({ agent: fileURLToPath(import.meta.url), agentName }));
