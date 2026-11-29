@@ -1674,13 +1674,23 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .agent-profile .record-feed .agent-instructions { margin-top: 0; max-width: none; }
 li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transparent; color: var(--violet); }
 /* The simulator pinned at the top of the agent profile's center column. */
-.pinned-sim { gap: 8px; max-width: none; }
-.sim-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.sim-bar .record-label { margin: 0 4px 0 0; }
-.sim-bar .sim-hide { margin-left: auto; }
-.pinned-sim .test-call-log { max-height: 200px; }
-.pinned-sim .test-call-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.pinned-sim .hint { margin: 0; }
-.sim-off { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* Agent simulator window (web/AgentSimulator.vue): reuses the docked chat window, a little wider for the voice call. */
+.sim-dock { right: 84px; z-index: 30; }
+.sim-window { width: 380px; height: min(540px, calc(100dvh - 90px)); }
+.sim-window.minimized { width: 260px; height: auto; }
+.sim-window .chat-avatar .icon { width: 17px; height: 17px; }
+.sim-modes { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.sim-body { display: flex; flex-direction: column; gap: 10px; }
+.sim-body > .hint { margin: 0; }
+.sim-body .chat-log { flex: none; }
+.sim-body .chat-hello { margin: auto 0; padding-block: 20px; }
+.sim-body .test-call { margin: 0; }
+.sim-window .chat-compose { align-items: center; }
+@media (max-width: 640px) {
+  .sim-dock { left: 0; right: 0; }
+  .sim-window { width: auto; height: var(--sheet-height, 100dvh); }
+  .sim-window.minimized { width: min(300px, calc(100vw - 100px)); height: auto; }
+}
 .record-access { display: grid; gap: 12px; align-content: start; }
 .record-access .access-line { color: var(--muted); }
+.record-access .sim-open { justify-self: start; }

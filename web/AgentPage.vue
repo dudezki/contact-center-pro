@@ -81,6 +81,7 @@ const tab = ref<Tab>('activity');
 // The simulator in the header uses the saved voice profile: it reloads after a save and warns about unsaved edits.
 const voiceRevision = ref(0);
 const voiceDirty = ref(false);
+const simOpen = ref(false);
 // Leaving the Voice tab drops its unsaved edits, so the simulator no longer needs to warn about them.
 watch(tab, (value) => { if (value !== 'voice') voiceDirty.value = false; });
 const tabs = computed(() => [
@@ -138,7 +139,7 @@ onBeforeUnmount(() => controller.abort());
         </div>
       </div>
       <div v-if="data" class="record-compose record-access">
-        <AgentSimulator v-if="data.access.edit" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :revision="voiceRevision" :dirty="voiceDirty" @setup="tab = 'voice'" />
+        <button v-if="data.access.edit" class="ghost small sim-open" type="button" :aria-pressed="simOpen" @click="simOpen = true"><Icon name="ai" />Simulate</button>
         <p class="access-line"><strong>Your access.</strong> {{ accessLabel(data.access) }}
           <span v-if="data.access.edit && !data.access.use" class="muted">Your role is not in its audience, so the Command Center won't hand it your questions.</span></p>
       </div>
@@ -148,6 +149,8 @@ onBeforeUnmount(() => controller.abort());
         <span class="status" :class="data.agent.active ? 'is-closed' : 'muted-status'">{{ data.agent.active ? 'Active' : 'Off' }}</span>
       </div>
     </header>
+    <AgentSimulator v-if="data?.access.edit && simOpen" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :name="data.agent.name" :revision="voiceRevision" :dirty="voiceDirty"
+      @setup="tab = 'voice'" @close="simOpen = false" />
 
     <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page()" back-label="Back to the AI Layer" @retry="load" @navigate="(url) => emit('navigate', url)" />
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>

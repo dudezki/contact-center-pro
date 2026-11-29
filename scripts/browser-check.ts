@@ -311,12 +311,28 @@ try {
   await ai.getByText('Change it with Edit agent.').waitFor();
   await ai.getByRole('tab', { name: /^Usage/ }).click();
   await ai.getByRole('tab', { name: /^Activity/ }).click();
-  // The simulator is pinned at the top of the center column; with voice off it points to the Voice tab.
-  await ai.getByRole('heading', { name: 'Simulator' }).waitFor();
-  await ai.getByRole('button', { name: 'Set up voice' }).click();
+  // Simulate opens a floating window like the docked chats; with voice off it points to the Voice tab and minimizes.
+  await ai.getByRole('button', { name: 'Simulate' }).click();
+  const sim = ai.getByRole('region', { name: 'Agent simulator' });
+  await sim.getByText('Voice is off for this agent').waitFor();
+  if (shots) { await ai.waitForTimeout(400); await ai.screenshot({ path: shots + '/agent-simulator.png' }); }
+  await sim.getByRole('button', { name: 'Set up voice' }).click();
   await ai.getByLabel('Introduces itself as').waitFor();
+  await sim.getByRole('button', { name: 'Expand the simulator' }).click();
+  await sim.getByRole('button', { name: 'Close the simulator' }).click();
+  assert.equal(await sim.count(), 0);
   await ai.getByRole('tab', { name: /^Activity/ }).click();
   if (shots) { await ai.waitForTimeout(400); await ai.screenshot({ path: shots + '/agent-profile.png' }); }
+  // On a phone the simulator fills the screen, like a chat.
+  await ai.setViewportSize({ width: 390, height: 844 });
+  await ai.getByRole('button', { name: 'Simulate' }).click();
+  const simBox = await ai.locator('.sim-window').boundingBox();
+  assert.ok(simBox && simBox.width >= 389 && simBox.height >= 700, 'simulator should fill a phone screen');
+  if (shots) { await ai.waitForTimeout(300); await ai.screenshot({ path: shots + '/agent-simulator-phone.png' }); }
+  await ai.keyboard.press('Escape');
+  await ai.keyboard.press('Escape');
+  assert.equal(await sim.count(), 0);
+  await ai.setViewportSize({ width: 1440, height: 900 });
   await ai.getByRole('button', { name: 'Edit agent' }).click();
   await ai.getByLabel('Instructions').waitFor();
   await ai.keyboard.press('Escape');
@@ -339,7 +355,7 @@ try {
   assert.equal(await aiAgent.getByRole('button', { name: 'Delete' }).count(), 0);
   await aiAgent.getByText('You can use it in the Command Center.').waitFor();
   assert.equal(await aiAgent.getByRole('tab', { name: /^Instructions/ }).count(), 0);
-  assert.equal(await aiAgent.getByRole('heading', { name: 'Simulator' }).count(), 0);
+  assert.equal(await aiAgent.getByRole('button', { name: 'Simulate' }).count(), 0);
   await aiAgent.getByRole('heading', { name: 'Reads for you' }).waitFor();
   assert.ok(await aiAgent.evaluate(() => document.documentElement.scrollWidth <= 390));
   await aiPhone.close();
