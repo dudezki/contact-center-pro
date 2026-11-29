@@ -15,7 +15,7 @@ export type CallFloor = {
 export type BargeView = {
   serverTime: string;
   call: { id: string; direction: 'inbound' | 'outbound'; status: string; kind: 'human' | 'ai' | null; agent: string; customer: string;
-    queue: string; createdAt: string; answeredAt: string | null; endedAt: string | null; bargedAt: string | null; live: boolean };
+    queue: string; createdAt: string; answeredAt: string | null; endedAt: string | null; bargedAt: string | null; live: boolean; voice?: boolean };
   transcript: { speaker: 'caller' | 'agent'; text: string; at: string }[];
 };
 export type Scores = { greeting: number; accuracy: number; compliance: number; empathy: number; resolution: number };
@@ -182,6 +182,10 @@ export type Grant = { subject: string; role: string; active: boolean };
 export type Catalog = { id: string; displayName: string; plan: string | null; status: string | null; revision: number };
 
 const messages: Record<string,string> = {
+  livekit_not_connected: 'Connect LiveKit in Settings → Integrations first.',
+  voice_not_configured: 'Voice calls are not set up on this deployment yet (VOICE_AGENT_SECRET is missing).',
+  campaign_has_no_ai: 'This campaign uses human agents only, so there is no AI agent to call.',
+  too_many_test_calls: 'You already have two test calls open. Hang up one first.',
   authentication_required: 'Your session expired. Sign in again to continue.',
   invalid_credentials: 'Check your demo username and password.',
   workspace_not_found: 'This workspace is unavailable to your account.',

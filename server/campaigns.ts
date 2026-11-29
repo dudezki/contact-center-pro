@@ -28,7 +28,7 @@ const assignedTo = (campaign: string, user: string) => `(EXISTS (SELECT FROM das
     WHERE (t.tenant_id, t.campaign_id) = (${campaign}.tenant_id, ${campaign}.id) AND tm.user_id = ${user}))`;
 
 // Locks a campaign for a change and checks the actor may change it.
-async function editable(db: Client, tenant: string, actor: Actor, role: string, id: string) {
+export async function editable(db: Client, tenant: string, actor: Actor, role: string, id: string) {
   const { rows: [campaign] } = await db.query(`SELECT direction, status, queue_id, manager_id FROM dashboard.campaigns
     WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenant, id]);
   if (!campaign) reject(404, 'campaign_not_found');

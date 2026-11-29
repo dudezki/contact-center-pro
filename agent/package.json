@@ -1,0 +1,22 @@
+{
+  "name": "contact-center-voice-agent",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p .",
+    "dev": "node dist/main.js dev",
+    "start": "node dist/main.js start"
+  },
+  "dependencies": {
+    "@livekit/agents": "1.10.0",
+    "@livekit/rtc-node": "1.2.2",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
