@@ -5,7 +5,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import { dms, isOnline, openChat } from './dms';
-import { initials, roleNames, tone, when } from './chat';
+import { initials, roleNames, tone, usePhoneSheet, when } from './chat';
 
 const props = defineProps<{ tenant: string }>();
 const emit = defineEmits<{ navigate: [url: string] }>();
@@ -14,6 +14,7 @@ const button = ref<HTMLButtonElement>();
 const search = ref<HTMLInputElement>();
 const query = ref('');
 
+usePhoneSheet(() => dms.listOpen);
 const label = computed(() => dms.unread ? `Chats, ${dms.unread} unread` : 'Chats');
 const badge = computed(() => dms.unread > 9 ? '9+' : String(dms.unread));
 const matches = (name: string) => name.toLowerCase().includes(query.value.trim().toLowerCase());

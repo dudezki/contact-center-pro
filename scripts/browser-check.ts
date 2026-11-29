@@ -361,9 +361,23 @@ try {
   await chatWindow.getByLabel('Message ns-agent').waitFor();
   await chatWindow.getByRole('button', { name: 'Close chat with ns-agent' }).click();
   await chatter.locator('.chat-window').waitFor({ state: 'detached' });
+  // A long chat opens on its newest message with the composer pinned at the bottom of the window.
+  await chatter.evaluate(async (path) => {
+    for (let i = 0; i < 25; i++) await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dashboard-action': '1' }, body: JSON.stringify({ body: 'Backlog note ' + i }) });
+  }, '/api/tenants/' + chatter.url().split('/')[4] + '/messages/ns-agent');
+  await chatter.getByRole('button', { name: /^Chats/ }).click();
+  await chatter.getByRole('region', { name: 'Chats', exact: true }).getByRole('button', { name: /ns-agent/ }).click();
+  await chatter.locator('.chat-bubble', { hasText: 'Backlog note 24' }).waitFor();
+  await chatter.waitForFunction(() => { const b = document.querySelector('.chat-window-body')!; return b.scrollHeight - b.scrollTop - b.clientHeight < 2; });
+  const pinned = await chatter.evaluate(() => [document.querySelector('.chat-compose')!.getBoundingClientRect().bottom, innerHeight]);
+  assert.equal(Math.round(pinned[0]!), pinned[1], 'composer sits at the bottom of the window');
+  await chatter.getByRole('button', { name: 'Close chat with ns-agent' }).click();
   // The full-page view still works for direct links.
   await chatter.goto(chatter.url().replace(/\/command$/, '/messages/ns-agent'));
-  await chatter.locator('.dm-bubble', { hasText: 'Can you take the 3pm callback?' }).waitFor();
+  await chatter.locator('.dm-bubble', { hasText: 'Backlog note 24' }).waitFor();
+  // The page itself does not scroll: the list of messages does, and the composer stays in view.
+  await chatter.waitForFunction(() => { const l = document.querySelector('.dm-log')!; return l.scrollHeight - l.scrollTop - l.clientHeight < 2; });
+  assert.ok(await chatter.evaluate(() => { const stage = document.querySelector('.stage')!; return stage.scrollHeight <= stage.clientHeight + 1; }), 'Messages page fits the screen');
   await chatDesk.close();
   const chatPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', isMobile: true, hasTouch: true });
   const reader = await chatPhone.newPage();
@@ -376,6 +390,8 @@ try {
   await phoneWindow.locator('.chat-bubble', { hasText: 'Can you take the 3pm callback?' }).waitFor();
   const phoneBox = await phoneWindow.boundingBox();
   assert.ok(phoneBox && phoneBox.width === 390 && phoneBox.height >= 840, 'chat fills the phone screen');
+  // The page behind a full-screen chat does not scroll.
+  assert.equal(await reader.evaluate(() => document.documentElement.classList.contains('sheet-lock')), true);
   await reader.getByRole('button', { name: 'Chats' }).waitFor({ state: 'attached' });
   assert.ok(await reader.evaluate(() => document.documentElement.scrollWidth <= 390));
   if (process.env.CHECK_CHAT_SHOTS) {
