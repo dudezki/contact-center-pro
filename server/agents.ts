@@ -42,7 +42,7 @@ const columns = `id, slug, name, purpose, instructions, tools, allowed_roles AS 
 
 // ---- Settings API --------------------------------------------------------------------------------------------
 
-async function todayUsage(db: Client, tenant: string) {
+export async function todayUsage(db: Client, tenant: string) {
   const { rows: [row] } = await db.query(`SELECT coalesce(sum(input_tokens + output_tokens), 0)::bigint AS used,
       (SELECT daily_token_cap FROM dashboard.ai_layer_settings WHERE tenant_id=$1) AS cap
     FROM dashboard.ai_layer_usage WHERE tenant_id=$1 AND day = current_date`, [tenant]);

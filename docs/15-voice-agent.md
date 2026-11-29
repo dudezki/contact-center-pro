@@ -1,11 +1,34 @@
-# Voice agent (LiveKit)
+# Voice agents (LiveKit)
 
-Real calls to a campaign's AI agent. The agent speaks as the campaign's **Setup** tab describes it: the script, AI persona, guardrails, hand-off rule and ideal customer profile. There are two ways to reach it:
+Real calls to AI voice agents, inbound and outbound. Who speaks is an **AI Layer agent with a voice profile**; how the call is connected is the workspace's **voice backend** (LiveKit today).
 
-1. **Test call** on the campaign Setup tab (AI persona section). The campaign's manager, or an admin, talks to the agent from the browser microphone and sees a live transcript. No phone number is needed.
-2. **A phone call** to a number that belongs to an inbound campaign with AI or blended agents.
+- **Inbound Agent (Gatekeeper).** Settings → Integrations → Telephony → *Voice agents* creates it in one click: an AI Layer agent with an inbound voice profile, set as the workspace's default inbound agent. It answers every inbound campaign that has not picked its own voice agent, and numbers routed to a queue rather than a campaign.
+- **Outbound only inside campaigns.** An agent whose profile covers outbound is picked on an outbound campaign's Setup tab. There is no workspace-wide outbound agent and no voice dialing outside a campaign.
+- **Campaign context.** On a campaign's calls the agent speaks from its own profile, and the campaign's Setup tab (goal, script, questions, objections, customer profile, guardrails, hand-off) is added as context. A campaign with no voice agent and no Gatekeeper falls back to its Setup persona, converted to the same standard profile.
+- **Simulator.** An AI Layer agent's page (admins) has a *Voice* section with the profile editor and a simulator: **Type** (the agent's AI Layer model answers in character, no LiveKit needed, counts toward the daily AI budget) or **Talk** (a browser voice call to the agent alone). An agent that takes both directions can be simulated either way.
+- **Test calls.** A campaign's Setup tab has **Test call** (inbound) or **Test outbound call** in the browser, and for admins on outbound campaigns **Call my phone**, which rings a real phone through the workspace's SIP outbound trunk.
 
-Both show on the Call dashboard as a live AI call. A manager who barges in sees the real transcript.
+## The voice profile (`cc.voice-agent/v1`)
+
+One provider-neutral JSON document per agent (`ai_layer_agents.voice_profile`, validated by `server/voice-profile.ts`). `voice_direction` is `inbound`, `outbound`, `both` or off.
+
+| Field | Meaning |
+| --- | --- |
+| `identity.name`, `identity.role` | Who the agent says it is. |
+| `language`, `tone` | Speech language (also picks the recognition language) and one of the campaign tones. |
+| `disclosure` | Said first on every call, for example that the caller is speaking with an AI. |
+| `inbound.greeting` | How it answers. |
+| `outbound.opening`, `outbound.voicemail`, `outbound.voicemailMessage` | How it opens a call it placed, and whether it hangs up or leaves a message on voicemail. Outbound calls always honour "don't call me again". |
+| `goal`, `instructions`, `knowledge` | What the call is for, how to behave, and the only facts it may state. |
+| `guardrails`, `handoff`, `closing` | What it never does, when to hand off to a person, how it ends. |
+| `limits.maxCallMinutes` | 1 to 30. The worker says goodbye and leaves at the limit. |
+| `models.stt`, `models.llm`, `models.tts`, `models.voice` | LiveKit Inference names. Blank uses the deployment's `VOICE_*` defaults. |
+
+`compileProfile` turns a profile, a direction and an optional campaign into the worker's `{ name, instructions, greeting, speaksFirst, maxCallSeconds, direction, models }`. Every backend adapter receives the same compiled result, so changing provider does not change the profile.
+
+## Backends (`server/voice-backends.ts`)
+
+An adapter connects a person and the agent: a browser grant (room token with agent dispatch) and an outbound dial (`createSipParticipant` on the workspace's SIP outbound trunk, waiting for an answer, then an explicit agent dispatch). Inbound phone calls are routed by the provider itself (a LiveKit dispatch rule pointed at the worker). LiveKit is the only adapter; Vapi is listed as *coming soon* and cannot be chosen until its adapter exists. The worker API below does not change between backends.
 
 ## How it fits together
 
@@ -20,13 +43,15 @@ Postgres: voice_sessions, voice_transcript_lines, calls (voice = true)
 ```
 
 - **The worker** (`agent/`) is a Node/TypeScript LiveKit Agents app (`@livekit/agents` 1.10). Vercel functions cannot hold a call open, so it runs on LiveKit Cloud's agent hosting. It has no database access and stores no workspace data or credentials.
-- **When a call starts**, the worker calls `POST /api/voice/worker/sessions`. The app works out the workspace and campaign, creates the session and the call row, and returns the agent's instructions, greeting and models. Editing the Setup tab changes the agent from the next call.
+- **When a call starts**, the worker calls `POST /api/voice/worker/sessions`. The app works out the workspace, campaign and agent (the session's own agent for a simulator test, else the campaign's voice agent, else the Gatekeeper for inbound, else the campaign's Setup persona), creates the session and the call row, and returns the compiled profile. Editing the profile or the Setup tab changes the agent from the next call. A simulator test of an agent alone has no queue, so it does not show on the Call dashboard.
 - **During the call**, the worker posts each finished turn (caller or agent) and finally the end of the call to `POST /api/voice/worker/sessions/:id/events`.
 - **Speech and model** run through LiveKit Inference by default, so no separate speech or model keys are needed. Each stage is a setting in the app's environment: `VOICE_STT_MODEL` (default `deepgram/nova-3`), `VOICE_LLM_MODEL` (`openai/gpt-4.1-mini`), `VOICE_TTS_MODEL` (`cartesia/sonic-3`) and `VOICE_TTS_VOICE`. Switching vendors is a setting, not a code change. The persona's language selects the speech recognition language (`multi` when it is not one of the common ones).
 
 ## Security and isolation
 
 - **Starting a test call** needs `campaign_manage` and the same ownership check as editing the campaign (its manager or an admin). Each start is audited as `voice.test_call`. A person can have at most two open test calls. A test the agent never joined expires after ten minutes.
+- **The simulator, voice profiles, voice settings and the Gatekeeper** are admin only (`ai_manage`, `settings`), audited as `voice.agent_test`, `ai_agent.voice`, `voice.settings` and `ai_agent.create`. Profile saves carry a version, so two admins cannot overwrite each other. An agent cannot drop a direction while it is the Gatekeeper or a campaign uses it for that direction.
+- **Call my phone** is for admins on outbound AI campaigns, needs a SIP outbound trunk ID in the voice settings, takes an E.164 number, refuses numbers marked do-not-call in the CRM, and allows ten a day per person. The number is stored masked. It is audited as `voice.phone_test`; a call that is not answered ends the session as `not_answered`.
 - **The browser** gets a LiveKit token for one room (`cc-test-<uuid>`), valid for 15 minutes, with no admin rights. The token's room configuration dispatches the agent named `VOICE_AGENT_NAME` (default `cc-voice-agent`) and carries a **start token**.
 - **Worker requests** all need `Authorization: Bearer <VOICE_AGENT_SECRET>`. On top of that:
   - A **start token** (HMAC-SHA256, 10 minutes, single use) names one workspace and one session, and must match the room.
@@ -57,15 +82,17 @@ This deployment reuses the LiveKit project of the CONNECT. demo (dudezki/contact
    lk agent create --secrets CC_API_URL=https://contact-center-pro.vercel.app --secrets VOICE_AGENT_SECRET=<same value as on Vercel>
    ```
    The CLI asks for a region (or pass `--region us-east`) and builds the image from `agent/Dockerfile`. Later changes deploy with `lk agent deploy`, and secrets change with `lk agent update-secrets --secrets KEY=VALUE`. LiveKit Cloud provides `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` to the worker itself. For a local run, copy `agent/.env.example` to `agent/.env`, then run `npm ci && npm run build && node --env-file=.env dist/main.js dev`.
-4. **Test from the browser.** Open an inbound campaign with AI or blended agents, go to **Setup**, save the setup, and press **Start test call**. Allow the microphone.
+4. **Test from the browser.** Open a campaign with AI or blended agents, go to **Setup**, save the setup, and press **Start test call**. Allow the microphone. Or create the Gatekeeper in Settings → Integrations → Telephony and use the simulator on its AI Layer page.
 5. **Phone calls (optional).**
    - Buy a number in LiveKit Cloud (Telephony → Phone numbers), or bring a SIP trunk from Twilio, Telnyx and others.
    - Add a dispatch rule that sends calls on that number to the agent named `cc-voice-agent` (individual rooms).
-   - Put the same number on the inbound campaign, or sync it and assign it to the campaign in the telephony setup.
+   - Put the same number on the inbound campaign, or sync it and assign it to the campaign (or a queue, for the Gatekeeper) in the telephony setup.
+6. **Outbound phone tests (optional).** Create a SIP outbound trunk in LiveKit Cloud (Telephony → SIP trunks, with your carrier's credentials) and paste its ID (`ST_…`) into Settings → Integrations → Telephony → Voice agents.
 
 ## Limits and next steps
 
 - The agent cannot transfer to a human yet. When the hand-off rule applies, it says a team member will follow up and ends politely.
 - Calls are not recorded. Only the text transcript is stored.
-- The worker reads only the campaign Setup. AI Layer agents and their tools are not available on calls yet.
+- Voice agents have no tools yet: they cannot look anything up or change anything during a call. Voice-safe tools, testable in the simulator, are the next step.
+- Live campaign dialing (the pacing dialer) is still simulated; only the outbound test calls above reach a real phone.
 - Per-campaign model choice and BYOK speech keys (LiveKit plugins for OpenAI, Deepgram, ElevenLabs) are possible next steps.

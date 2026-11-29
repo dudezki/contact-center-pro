@@ -1,8 +1,10 @@
-// Live voice agent: real calls to a campaign's AI agent through LiveKit (docs/15-voice-agent.md).
+// Live voice agents: real and test calls to an AI Layer voice agent or a campaign's AI persona (docs/15-voice-agent.md).
+// Who speaks comes from the standard voice profile (server/voice-profile.ts); how the call is connected comes from
+// the workspace's voice backend adapter (server/voice-backends.ts).
 //
 // The agent itself is a separate long-running worker (agent/), hosted by LiveKit Cloud, because Vercel functions
 // cannot hold a call open. It has no database access and no workspace credentials. It talks to this module only:
-//   POST /api/voice/worker/sessions                 start a session: returns the campaign's agent config
+//   POST /api/voice/worker/sessions                 start a session: returns the agent's compiled profile
 //   POST /api/voice/worker/sessions/:id/events      transcript lines and the end of the call
 // Every worker request carries VOICE_AGENT_SECRET, and everything after the start also carries a session token
 // signed here that names one workspace and one session. A browser test call is started by a person in the app,
@@ -11,13 +13,19 @@
 // in that one workspace.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import { AccessToken, RoomAgentDispatch, RoomConfiguration } from 'livekit-server-sdk';
-import { audit, enterControl, enterTenant, reject, transaction, type Actor, type Client } from './db.ts';
+import { audit, enterControl, enterTenant, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
 import { editable, readSetup, type CampaignSetup } from './campaigns.ts';
 import { publishBarges, publishFloor } from './callcenter.ts';
+import { MAX_AGENTS, todayUsage, type AgentModel } from './agents.ts';
+import { agentProvider, assistantConfig, type AssistantConfig } from './integrations.ts';
+import { ProviderError, startChat, type Turn } from './llm.ts';
+import { agentName, backendAccess, backends, browserGrant, dialOut, liveKitFor, supportedBackend } from './voice-backends.ts';
+import { compileProfile, covers, defaultProfile, directions, parseProfile, readProfile, tones, voicemailModes,
+  type CallDirection, type VoiceDirection, type VoiceProfile } from './voice-profile.ts';
 
-export const agentName = process.env.VOICE_AGENT_NAME || 'cc-voice-agent';
+export { agentName, liveKitFor, useWorkspaceLiveKit, type LiveKitAccess } from './voice-backends.ts';
+
 const startTtl = 10 * 60_000;
 const sessionTtl = 2 * 60 * 60_000;
 const maxLines = 500;
@@ -60,24 +68,6 @@ export function workerAuthorized(header: unknown, key = secret()) {
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) reject(401, 'invalid_worker_credential');
 }
 
-// ---- LiveKit access -------------------------------------------------------------------------------------------
-export type LiveKitAccess = { url: string; apiKey: string; apiSecret: string };
-
-// The workspace's own LiveKit connection (Settings → Integrations → Telephony), or the platform's LiveKit project
-// from LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET when the workspace has none.
-export async function liveKitFor(db: Client, tenant: string): Promise<LiveKitAccess | undefined> {
-  const workspace = await workspaceLiveKit(db, tenant);
-  // Browsers connect over WebSocket; a connection may store the https:// form of the same address.
-  if (workspace) return { ...workspace, url: workspace.url.replace(/^http(s?):\/\//, 'ws$1://').replace(/\/$/, '') };
-  const { LIVEKIT_URL: url, LIVEKIT_API_KEY: apiKey, LIVEKIT_API_SECRET: apiSecret } = process.env;
-  if (url && apiKey && apiSecret && /^wss?:\/\/[\w.-]+(?::\d+)?\/?$/.test(url)) return { url: url.replace(/\/$/, ''), apiKey, apiSecret };
-  return undefined;
-}
-
-// Filled in by the telephony provider setup once it is installed (server/telephony.ts registers it).
-let workspaceLiveKit: (db: Client, tenant: string) => Promise<LiveKitAccess | undefined> = async () => undefined;
-export function useWorkspaceLiveKit(lookup: typeof workspaceLiveKit) { workspaceLiveKit = lookup; }
-
 // ---- What the agent says ----------------------------------------------------------------------------------------
 const languages: Record<string, string> = {
   english: 'en', spanish: 'es', french: 'fr', german: 'de', portuguese: 'pt', italian: 'it', dutch: 'nl',
@@ -89,82 +79,355 @@ const model = (name: string, fallback: string) => {
   return modelPattern.test(value) ? value : fallback;
 };
 
-// The speech, language model and voice the worker uses, as LiveKit Inference names (provider/model). Changing a
-// vendor is a setting, not a code change. Defaults suit an English demo.
-export function voiceModels(language: string) {
+// The speech, language model and voice the worker uses, as LiveKit Inference names (provider/model). A profile
+// may name its own; otherwise the deployment's defaults apply. Defaults suit an English demo.
+export function voiceModels(language: string, own: Partial<VoiceProfile['models']> = {}) {
   return {
-    stt: model('VOICE_STT_MODEL', 'deepgram/nova-3'),
-    llm: model('VOICE_LLM_MODEL', 'openai/gpt-4.1-mini'),
-    tts: model('VOICE_TTS_MODEL', 'cartesia/sonic-3'),
-    voice: /^[\w-]{1,80}$/.test(process.env.VOICE_TTS_VOICE ?? '') ? process.env.VOICE_TTS_VOICE! : '9626c31c-bec5-4cca-baa8-f8ba9e84c8bc',
+    stt: own.stt || model('VOICE_STT_MODEL', 'deepgram/nova-3'),
+    llm: own.llm || model('VOICE_LLM_MODEL', 'openai/gpt-4.1-mini'),
+    tts: own.tts || model('VOICE_TTS_MODEL', 'cartesia/sonic-3'),
+    voice: own.voice || (/^[\w-]{1,80}$/.test(process.env.VOICE_TTS_VOICE ?? '') ? process.env.VOICE_TTS_VOICE! : '9626c31c-bec5-4cca-baa8-f8ba9e84c8bc'),
     language: languages[language.trim().toLowerCase()] ?? 'multi',
   };
 }
 
-const list = (items: string[]) => items.map((item) => `- ${item}`).join('\n');
-
-// Turns a campaign's Setup tab into the agent's instructions. Sections the manager left empty are left out.
-export function agentInstructions(setup: CampaignSetup, campaign: string, workspace: string) {
-  const persona = setup.personaName || 'the assistant';
-  const parts = [
-    `You are ${persona}, a voice agent answering inbound phone calls for ${workspace}, campaign "${campaign}".`,
-    `Speak ${setup.personaLanguage || 'English'} in a ${setup.personaTone} tone. This is a live phone call: keep each reply to one or two short sentences, ask one question at a time, and never use lists, markdown, emoji or read out links.`,
-    setup.objective && `Goal of the call: ${setup.objective}`,
-    setup.personaInstructions && `How to behave:\n${setup.personaInstructions}`,
-    setup.script && `Call script (follow it in order, in your own words):\n${setup.script}`,
-    setup.questions.length && `Qualifying questions to work in naturally:\n${list(setup.questions)}`,
-    setup.objections.length && `Common objections and how to answer them:\n${setup.objections.map((pair) => `- "${pair.objection}": ${pair.response}`).join('\n')}`,
-    setup.closing && `Closing and next step: ${setup.closing}`,
-    (setup.industries.length || setup.jobTitles.length || setup.regions.length || setup.companySizes.length || setup.painPoints || setup.valueProposition) && [
-      'Ideal customer profile:',
-      setup.industries.length && `Industries: ${setup.industries.join(', ')}`,
-      setup.companySizes.length && `Company sizes: ${setup.companySizes.join(', ')}`,
-      setup.regions.length && `Regions: ${setup.regions.join(', ')}`,
-      setup.jobTitles.length && `Job titles: ${setup.jobTitles.join(', ')}`,
-      setup.painPoints && `Pain points: ${setup.painPoints}`,
-      setup.valueProposition && `Value proposition: ${setup.valueProposition}`,
-    ].filter(Boolean).join('\n'),
-    setup.disqualifiers && `Disqualifiers (politely wrap up if one applies): ${setup.disqualifiers}`,
-    setup.guardrails && `Guardrails, never break these:\n${setup.guardrails}`,
-    `When to hand off to a person: ${setup.handoff || 'the caller asks for a person, is upset, or needs something you cannot do'}. You cannot transfer the call yet, so say a team member will follow up, confirm the best way to reach them, and end politely.`,
-    'Never invent prices, policies, account details or promises that are not in these instructions. If you do not know, say so and offer a follow-up.',
-  ];
-  return parts.filter(Boolean).join('\n\n').slice(0, 24_000);
+// A campaign without an AI Layer voice agent still speaks: its Setup tab's persona becomes a standard profile, and
+// the rest of the Setup tab is the campaign context, exactly as for an AI Layer agent.
+export function profileFromSetup(setup: CampaignSetup): VoiceProfile {
+  const profile = defaultProfile(setup.personaName || 'the assistant', '');
+  return {
+    ...profile, language: setup.personaLanguage || 'English', tone: setup.personaTone, disclosure: setup.disclosure,
+    inbound: { greeting: setup.opening }, outbound: { ...profile.outbound, opening: setup.opening },
+    goal: '', instructions: setup.personaInstructions,
+  };
 }
 
-export function agentGreeting(setup: CampaignSetup, workspace: string) {
-  const opening = setup.opening || `Thanks for calling ${workspace}. This is ${setup.personaName || 'your assistant'}. How can I help today?`;
-  return [setup.disclosure, opening].filter(Boolean).join(' ').slice(0, 1200);
+// ---- Who takes a call -------------------------------------------------------------------------------------------
+type VoiceAgentRow = { id: string; name: string; slug: string; direction: VoiceDirection | null; profile: unknown; active: boolean };
+
+async function voiceAgent(db: Client, tenant: string, id: string | null | undefined): Promise<VoiceAgentRow | undefined> {
+  if (!id) return undefined;
+  const { rows: [row] } = await db.query(`SELECT id, name, slug, voice_direction AS direction, voice_profile AS profile, active
+    FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2`, [tenant, id]);
+  return row;
 }
 
-// ---- Browser test call ----------------------------------------------------------------------------------------
-// A campaign's manager (or an admin) talks to its AI agent from the browser. Returns a LiveKit room token whose
-// room configuration dispatches the agent with a single-use start token for this session.
+async function settingsRow(db: Client, tenant: string) {
+  const { rows: [row] } = await db.query(`SELECT backend, inbound_agent_id AS "inboundAgentId", outbound_trunk AS "outboundTrunk"
+    FROM dashboard.voice_settings WHERE tenant_id = $1`, [tenant]);
+  return (row ?? { backend: 'livekit', inboundAgentId: null, outboundTrunk: null }) as { backend: string; inboundAgentId: string | null; outboundTrunk: string | null };
+}
+
+// The agent for a call: the one the session names (an AI Layer test), else the campaign's own, else the
+// Gatekeeper for inbound calls. Outbound calls never fall back to a workspace default: they belong to a campaign.
+// Undefined means the campaign's Setup persona speaks. Only an active agent whose profile covers the direction counts.
+async function resolveAgent(db: Client, tenant: string, direction: CallDirection, sessionAgent: string | null, campaignAgent: string | null) {
+  const usable = (row?: VoiceAgentRow) => row && row.active && covers(row.direction, direction) ? row : undefined;
+  const own = usable(await voiceAgent(db, tenant, sessionAgent ?? campaignAgent));
+  if (own || sessionAgent || direction === 'outbound') return own;
+  return usable(await voiceAgent(db, tenant, (await settingsRow(db, tenant)).inboundAgentId));
+}
+
+const pendingExpiry = `UPDATE dashboard.voice_sessions SET status = 'ended', ended_at = now(), started_at = coalesce(started_at, now()),
+    end_reason = 'expired'
+  WHERE tenant_id = $1 AND status = 'pending' AND created_at < now() - interval '10 minutes'`;
+
+// At most two open tests per person, and (for phone tests) at most ten a day.
+async function checkOpenTests(db: Client, tenant: string, actor: string) {
+  await db.query(pendingExpiry, [tenant]);
+  const { rows: [{ open }] } = await db.query(`SELECT count(*)::int AS open FROM dashboard.voice_sessions
+    WHERE tenant_id = $1 AND started_by = $2 AND status <> 'ended' AND created_at > now() - interval '2 hours'`, [tenant, actor]);
+  if (open >= 2) reject(429, 'too_many_test_calls');
+}
+
+async function openBrowserSession(db: Client, tenant: string, actor: Actor, values: { campaign: string | null; agent: string | null; direction: CallDirection },
+  audited: string, correlation: string, backend: string) {
+  // Connections are read under the control role (server/telephony.ts), the session under the tenant role.
+  await enterControl(db);
+  const access = await backendAccess(db, tenant, backend);
+  await enterTenant(db, tenant);
+  await checkOpenTests(db, tenant, actor.id);
+  const { rows: [session] } = await db.query(`INSERT INTO dashboard.voice_sessions (tenant_id, campaign_id, agent_id, direction, channel, room, started_by, caller)
+    VALUES ($1, $2, $3, $4, 'browser', 'cc-test-' || gen_random_uuid(), $5, 'Test call (browser)') RETURNING id, room`,
+    [tenant, values.campaign, values.agent, values.direction, actor.id]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, audited, correlation, session.id);
+  const voiceToken = signToken({ kind: 'start', tenant, session: session.id, exp: Date.now() + startTtl });
+  const grant = await browserGrant(access, session.room, `tester-${session.id}`, actor.subject, voiceToken);
+  return { sessionId: session.id as string, room: session.room as string, ...grant };
+}
+
+// ---- Browser test call from a campaign --------------------------------------------------------------------------
+// A campaign's manager (or an admin) talks to the agent that takes this campaign's calls, in the campaign's direction.
 export async function startTestCall(db: Client, tenant: string, actor: Actor, id: string, correlation: string) {
   const workspace = await context(db, tenant, actor.id, 'campaign_manage');
   if (!secret()) reject(503, 'voice_not_configured');
-  const access = await liveKitFor(db, tenant);
-  if (!access) reject(409, 'livekit_not_connected');
   await enterTenant(db, tenant);
+  const settings = await settingsRow(db, tenant);
   await editable(db, tenant, actor, workspace.role, id);
-  const { rows: [campaign] } = await db.query('SELECT agent_mode FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+  const { rows: [campaign] } = await db.query('SELECT agent_mode, direction FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
   if (campaign.agent_mode === 'human') reject(409, 'campaign_has_no_ai');
-  // A stuck test (the agent never joined) frees up after ten minutes.
-  await db.query(`UPDATE dashboard.voice_sessions SET status = 'ended', ended_at = now(), started_at = coalesce(started_at, now()),
-      end_reason = 'expired'
-    WHERE tenant_id = $1 AND status = 'pending' AND created_at < now() - interval '10 minutes'`, [tenant]);
-  const { rows: [{ open }] } = await db.query(`SELECT count(*)::int AS open FROM dashboard.voice_sessions
-    WHERE tenant_id = $1 AND started_by = $2 AND status <> 'ended' AND created_at > now() - interval '2 hours'`, [tenant, actor.id]);
-  if (open >= 2) reject(429, 'too_many_test_calls');
-  const { rows: [session] } = await db.query(`INSERT INTO dashboard.voice_sessions (tenant_id, campaign_id, channel, room, started_by, caller)
-    VALUES ($1, $2, 'browser', 'cc-test-' || gen_random_uuid(), $3, 'Test call (browser)') RETURNING id, room`, [tenant, id, actor.id]);
+  return openBrowserSession(db, tenant, actor, { campaign: id, agent: null, direction: campaign.direction }, 'voice.test_call', correlation, settings.backend);
+}
+
+// ---- Outbound test call to a phone ------------------------------------------------------------------------------
+// An admin has an outbound campaign's agent ring their own phone through the workspace's SIP outbound trunk. The
+// session is created in one transaction, the phone rings outside it, and a failure ends the session.
+const e164 = /^\+[1-9]\d{7,14}$/;
+
+export async function startPhoneTest(tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+  const number = typeof body.phone === 'string' ? body.phone.replace(/[\s().-]/g, '') : '';
+  if (!e164.test(number)) reject(400, 'invalid_test_phone');
+  const prepared = await transaction(async (db) => {
+    const workspace = await context(db, tenant, actor.id, 'settings');
+    if (!secret()) reject(503, 'voice_not_configured');
+    await enterTenant(db, tenant);
+    const settings = await settingsRow(db, tenant);
+    if (!settings.outboundTrunk) reject(409, 'outbound_trunk_missing');
+    await enterControl(db);
+    const access = await backendAccess(db, tenant, settings.backend);
+    await enterTenant(db, tenant);
+    await editable(db, tenant, actor, workspace.role, id);
+    const { rows: [campaign] } = await db.query('SELECT agent_mode, direction, voice_agent_id FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+    if (campaign.direction !== 'outbound') reject(409, 'campaign_not_outbound');
+    if (campaign.agent_mode === 'human') reject(409, 'campaign_has_no_ai');
+    // The same do-not-call rule as the dialer: a number marked do-not-call in the CRM is never rung.
+    const { rowCount: blocked } = await db.query(`SELECT 1 FROM dashboard.people WHERE tenant_id = $1 AND do_not_call
+      AND regexp_replace(phone, '\\D', '', 'g') = $2`, [tenant, number.slice(1)]);
+    if (blocked) reject(409, 'number_do_not_call');
+    await checkOpenTests(db, tenant, actor.id);
+    const { rows: [{ today }] } = await db.query(`SELECT count(*)::int AS today FROM dashboard.voice_sessions
+      WHERE tenant_id = $1 AND started_by = $2 AND channel = 'phone_out' AND created_at > now() - interval '1 day'`, [tenant, actor.id]);
+    if (today >= 10) reject(429, 'too_many_phone_tests');
+    const agent = await resolveAgent(db, tenant, 'outbound', null, campaign.voice_agent_id);
+    const minutes = agent ? readProfile(agent.profile, agent.name).limits.maxCallMinutes : 10;
+    const { rows: [session] } = await db.query(`INSERT INTO dashboard.voice_sessions (tenant_id, campaign_id, direction, channel, room, started_by, caller)
+      VALUES ($1, $2, 'outbound', 'phone_out', 'cc-dial-' || gen_random_uuid(), $3, $4) RETURNING id, room`, [tenant, id, actor.id, maskNumber(number)]);
+    await enterControl(db);
+    await audit(db, actor.id, tenant, 'voice.phone_test', correlation, session.id);
+    return { session: session.id as string, room: session.room as string, trunk: settings.outboundTrunk!, access, maxSeconds: minutes * 60 };
+  });
+  const voiceToken = signToken({ kind: 'start', tenant, session: prepared.session, exp: Date.now() + startTtl });
+  try {
+    await dialOut(prepared.access, { room: prepared.room, trunk: prepared.trunk, number, voiceToken, maxSeconds: prepared.maxSeconds });
+  } catch (error) {
+    const reason = error instanceof HttpError && error.code === 'phone_not_answered' ? 'not_answered' : 'dial_failed';
+    await transaction(async (db) => {
+      await enterTenant(db, tenant);
+      await db.query(`UPDATE dashboard.voice_sessions SET status = 'ended', started_at = coalesce(started_at, now()), ended_at = now(), end_reason = $3
+        WHERE tenant_id = $1 AND id = $2 AND status = 'pending'`, [tenant, prepared.session, reason]);
+    }).catch(() => console.error('voice_session_close_failed', correlation));
+    throw error;
+  }
+  return { sessionId: prepared.session, status: 'answered' };
+}
+
+// ---- Workspace voice settings (Settings → Integrations → Telephony) -----------------------------------------------
+const agentList = async (db: Client, tenant: string) => (await db.query(`SELECT id, slug, name, voice_direction AS direction, active
+  FROM dashboard.ai_layer_agents WHERE tenant_id = $1 ORDER BY name`, [tenant])).rows as { id: string; slug: string; name: string; direction: VoiceDirection | null; active: boolean }[];
+
+export async function voiceSettings(db: Client, tenant: string, actor: Actor) {
+  await context(db, tenant, actor.id, 'settings');
+  const liveKit = !!await liveKitFor(db, tenant);
+  await enterTenant(db, tenant);
+  const settings = await settingsRow(db, tenant);
+  return { ...settings, backends, liveKit, ready: !!secret(), agentName, agents: await agentList(db, tenant) };
+}
+
+export async function saveVoiceSettings(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+  await context(db, tenant, actor.id, 'settings');
+  const backend = typeof body.backend === 'string' ? body.backend : 'livekit';
+  if (!backends.some((item) => item.key === backend)) reject(400, 'invalid_voice_backend');
+  if (!supportedBackend(backend)) reject(409, 'voice_backend_unsupported');
+  const trunk = body.outboundTrunk === null || body.outboundTrunk === '' || body.outboundTrunk === undefined ? null : body.outboundTrunk;
+  if (trunk !== null && (typeof trunk !== 'string' || !/^[\w-]{1,80}$/.test(trunk))) reject(400, 'invalid_outbound_trunk');
+  const inbound = body.inboundAgentId === null || body.inboundAgentId === undefined || body.inboundAgentId === '' ? null : uuid(body.inboundAgentId);
+  await enterTenant(db, tenant);
+  if (inbound) {
+    const agent = await voiceAgent(db, tenant, inbound);
+    if (!agent) reject(400, 'invalid_voice_agent');
+    if (!covers(agent!.direction, 'inbound')) reject(409, 'voice_agent_wrong_direction');
+  }
+  await db.query(`INSERT INTO dashboard.voice_settings (tenant_id, backend, inbound_agent_id, outbound_trunk, updated_by) VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (tenant_id) DO UPDATE SET backend = excluded.backend, inbound_agent_id = excluded.inbound_agent_id,
+      outbound_trunk = excluded.outbound_trunk, updated_by = excluded.updated_by, updated_at = now()`, [tenant, backend, inbound, trunk, actor.id]);
   await enterControl(db);
-  await audit(db, actor.id, tenant, 'voice.test_call', correlation, session.id);
-  const voiceToken = signToken({ kind: 'start', tenant, session: session.id, exp: Date.now() + startTtl });
-  const token = new AccessToken(access!.apiKey, access!.apiSecret, { identity: `tester-${session.id}`, name: actor.subject, ttl: '15m' });
-  token.addGrant({ roomJoin: true, room: session.room, canPublish: true, canSubscribe: true, canPublishData: true });
-  token.roomConfig = new RoomConfiguration({ agents: [new RoomAgentDispatch({ agentName, metadata: JSON.stringify({ voiceToken }) })] });
-  return { sessionId: session.id as string, room: session.room as string, url: access!.url, token: await token.toJwt() };
+  await audit(db, actor.id, tenant, 'voice.settings', correlation, null);
+  return voiceSettings(db, tenant, actor);
+}
+
+// One click from the Telephony settings: an AI Layer agent named "Inbound Agent (Gatekeeper)" with the standard
+// profile, set as the workspace's default inbound agent. Admins then shape it on its AI Layer page.
+export async function createGatekeeper(db: Client, tenant: string, actor: Actor, correlation: string) {
+  const workspace = await context(db, tenant, actor.id, 'settings');
+  if (!workspace.permissions.includes('ai_manage')) reject(403, 'forbidden');
+  await enterTenant(db, tenant);
+  const settings = await settingsRow(db, tenant);
+  if (settings.inboundAgentId) reject(409, 'gatekeeper_exists');
+  const { rows: [count] } = await db.query('SELECT count(*)::int AS n FROM dashboard.ai_layer_agents WHERE tenant_id = $1', [tenant]);
+  if (count.n >= MAX_AGENTS) reject(409, 'agent_limit_reached');
+  const profile = defaultProfile('Ava');
+  const { rows: [agent] } = await db.query(`INSERT INTO dashboard.ai_layer_agents (tenant_id, name, purpose, instructions, voice_direction, voice_profile, voice_version, created_by, updated_by)
+    VALUES ($1, 'Inbound Agent (Gatekeeper)', 'Answers every inbound call first: finds out what the caller needs, then helps, routes or hands off.', '', 'inbound', $2, 1, $3, $3)
+    RETURNING id, slug`, [tenant, JSON.stringify(profile), actor.id]);
+  await db.query(`INSERT INTO dashboard.voice_settings (tenant_id, backend, inbound_agent_id, outbound_trunk, updated_by) VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (tenant_id) DO UPDATE SET inbound_agent_id = excluded.inbound_agent_id, updated_by = excluded.updated_by, updated_at = now()`,
+    [tenant, settings.backend, agent.id, settings.outboundTrunk, actor.id]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'ai_agent.create', correlation, agent.id);
+  return { ...(await voiceSettings(db, tenant, actor)), created: { id: agent.id as string, slug: agent.slug as string } };
+}
+
+// ---- An AI Layer agent's voice profile -----------------------------------------------------------------------------
+export async function agentVoice(db: Client, tenant: string, actor: Actor, id: string) {
+  const workspace = await context(db, tenant, actor.id, 'ai_manage');
+  await enterTenant(db, tenant);
+  const agent = await voiceAgent(db, tenant, id);
+  if (!agent) reject(404, 'agent_not_found');
+  const { rows: [row] } = await db.query('SELECT voice_version AS version FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+  const settings = await settingsRow(db, tenant);
+  const { rows: campaigns } = await db.query(`SELECT id, slug, name, direction FROM dashboard.campaigns WHERE tenant_id = $1 AND voice_agent_id = $2 ORDER BY name`, [tenant, id]);
+  const profile = agent!.profile ? readProfile(agent!.profile, agent!.name) : defaultProfile(agent!.name.replace(/\s*\(.*\)$/, '').slice(0, 60) || 'Ava', '');
+  const compiled = (direction: CallDirection) => compileProfile(profile, direction, workspace.displayName);
+  return {
+    direction: agent!.direction, profile, version: row.version as number, gatekeeper: settings.inboundAgentId === id, campaigns,
+    preview: { inbound: compiled('inbound'), outbound: compiled('outbound') }, defaults: voiceModels(profile.language),
+    options: { tones, voicemail: voicemailModes, directions }, ready: !!secret(), backend: settings.backend,
+  };
+}
+
+export async function saveAgentVoice(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+  await context(db, tenant, actor.id, 'ai_manage');
+  const direction = body.direction === null ? null : body.direction;
+  if (direction !== null && !(directions as readonly unknown[]).includes(direction)) reject(400, 'invalid_voice_direction');
+  if (!Number.isInteger(body.version)) reject(400, 'invalid_version');
+  const profile = parseProfile(body.profile);
+  await enterTenant(db, tenant);
+  const settings = await settingsRow(db, tenant);
+  if (settings.inboundAgentId === id && !covers(direction as VoiceDirection | null, 'inbound')) reject(409, 'gatekeeper_needs_inbound');
+  // A campaign that relies on this agent keeps working: its direction must stay covered.
+  const { rows: used } = await db.query('SELECT DISTINCT direction FROM dashboard.campaigns WHERE tenant_id = $1 AND voice_agent_id = $2', [tenant, id]);
+  if (used.some((row) => !covers(direction as VoiceDirection | null, row.direction))) reject(409, 'voice_agent_in_use');
+  const { rows: [row] } = await db.query(`UPDATE dashboard.ai_layer_agents SET voice_direction = $3, voice_profile = $4, voice_version = voice_version + 1,
+      updated_by = $5, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND voice_version = $6 RETURNING id`,
+    [tenant, id, direction, JSON.stringify(profile), actor.id, body.version]);
+  if (!row) {
+    const { rowCount } = await db.query('SELECT 1 FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+    return reject(rowCount ? 409 : 404, rowCount ? 'agent_changed' : 'agent_not_found');
+  }
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'ai_agent.voice', correlation, id);
+  return agentVoice(db, tenant, actor, id);
+}
+
+const callDirection = (value: unknown): CallDirection => value === 'inbound' || value === 'outbound' ? value : reject(400, 'invalid_voice_direction');
+
+async function testableAgent(db: Client, tenant: string, id: string, direction: CallDirection) {
+  const agent = await voiceAgent(db, tenant, id);
+  if (!agent) reject(404, 'agent_not_found');
+  if (!agent!.profile || !covers(agent!.direction, direction)) reject(409, 'voice_agent_wrong_direction');
+  return agent!;
+}
+
+// The simulator's voice mode: an admin talks to the agent from the browser, as a caller (inbound) or as the person
+// the agent rings (outbound). No campaign: the agent speaks from its own profile only.
+export async function startAgentTest(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+  await context(db, tenant, actor.id, 'ai_manage');
+  if (!secret()) reject(503, 'voice_not_configured');
+  const direction = callDirection(body.direction);
+  await enterTenant(db, tenant);
+  await testableAgent(db, tenant, id, direction);
+  const settings = await settingsRow(db, tenant);
+  return openBrowserSession(db, tenant, actor, { campaign: null, agent: id, direction }, 'voice.agent_test', correlation, settings.backend);
+}
+
+// The simulator's text mode: the same compiled instructions, answered by the agent's own model (AI Layer) instead
+// of the voice pipeline. Cheap to run and needs no LiveKit. Usage counts toward the workspace's daily AI budget.
+const SIM_TURNS = 40;
+export async function simulateAgent(tenant: string, actor: Actor, id: string, body: Record<string, unknown>) {
+  const direction = callDirection(body.direction);
+  const turns = (body.turns ?? []) as Turn[];
+  if (!Array.isArray(turns) || turns.length > SIM_TURNS || !turns.every((turn) => turn && typeof turn === 'object' && (turn.role === 'user' || turn.role === 'assistant')
+    && typeof turn.content === 'string' && turn.content.trim() && turn.content.length <= 2000)) reject(400, 'invalid_turns');
+  const prepared = await transaction(async (db) => {
+    const workspace = await context(db, tenant, actor.id, 'ai_manage');
+    await enterTenant(db, tenant);
+    const agent = await testableAgent(db, tenant, id, direction);
+    const { rows: [row] } = await db.query('SELECT models FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+    const limits = await todayUsage(db, tenant);
+    if (limits.used >= limits.cap) reject(429, 'ai_budget_exhausted');
+    const compiled = compileProfile(readProfile(agent.profile, agent.name), direction, workspace.displayName);
+    const models = (row.models ?? []) as AgentModel[];
+    await enterControl(db);
+    let config: AssistantConfig | undefined;
+    for (const item of models) { config = await agentProvider(db, tenant, item.provider, item.model).catch(() => undefined); if (config) break; }
+    config ??= await assistantConfig(db, tenant);
+    return { compiled, config };
+  });
+  const { compiled, config } = prepared;
+  // The agent speaks first on every call; the opening line is the first turn.
+  if (!turns.length) return { reply: compiled.greeting, tokens: 0 };
+  if (!config) reject(503, 'assistant_unavailable');
+  const history = (turns as Turn[]).map((turn) => ({ role: turn.role, content: turn.content.trim() }));
+  // Providers want the conversation to start with the other person, so the opening line moves into the prompt.
+  while (history[0]?.role === 'assistant') history.shift();
+  if (!history.length || history[history.length - 1]!.role !== 'user') reject(400, 'invalid_turns');
+  const prompt = {
+    stable: `${compiled.instructions}\n\nThis is a typed simulation of the phone call: reply exactly as you would speak, in plain sentences.`,
+    person: `You opened the call by saying: "${compiled.greeting}"`,
+  };
+  const chat = startChat(config!, prompt, [], history);
+  let step;
+  try { step = await chat.next(true); } catch (error) {
+    if (!(error instanceof ProviderError)) throw error;
+    if (error.kind === 'rate') reject(429, 'assistant_busy');
+    if (error.kind === 'auth' || error.kind === 'model') reject(503, 'assistant_misconfigured');
+    return reject(502, 'assistant_failed');
+  }
+  const used = chat.usage.input + chat.usage.output;
+  if (used) {
+    await transaction(async (db) => {
+      await enterTenant(db, tenant);
+      await db.query(`INSERT INTO dashboard.ai_layer_usage (tenant_id, agent, provider, model, user_id, runs, input_tokens, output_tokens)
+        VALUES ($1, $2, $3, $4, $5, 1, $6, $7)
+        ON CONFLICT (tenant_id, day, agent, provider, model, user_id) DO UPDATE SET runs = ai_layer_usage.runs + 1,
+          input_tokens = ai_layer_usage.input_tokens + excluded.input_tokens, output_tokens = ai_layer_usage.output_tokens + excluded.output_tokens`,
+        [tenant, id, config!.provider, config!.model.slice(0, 100), actor.id, chat.usage.input, chat.usage.output]);
+    }).catch(() => console.error('voice_simulation_usage_failed'));
+  }
+  const reply = step.kind === 'answer' ? step.text.slice(0, 2000) || '…' : 'Sorry, I can’t help with that on this call.';
+  return { reply, tokens: used };
+}
+
+// ---- A campaign's voice agent ------------------------------------------------------------------------------------
+// The campaign detail's voice block: which agent takes its calls and which agents it may pick.
+export async function campaignVoice(db: Client, tenant: string, campaign: { id: string; direction: CallDirection }, role: string) {
+  const { rows: [row] } = await db.query('SELECT voice_agent_id AS id FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, campaign.id]);
+  const settings = await settingsRow(db, tenant);
+  const agents = (await agentList(db, tenant)).filter((agent) => covers(agent.direction, campaign.direction));
+  const gatekeeper = campaign.direction === 'inbound' ? agents.find((agent) => agent.id === settings.inboundAgentId && agent.active) ?? null : null;
+  return {
+    agentId: row?.id ?? null, gatekeeper: gatekeeper && { id: gatekeeper.id, name: gatekeeper.name, slug: gatekeeper.slug },
+    options: agents.map(({ id, name, slug, active }) => ({ id, name, slug, active })),
+    phoneTest: campaign.direction === 'outbound' && role === 'admin', trunk: !!settings.outboundTrunk,
+  };
+}
+
+export async function setCampaignVoiceAgent(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+  const workspace = await context(db, tenant, actor.id, 'campaign_manage');
+  const agentId = body.agentId === null || body.agentId === '' ? null : uuid(body.agentId);
+  await enterTenant(db, tenant);
+  const campaign = await editable(db, tenant, actor, workspace.role, id);
+  if (agentId) {
+    const agent = await voiceAgent(db, tenant, agentId);
+    if (!agent) reject(400, 'invalid_voice_agent');
+    if (!covers(agent!.direction, campaign.direction as CallDirection)) reject(409, 'voice_agent_wrong_direction');
+  }
+  await db.query('UPDATE dashboard.campaigns SET voice_agent_id = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2', [tenant, id, agentId]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'campaign.voice_agent', correlation, id);
+  await enterTenant(db, tenant);
+  return campaignVoice(db, tenant, { id, direction: campaign.direction as CallDirection }, workspace.role);
 }
 
 // ---- Worker endpoints -------------------------------------------------------------------------------------------
@@ -177,26 +440,30 @@ const maskNumber = (value: string) => {
   return digits.length >= 4 ? `•••-•••-${digits.slice(-4)}` : 'Unknown caller';
 };
 
-// Which workspace and campaign a dialed number belongs to: a number synced and assigned in the telephony setup
-// first, then the number typed on an inbound campaign. Both answer only for a single, unambiguous match.
-async function target(db: Client, dialed: string): Promise<{ tenant: string; campaign: string } | undefined> {
+type Target = { tenant: string; campaign: string | null; queue: string | null };
+
+// Which workspace (and campaign or queue) a dialed number belongs to: a number synced in the telephony setup first,
+// then the number typed on an inbound campaign. Both answer only for a single, unambiguous match. A synced number
+// routed to a queue rather than a campaign is answered by the workspace's Gatekeeper.
+async function target(db: Client, dialed: string): Promise<Target | undefined> {
   await db.query('SAVEPOINT voice_target');
   try {
-    const { rows: [row] } = await db.query('SELECT tenant_id, campaign_id FROM dashboard.telephony_number_target($1) WHERE campaign_id IS NOT NULL', [dialed]);
+    const { rows: [row] } = await db.query(`SELECT tenant_id, campaign_id, queue_id FROM dashboard.telephony_number_target($1)
+      WHERE campaign_id IS NOT NULL OR queue_id IS NOT NULL`, [dialed]);
     await db.query('RELEASE SAVEPOINT voice_target');
-    if (row) return { tenant: row.tenant_id, campaign: row.campaign_id };
+    if (row) return { tenant: row.tenant_id, campaign: row.campaign_id, queue: row.queue_id };
   } catch (error) {
     // Before the telephony setup is installed the function does not exist yet.
     await db.query('ROLLBACK TO SAVEPOINT voice_target');
     if ((error as { code?: string }).code !== '42883') throw error;
   }
   const { rows: [row] } = await db.query('SELECT tenant_id, campaign_id FROM dashboard.voice_campaign_for_number($1)', [dialed]);
-  return row ? { tenant: row.tenant_id, campaign: row.campaign_id } : undefined;
+  return row ? { tenant: row.tenant_id, campaign: row.campaign_id, queue: null } : undefined;
 }
 
 export async function workerStart(body: Record<string, unknown>) {
   return transaction(async (db) => {
-    let tenant: string, session: string;
+    let tenant: string, session: string, numberQueue: string | null = null;
     if (body.voiceToken !== undefined) {
       const claims = verifyToken(body.voiceToken, 'start');
       tenant = claims.tenant;
@@ -214,39 +481,57 @@ export async function workerStart(body: Record<string, unknown>) {
       if (!found) reject(404, 'number_not_assigned');
       tenant = found!.tenant;
       await enterTenant(db, tenant);
-      const { rows: [row] } = await db.query(`INSERT INTO dashboard.voice_sessions (tenant_id, campaign_id, channel, room, caller)
-        VALUES ($1, $2, 'phone', $3, $4) ON CONFLICT (room) DO NOTHING RETURNING id`, [tenant, found!.campaign, room, maskNumber(caller)]);
+      // A number with no campaign needs a Gatekeeper to answer it.
+      const gatekeeper = found!.campaign ? null : await resolveAgent(db, tenant, 'inbound', null, null);
+      if (!found!.campaign && !gatekeeper) reject(404, 'number_not_assigned');
+      const { rows: [row] } = await db.query(`INSERT INTO dashboard.voice_sessions (tenant_id, campaign_id, agent_id, direction, channel, room, caller)
+        VALUES ($1, $2, $3, 'inbound', 'phone', $4, $5) ON CONFLICT (room) DO NOTHING RETURNING id`,
+        [tenant, found!.campaign, gatekeeper?.id ?? null, room, maskNumber(caller)]);
       if (!row) reject(409, 'session_already_started');
       session = row.id;
+      numberQueue = found!.queue;
     }
-    const { rows: [campaign] } = await db.query(`SELECT c.id, c.name, c.queue_id, c.ai_agent_id, v.caller
-      FROM dashboard.voice_sessions v JOIN dashboard.campaigns c ON (c.tenant_id, c.id) = (v.tenant_id, v.campaign_id)
+    const { rows: [info] } = await db.query(`SELECT v.agent_id, v.direction, v.caller, c.id AS campaign_id, c.name AS campaign_name,
+        c.queue_id, c.ai_agent_id, c.voice_agent_id
+      FROM dashboard.voice_sessions v LEFT JOIN dashboard.campaigns c ON (c.tenant_id, c.id) = (v.tenant_id, v.campaign_id)
       WHERE v.tenant_id = $1 AND v.id = $2`, [tenant, session]);
-    // The call shows on the floor as one of the workspace's AI agents: the campaign's own, else the first active one.
-    const { rows: [bot] } = await db.query(`SELECT id FROM dashboard.ai_agents WHERE tenant_id = $1 AND active
-      ORDER BY id = $2 DESC, name LIMIT 1`, [tenant, campaign.ai_agent_id ?? '00000000-0000-0000-0000-000000000000']);
-    const setup = await readSetup(db, tenant, campaign.id, new Map());
+    const direction = info.direction as CallDirection;
+    const agent = await resolveAgent(db, tenant, direction, info.agent_id, info.voice_agent_id);
+    if (!agent && !info.campaign_id) reject(409, 'voice_agent_unavailable');
+    const setup = info.campaign_id ? await readSetup(db, tenant, info.campaign_id, new Map()) : undefined;
+    const campaign = setup ? { name: info.campaign_name as string, setup } : undefined;
+    const profile = agent ? readProfile(agent.profile, agent.name) : profileFromSetup(setup!);
+    // The queue the call shows under: the campaign's, else the number's (a Gatekeeper call).
+    const queue = (info.queue_id ?? numberQueue) as string | null;
+    // A real or campaign test call shows on the floor as one of the workspace's AI agents: the campaign's own, else
+    // the first active one. A test of an AI Layer agent on its own has no queue and stays off the floor.
     let call: string | null = null;
+    const { rows: [bot] } = queue ? await db.query(`SELECT id FROM dashboard.ai_agents WHERE tenant_id = $1 AND active
+      ORDER BY id = $2 DESC, name LIMIT 1`, [tenant, info.ai_agent_id ?? '00000000-0000-0000-0000-000000000000']) : { rows: [] };
     if (bot) {
       const { rows: [row] } = await db.query(`INSERT INTO dashboard.calls (tenant_id, queue_id, direction, status, agent_kind, ai_agent_id,
           customer, campaign_id, answered_at, voice)
-        VALUES ($1, $2, 'inbound', 'active', 'ai', $3, $4, $5, now(), true) RETURNING id`,
-        [tenant, campaign.queue_id, bot.id, campaign.caller, campaign.id]);
+        VALUES ($1, $2, $3, 'active', 'ai', $4, $5, $6, now(), true) RETURNING id`,
+        [tenant, queue, direction, bot.id, info.caller, info.campaign_id]);
       call = row.id;
     }
-    await db.query(`UPDATE dashboard.voice_sessions SET status = 'active', started_at = now(), call_id = $3 WHERE tenant_id = $1 AND id = $2`,
-      [tenant, session, call]);
+    await db.query(`UPDATE dashboard.voice_sessions SET status = 'active', started_at = now(), call_id = $3, agent_id = coalesce(agent_id, $4)
+      WHERE tenant_id = $1 AND id = $2`, [tenant, session, call, agent?.id ?? null]);
     await enterControl(db);
     const { rows: [workspace] } = await db.query('SELECT display_name FROM dashboard.tenants WHERE id = $1', [tenant]);
-    await publishFloor(db, tenant);
+    if (call) await publishFloor(db, tenant);
+    const compiled = compileProfile(profile, direction, workspace.display_name, campaign);
     return {
       sessionId: session,
       sessionToken: signToken({ kind: 'session', tenant, session, exp: Date.now() + sessionTtl }),
       agent: {
-        name: setup.personaName || 'AI agent',
-        instructions: agentInstructions(setup, campaign.name, workspace.display_name),
-        greeting: agentGreeting(setup, workspace.display_name),
-        models: voiceModels(setup.personaLanguage),
+        name: compiled.name,
+        instructions: compiled.instructions,
+        greeting: compiled.greeting,
+        speaksFirst: compiled.speaksFirst,
+        maxCallSeconds: compiled.maxCallSeconds,
+        direction,
+        models: voiceModels(profile.language, profile.models),
       },
     };
   });

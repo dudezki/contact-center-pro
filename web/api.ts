@@ -40,7 +40,35 @@ export type CampaignDetail = {
   campaign: { id: string; slug: string; name: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; agentMode: Campaign['agentMode']; number: string | null; pacing: number | null;
     queue: string; aiAgent: string | null; prospectList: string | null; createdAt: string; manager: PersonRef; managerId: string };
   canEdit: boolean; canChangeManager: boolean; agents: PersonRef[]; teams: string[]; contacts: CampaignContact[]; setup: CampaignSetup;
+  voice: CampaignVoice;
   options: { managers: PersonRef[]; agents: PersonRef[]; teams: { id: string; name: string; members: string[] }[] };
+};
+// Which AI Layer voice agent takes a campaign's calls (server/voice.ts). agentId null: the Gatekeeper (inbound) or
+// the campaign's own Setup persona.
+export type CampaignVoice = {
+  agentId: string | null; gatekeeper: { id: string; name: string; slug: string } | null;
+  options: { id: string; name: string; slug: string; active: boolean }[]; phoneTest: boolean; trunk: boolean;
+};
+export type VoiceDirection = 'inbound' | 'outbound' | 'both';
+// The standard voice agent profile, cc.voice-agent/v1 (server/voice-profile.ts).
+export type VoiceProfile = {
+  schema: 'cc.voice-agent/v1'; identity: { name: string; role: string }; language: string; tone: CampaignSetup['personaTone'];
+  disclosure: string; inbound: { greeting: string }; outbound: { opening: string; voicemail: 'hang_up' | 'leave_message'; voicemailMessage: string };
+  goal: string; instructions: string; knowledge: string; guardrails: string; handoff: string; closing: string;
+  limits: { maxCallMinutes: number }; models: { stt: string | null; llm: string | null; tts: string | null; voice: string | null };
+};
+export type CompiledVoiceAgent = { name: string; instructions: string; greeting: string; maxCallSeconds: number };
+export type AgentVoiceView = {
+  direction: VoiceDirection | null; profile: VoiceProfile; version: number; gatekeeper: boolean;
+  campaigns: { id: string; slug: string; name: string; direction: 'inbound' | 'outbound' }[];
+  preview: { inbound: CompiledVoiceAgent; outbound: CompiledVoiceAgent };
+  defaults: { stt: string; llm: string; tts: string; voice: string }; ready: boolean; backend: string;
+};
+export type VoiceSettingsView = {
+  backend: string; inboundAgentId: string | null; outboundTrunk: string | null; liveKit: boolean; ready: boolean; agentName: string;
+  backends: { key: string; label: string; supported: boolean; detail: string }[];
+  agents: { id: string; slug: string; name: string; direction: VoiceDirection | null; active: boolean }[];
+  created?: { id: string; slug: string };
 };
 // How a campaign is worked: the agent script, the AI persona and the ideal customer profile. Version 0 means never saved.
 export type CampaignSetup = {
@@ -225,6 +253,27 @@ const messages: Record<string,string> = {
   voice_not_configured: 'Voice calls are not set up on this deployment yet (VOICE_AGENT_SECRET is missing).',
   campaign_has_no_ai: 'This campaign uses human agents only, so there is no AI agent to call.',
   too_many_test_calls: 'You already have two test calls open. Hang up one first.',
+  too_many_phone_tests: 'You have used today’s ten phone test calls. Try again tomorrow or use the browser test.',
+  voice_backend_unsupported: 'That voice backend has no adapter yet. Use LiveKit for now.',
+  invalid_voice_backend: 'Choose one of the listed voice backends.',
+  invalid_outbound_trunk: 'Enter the SIP outbound trunk ID from LiveKit (for example ST_abc123).',
+  invalid_voice_agent: 'Choose one of this workspace’s AI Layer agents.',
+  voice_agent_wrong_direction: 'That agent does not take calls in this direction. Change its voice direction on its AI Layer page.',
+  voice_agent_in_use: 'A campaign uses this agent in that direction. Pick another agent for the campaign first.',
+  gatekeeper_needs_inbound: 'This agent is the Gatekeeper, so it must answer inbound calls. Choose another Gatekeeper first.',
+  gatekeeper_exists: 'This workspace already has a Gatekeeper.',
+  voice_agent_unavailable: 'No voice agent can take this call. Check the agent’s voice direction and that it is on.',
+  outbound_trunk_missing: 'Add a SIP outbound trunk in Settings → Integrations → Telephony first.',
+  campaign_not_outbound: 'Phone test calls are for outbound campaigns.',
+  number_do_not_call: 'That number is marked do-not-call in the CRM.',
+  invalid_test_phone: 'Enter the number in international format, for example +1 555 010 2030.',
+  phone_not_answered: 'The phone was not answered.',
+  voice_dial_failed: 'The call could not be placed. Check the SIP outbound trunk in LiveKit.',
+  invalid_turns: 'The conversation could not be sent. Start the simulation again.',
+  ai_budget_exhausted: 'Today’s AI token budget is used up. Try again tomorrow or raise the cap.',
+  agent_changed: 'Someone saved this agent while you were editing. Reload to see their changes.',
+  invalid_voice_name: 'Give the agent a name to introduce itself with.',
+  invalid_voice_max_minutes: 'The longest call must be between 1 and 30 minutes.',
   authentication_required: 'Your session expired. Sign in again to continue.',
   invalid_credentials: 'Check your demo username and password.',
   workspace_not_found: 'This workspace is unavailable to your account.',

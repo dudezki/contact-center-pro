@@ -61,7 +61,14 @@ export default defineAgent({
       room: ctx.room,
       inputOptions: { closeOnDisconnect: true, deleteRoomOnClose: true },
     });
-    session.say(config.greeting);
+    if (config.speaksFirst !== false) session.say(config.greeting);
+    // The profile's longest call: say goodbye and leave when it is reached.
+    const limit = Math.min(Math.max(Number(config.maxCallSeconds) || 600, 60), 1800);
+    const timer = setTimeout(() => {
+      void session.say('I need to end the call here. Thank you for your time. Goodbye.').waitForPlayout()
+        .catch(() => {}).finally(() => { void events.end('time_limit'); ctx.shutdown('time_limit'); });
+    }, limit * 1000);
+    ctx.addShutdownCallback(async () => { clearTimeout(timer); });
   },
 });
 

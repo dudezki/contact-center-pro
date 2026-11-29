@@ -6,6 +6,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
+import VoiceSettings from './VoiceSettings.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type TelephonyProviderView, type TelephonyView, type TelephonyNumber } from './api';
 import { ago } from './labels';
@@ -139,7 +140,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading telephony…</span><i></i><i></i></div>
 
   <template v-if="view && part === 'providers'">
-    <p class="hint section-note">Setup only for now: credentials, connection tests, numbers, routing and signed webhooks are live. Calls in this app are still simulated, and nothing here places or answers a real call.</p>
+    <p class="hint section-note">Carriers are setup only for now: credentials, connection tests, numbers, routing and signed webhooks are live, and their calls in this app are still simulated. Voice agents below take real test and inbound calls through LiveKit.</p>
     <div class="table-wrap bleed"><table v-cards class="inbox integrations" aria-labelledby="telephony-title">
       <thead><tr><th scope="col">Provider</th><th scope="col" class="hide-sm">Can do</th><th scope="col" class="hide-sm">Credentials</th><th scope="col">Numbers</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
       <tbody><tr v-for="item in view.providers" :key="item.provider">
@@ -151,6 +152,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
         <td class="view-col"><button class="view-button" type="button" :aria-label="(item.configured ? 'Edit ' : 'Set up ') + item.label" :data-tip="item.configured ? 'Edit' : 'Set up'" @click="configure(item)"><Icon :name="item.configured ? 'edit' : 'plus'" /></button></td>
       </tr></tbody>
     </table></div>
+    <VoiceSettings :tenant="tenant" />
   </template>
 
   <template v-if="view && part === 'numbers'">

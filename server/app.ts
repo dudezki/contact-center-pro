@@ -25,7 +25,8 @@ import { probe, ProviderError } from './llm.ts';
 import { addCredit, dialer, dialerAdmin, hangUp, saveDialerAccount, saveDialerSettings, startCall } from './dialer.ts';
 import { assignNumber, receiveWebhook, removeTelephony, sandboxEvent, saveTelephony, syncNumbers, telephony, testTelephony } from './telephony.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
-import { startTestCall, workerRequest } from './voice.ts';
+import { agentVoice, createGatekeeper, saveAgentVoice, saveVoiceSettings, setCampaignVoiceAgent, simulateAgent, startAgentTest, startPhoneTest,
+  startTestCall, voiceSettings, workerRequest } from './voice.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
@@ -83,7 +84,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   // AI agent its instructions, so they may be larger than other requests.
   const large = assistantPath || /^\/api\/tenants\/[^/]+\/campaigns\/[^/]+\/setup$/.test(path)
     || /^\/api\/tenants\/[^/]+\/enrichment\/runs\/[^/]+\/apply$/.test(path)
-    || /^\/api\/tenants\/[^/]+\/ai-agents(?:\/[^/]+)?$/.test(path)
+    || /^\/api\/tenants\/[^/]+\/ai-agents(?:\/[^/]+)?(?:\/voice(?:\/simulate)?)?$/.test(path)
     || /^\/api\/tenants\/[^/]+\/dialer\/settings$/.test(path);
   const body = write ? await input(req, large ? 98_304 : 16_384) : {};
   if (method === 'POST' && path === '/api/sign-in') {
@@ -174,6 +175,22 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (!(error instanceof ProviderError)) throw error;
       return { ok: false, problem: error.kind };
     }
+  }
+
+  // A phone test rings a real phone and waits for an answer, and a simulator turn waits for a model, so neither holds
+  // a transaction while it waits.
+  const voiceCall = /^\/api\/tenants\/([^/]+)\/(?:campaigns\/([^/]+)\/phone-test|ai-agents\/([^/]+)\/voice\/simulate)$/.exec(path);
+  if (voiceCall && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    const [, id, campaign, agent] = voiceCall;
+    const run = campaign ? startPhoneTest(uuid(id), actor, uuid(campaign), body, correlation) : simulateAgent(uuid(id), actor, uuid(agent), body);
+    return run.catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
   }
 
   // Telephony connection tests, number syncs and sandbox events call the provider (or the webhook path), so like
@@ -291,10 +308,25 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'DELETE' && key && !child) return removeTelephony(db, tenant, actor, key, correlation, origin);
     }
 
+    const voicePath = /^\/api\/tenants\/([^/]+)\/voice\/(settings|gatekeeper)$/.exec(path);
+    if (voicePath) {
+      const tenant = uuid(voicePath[1]);
+      if (voicePath[2] === 'settings' && method === 'GET') return voiceSettings(db, tenant, actor);
+      if (voicePath[2] === 'settings' && method === 'PUT') return saveVoiceSettings(db, tenant, actor, body, correlation);
+      if (voicePath[2] === 'gatekeeper' && method === 'POST') return createGatekeeper(db, tenant, actor, correlation);
+    }
+    const agentVoicePath = /^\/api\/tenants\/([^/]+)\/ai-agents\/([^/]+)\/voice(\/test)?$/.exec(path);
+    if (agentVoicePath) {
+      const [, id, agent, testing] = agentVoicePath;
+      if (!testing && method === 'GET') return agentVoice(db, uuid(id), actor, uuid(agent));
+      if (!testing && method === 'PUT') return saveAgentVoice(db, uuid(id), actor, uuid(agent), body, correlation);
+      if (testing && method === 'POST') return startAgentTest(db, uuid(id), actor, uuid(agent), body, correlation);
+    }
+
     const evidencePath = /^\/api\/tenants\/([^/]+)\/quality\/([^/]+)\/evidence$/.exec(path);
     if (evidencePath && method === 'GET') return qualityEvidence(db, uuid(evidencePath[1]), actor, uuid(evidencePath[2]));
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup|test-call))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup|test-call|voice-agent))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -352,6 +384,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       }
       if (module === 'campaigns' && child && suffix === 'team' && method === 'PUT') return assignCampaign(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'setup' && method === 'PUT') return saveCampaignSetup(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'campaigns' && child && suffix === 'voice-agent' && method === 'PUT') return setCampaignVoiceAgent(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'test-call' && method === 'POST') return startTestCall(db, tenant, actor, uuid(child), correlation);
       if (module === 'campaigns' && child && suffix === 'contacts' && method === 'POST') return addCampaignContacts(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);

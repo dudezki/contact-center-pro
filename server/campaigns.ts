@@ -4,6 +4,7 @@
 // CRM contacts it dials. Admins change any campaign; managers change only the ones they manage;
 // agents see only the campaigns they are assigned to, directly or through a team.
 // Authorization goes through policy.context; tenant rows are read under the tenant-scoped role.
+import { campaignVoice } from './voice.ts';
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { maskSql } from './crm.ts';
 import { context, uuid } from './policy.ts';
@@ -206,6 +207,7 @@ export async function campaignDetail(db: Client, tenant: string, actor: Actor, s
     teams: assignedTeams.map((row) => row.id as string),
     contacts,
     setup,
+    voice: await campaignVoice(db, tenant, { id, direction: campaign.direction }, workspace.role),
     options: {
       managers: members.filter((row) => row.active && ['admin', 'manager'].includes(row.role)).map((row) => person(row.id)),
       agents: members.filter((row) => row.active && row.role === 'agent').map((row) => person(row.id)),

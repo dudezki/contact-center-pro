@@ -1393,9 +1393,15 @@ test('voice agent: managers start browser test calls; the worker reads setups an
   assert.equal((await worker(`/sessions/${phone.data.sessionId}/events`, { events: [{ type: 'end', reason: 'hung_up' }] }, { 'x-voice-session': phone.data.sessionToken })).status, 200);
 
   // At most two open test calls per person.
-  assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')).status, 200);
-  assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')).status, 200);
+  const open = [await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST'), await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')];
+  for (const item of open) assert.equal(item.status, 200);
   assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')).status, 429);
+  // Answer and hang up both, so later tests start with none open.
+  for (const item of open) {
+    const token = JSON.parse(JSON.parse(Buffer.from(item.data.token.split('.')[1], 'base64url').toString()).roomConfig.agents[0].metadata).voiceToken;
+    const begun = await worker('/sessions', { voiceToken: token, room: item.data.room });
+    assert.equal((await worker(`/sessions/${begun.data.sessionId}/events`, { events: [{ type: 'end', reason: 'hung_up' }] }, { 'x-voice-session': begun.data.sessionToken })).status, 200);
+  }
 });
 
 test('global dialer: admins assign caller IDs and credit, the server enforces countries and balance, per workspace', async () => {
@@ -1487,4 +1493,125 @@ test('global dialer: admins assign caller IDs and credit, the server enforces co
 
   for (const [path, cookie] of [[N, admin], [B, beaconAdmin]] as const) assert.equal((await call(path + '/telephony/sandbox', cookie, 'DELETE', {})).status, 200);
   assert.deepEqual((await call(N + '/dialer', agent)).data.callerIds, []);
+});
+
+test('voice agents: a Gatekeeper and campaign agents speak from the standard profile; outbound only in campaigns; simulator', async () => {
+  const secret = process.env.VOICE_AGENT_SECRET ?? '';
+  const admin = await signIn('ns-admin');
+  const manager = await signIn('ns-manager');
+  const beaconAdmin = await signIn('beacon-admin');
+  const [northstar] = (await call('/me/tenants', admin)).data;
+  const N = '/tenants/' + northstar.id;
+  const beacon = (await call('/me/tenants', beaconAdmin)).data[0];
+  const worker = async (body: unknown) => {
+    const res = await fetch(origin + '/api/voice/worker/sessions', {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${secret}` }, body: JSON.stringify(body) });
+    return { status: res.status, data: await res.json() };
+  };
+  const dispatched = (token: string) => JSON.parse(JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()).roomConfig.agents[0].metadata).voiceToken;
+  // A person may have two open tests, so each one ends before the next starts.
+  const end = async (started: { data: { sessionId: string; sessionToken: string } }) => {
+    const res = await fetch(origin + `/api/voice/worker/sessions/${started.data.sessionId}/events`, { method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${secret}`, 'x-voice-session': started.data.sessionToken },
+      body: JSON.stringify({ events: [{ type: 'end', reason: 'hung_up' }] }) });
+    assert.equal(res.status, 200);
+  };
+
+  // Settings are admin only; Vapi is listed but has no adapter yet.
+  assert.equal((await call(N + '/voice/settings', manager)).status, 403);
+  const settings = (await call(N + '/voice/settings', admin)).data;
+  assert.equal(settings.backend, 'livekit');
+  assert.ok(settings.backends.some((item: { key: string; supported: boolean }) => item.key === 'vapi' && !item.supported));
+  assert.equal((await call(N + '/voice/settings', admin, 'PUT', { backend: 'vapi' })).data.code, 'voice_backend_unsupported');
+  assert.equal((await call(N + '/voice/settings', admin, 'PUT', { backend: 'livekit', outboundTrunk: 'not a trunk!' })).status, 400);
+
+  // One click makes the Gatekeeper: an AI Layer agent with an inbound profile, set as the default inbound agent.
+  let gatekeeper = settings.inboundAgentId;
+  if (!gatekeeper) {
+    const made = await call(N + '/voice/gatekeeper', admin, 'POST');
+    assert.equal(made.status, 200, JSON.stringify(made.data));
+    gatekeeper = made.data.inboundAgentId;
+    assert.equal(made.data.created.id, gatekeeper);
+    assert.equal((await call(N + '/voice/gatekeeper', admin, 'POST')).data.code, 'gatekeeper_exists');
+  }
+  const voice = (await call(N + `/ai-agents/${gatekeeper}/voice`, admin)).data;
+  assert.equal(voice.direction, 'inbound');
+  assert.equal(voice.gatekeeper, true);
+  assert.equal(voice.profile.schema, 'cc.voice-agent/v1');
+  assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, manager)).status, 403);
+  assert.ok([403, 404].includes((await call(`/tenants/${beacon.id}/ai-agents/${gatekeeper}/voice`, beaconAdmin)).status), 'another workspace cannot read it');
+
+  // The profile is validated, versioned, and the Gatekeeper must keep answering inbound calls.
+  const profile = { ...voice.profile, identity: { name: 'Gwen', role: 'the front desk' }, knowledge: 'Open 9 to 5 on weekdays.',
+    outbound: { ...voice.profile.outbound, opening: 'Hi, Gwen from Northstar here.' } };
+  assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'inbound', profile: { ...profile, tone: 'shouty' }, version: voice.version })).status, 400);
+  assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'outbound', profile, version: voice.version })).data.code, 'gatekeeper_needs_inbound');
+  const saved = await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'both', profile, version: voice.version });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.equal(saved.data.version, voice.version + 1);
+  assert.match(saved.data.preview.inbound.instructions, /Open 9 to 5/);
+  assert.match(saved.data.preview.outbound.greeting, /Gwen from Northstar/);
+  assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'both', profile, version: voice.version })).data.code, 'agent_changed');
+
+  // Text simulator: the opening line first, then the agent's model answers in character.
+  const opening = await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, admin, 'POST', { direction: 'inbound', turns: [] });
+  assert.equal(opening.status, 200, JSON.stringify(opening.data));
+  assert.match(opening.data.reply, /Gwen/);
+  const reply = await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, admin, 'POST', { direction: 'inbound',
+    turns: [{ role: 'assistant', content: opening.data.reply }, { role: 'user', content: 'When are you open?' }] });
+  assert.equal(reply.status, 200, JSON.stringify(reply.data));
+  assert.ok(reply.data.reply.length > 0);
+  assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, admin, 'POST', { direction: 'sideways', turns: [] })).status, 400);
+  assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, manager, 'POST', { direction: 'inbound', turns: [] })).status, 403);
+
+  // Voice simulator: a browser session for the agent alone, which the worker starts from the agent's profile.
+  const test = await call(N + `/ai-agents/${gatekeeper}/voice/test`, admin, 'POST', { direction: 'outbound' });
+  assert.equal(test.status, 200, JSON.stringify(test.data));
+  const agentSession = await worker({ voiceToken: dispatched(test.data.token), room: test.data.room });
+  assert.equal(agentSession.status, 200, JSON.stringify(agentSession.data));
+  assert.equal(agentSession.data.agent.name, 'Gwen');
+  assert.equal(agentSession.data.agent.direction, 'outbound');
+  assert.match(agentSession.data.agent.greeting, /Gwen from Northstar/);
+  assert.match(agentSession.data.agent.instructions, /placing an outbound phone call/);
+  assert.doesNotMatch(agentSession.data.agent.instructions, /campaign/i);
+  await end(agentSession);
+
+  // An inbound campaign without its own agent is answered by the Gatekeeper, with the campaign as context.
+  const board = (await call(N + '/campaigns', admin)).data;
+  const hotline = board.campaigns.find((item: { name: string }) => item.name === 'Billing hotline');
+  const inboundTest = await call(N + `/campaigns/${hotline.id}/test-call`, admin, 'POST');
+  assert.equal(inboundTest.status, 200, JSON.stringify(inboundTest.data));
+  const inbound = await worker({ voiceToken: dispatched(inboundTest.data.token), room: inboundTest.data.room });
+  assert.equal(inbound.data.agent.name, 'Gwen');
+  assert.match(inbound.data.agent.instructions, /Billing hotline/);
+  assert.match(inbound.data.agent.instructions, /answering an inbound phone call/);
+  await end(inbound);
+
+  // Outbound campaigns pick their agent; there is no workspace default for outbound.
+  const outbound = board.campaigns.find((item: { direction: string; agentMode: string }) => item.direction === 'outbound' && item.agentMode !== 'human');
+  assert.ok(outbound, 'an outbound AI campaign exists');
+  const detail = (await call(N + '/campaigns/' + outbound.slug, admin)).data;
+  assert.equal(detail.voice.gatekeeper, null, 'outbound campaigns never fall back to the Gatekeeper');
+  assert.equal(detail.voice.phoneTest, true);
+  const picked = await call(N + `/campaigns/${outbound.id}/voice-agent`, admin, 'PUT', { agentId: gatekeeper });
+  assert.equal(picked.status, 200, JSON.stringify(picked.data));
+  assert.equal(picked.data.agentId, gatekeeper);
+  const outTest = await call(N + `/campaigns/${outbound.id}/test-call`, admin, 'POST');
+  assert.equal(outTest.status, 200, JSON.stringify(outTest.data));
+  const out = await worker({ voiceToken: dispatched(outTest.data.token), room: outTest.data.room });
+  assert.equal(out.data.agent.direction, 'outbound');
+  assert.match(out.data.agent.greeting, /Gwen from Northstar/);
+  await end(out);
+  // While a campaign relies on it for outbound, the agent cannot drop that direction.
+  const current = (await call(N + `/ai-agents/${gatekeeper}/voice`, admin)).data;
+  assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'inbound', profile, version: current.version })).data.code, 'voice_agent_in_use');
+
+  // Call my phone: admins only, a SIP trunk first, E.164 numbers, and never a do-not-call number.
+  assert.equal((await call(N + `/campaigns/${outbound.id}/phone-test`, manager, 'POST', { phone: '+15550100000' })).status, 403);
+  assert.equal((await call(N + `/campaigns/${outbound.id}/phone-test`, admin, 'POST', { phone: '555' })).data.code, 'invalid_test_phone');
+  assert.equal((await call(N + `/campaigns/${outbound.id}/phone-test`, admin, 'POST', { phone: '+15550100000' })).data.code, 'outbound_trunk_missing');
+  assert.equal((await call(N + `/campaigns/${hotline.id}/phone-test`, admin, 'POST', { phone: '+15550100000' })).data.code, 'outbound_trunk_missing');
+
+  // Clean up: the campaign goes back to its persona.
+  assert.equal((await call(N + `/campaigns/${outbound.id}/voice-agent`, admin, 'PUT', { agentId: null })).data.agentId, null);
 });
