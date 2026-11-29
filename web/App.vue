@@ -1164,7 +1164,7 @@ onBeforeUnmount(() => {
         </template>
         <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
-        <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><NotificationBell @navigate="navigate" /><ThemeToggle /></div>
+        <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><a class="ghost icon-button bell-button chat-button" :href="'/workspaces/' + current.id + '/messages'" :aria-label="dms.unread ? `Messages, ${dms.unread} unread` : 'Messages'" :title="dms.unread ? `Messages, ${dms.unread} unread` : 'Messages'" @click.prevent="navigate('/workspaces/' + current.id + '/messages')"><Icon name="messages" /><span v-if="dms.unread" class="bell-badge" aria-hidden="true">{{ dms.unread > 9 ? '9+' : dms.unread }}</span></a><NotificationBell @navigate="navigate" /><ThemeToggle /></div>
         </template>
       </header>
 
