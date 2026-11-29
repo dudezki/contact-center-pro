@@ -67,7 +67,8 @@ export type LiveKitAccess = { url: string; apiKey: string; apiSecret: string };
 // from LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET when the workspace has none.
 export async function liveKitFor(db: Client, tenant: string): Promise<LiveKitAccess | undefined> {
   const workspace = await workspaceLiveKit(db, tenant);
-  if (workspace) return workspace;
+  // Browsers connect over WebSocket; a connection may store the https:// form of the same address.
+  if (workspace) return { ...workspace, url: workspace.url.replace(/^http(s?):\/\//, 'ws$1://').replace(/\/$/, '') };
   const { LIVEKIT_URL: url, LIVEKIT_API_KEY: apiKey, LIVEKIT_API_SECRET: apiSecret } = process.env;
   if (url && apiKey && apiSecret && /^wss?:\/\/[\w.-]+(?::\d+)?\/?$/.test(url)) return { url: url.replace(/\/$/, ''), apiKey, apiSecret };
   return undefined;
