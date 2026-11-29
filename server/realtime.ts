@@ -67,7 +67,7 @@ export async function realtimeAccess(db: Client, tenant: string, actor: Actor) {
 }
 
 // Events that only say "this changed" collapse to the last one per channel within a batch.
-const collapsible = new Set(['floor', 'barge', 'campaigns', 'conversations', 'context', 'exports', 'read']);
+const collapsible = new Set(['floor', 'barge', 'campaigns', 'conversations', 'context', 'exports', 'read', 'dm-read']);
 
 function coalesce(events: LiveEvent[]) {
   const last = new Map<string, number>();

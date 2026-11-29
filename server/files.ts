@@ -1,7 +1,7 @@
 // Command Center attachments: images and documents a person adds to a question (file picker, drag and drop, or a
 // pasted screenshot). The assistant's model reads them (server/llm.ts); basic mode says it cannot.
 //
-// Storage: Postgres (dashboard.assistant_files, migration 013), next to the chats they belong to. On Vercel a
+// Storage: Postgres (dashboard.assistant_files, migration 015), next to the chats they belong to. On Vercel a
 // function has no lasting disk, and a public bucket would put files behind guessable or shareable URLs. In the
 // database a file is covered by the same row-level security, tenant scoping and session check as the chat, and
 // is deleted with it. The cost is database space, so the limits below are deliberately small; docs/13 explains

@@ -9,6 +9,7 @@ import { context, platform, slug, uuid } from './policy.ts';
 import { addContactNote, agentDetail, callDetail, contactProfile, conversationDetail, leadProfile, listDetail, memberProfile } from './details.ts';
 import { barge, bargeView, calls, evaluate, performance, publishFloor, quality, setState } from './callcenter.ts';
 import { markRead, notifications } from './notifications.ts';
+import { inbox, send, thread } from './messages.ts';
 import { emit } from './outbox.ts';
 import { background, channels, realtimeAccess, realtimeEnabled, revokeTokens } from './realtime.ts';
 import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, saveCampaignSetup, updateCampaign } from './campaigns.ts';
@@ -228,6 +229,11 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'GET' && module === 'realtime' && !child) return realtimeAccess(db, tenant, actor);
       if (method === 'GET' && module === 'notifications' && !child) return notifications(db, tenant, actor);
       if (method === 'POST' && module === 'notifications' && child === 'read') return markRead(db, tenant, actor, body);
+      if (module === 'messages' && !suffix) {
+        if (method === 'GET' && !child) return inbox(db, tenant, actor);
+        if (method === 'GET' && child) return thread(db, tenant, actor, slug(child));
+        if (method === 'POST' && child) return send(db, tenant, actor, slug(child), body);
+      }
       // Demo only: one open Call dashboard per workspace calls this to keep the simulator moving (see web/realtime.ts).
       if (method === 'GET' && module === 'pulse' && !child) return { ok: !!(await context(db, tenant, actor.id, 'calls')) };
       if (method === 'GET' && module === 'assistant' && !child) return assistantStatus(db, tenant, actor);

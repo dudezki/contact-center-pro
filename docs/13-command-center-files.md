@@ -24,7 +24,7 @@ Follow-up questions send the earlier attachments again, newest first, up to 8 fi
 
 ## Storage
 
-Files are stored in Postgres (`dashboard.assistant_files`, migration 013), next to the chats they belong to.
+Files are stored in Postgres (`dashboard.assistant_files`, migration 015), next to the chats they belong to.
 
 - **Why the database and not a bucket.** A Vercel function has no lasting disk. A public bucket (or public Vercel Blob) puts files behind URLs anyone holding the link can open. In the database each file gets the same row-level security, tenant scoping and session check as the chat, and it is deleted with the chat. No new service or key is needed.
 - **The cost is database space.** The Neon Free plan has 0.5 GB, so limits are small: 40 MB per person per workspace, 250 MB per workspace, 20 uploads a minute per person. Files expire after 30 days. Files that were never sent with a question are removed after a day. Cleanup runs on each upload, so no scheduled job is needed.

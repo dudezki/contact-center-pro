@@ -15,7 +15,7 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Command Center attachments and activity log](13-command-center-files.md) | Attach or paste files for the assistant, storage and safety, streamed steps and reasoning |
 | [Light and dark mode](12-dark-mode.md) | Theme switch, stored choice, colour tokens and the pinned chat input |
 | [Contact enrichment](10-enrichment.md) | Enrich selected contacts from Data Hub or Apollo, field-level review, history, key storage and isolation |
-| [Live updates and notifications](11-live-updates.md) | Ably channels, scoped tokens, what pushes instead of polling, the notification bell |
+| [Live updates, notifications and messages](11-live-updates.md) | Ably channels, scoped tokens, what pushes instead of polling, the notification bell, direct messages |
 | [Codex kickoff prompt](05-codex-kickoff.md) | Paste-ready instructions for beginning implementation |
 
 Target directory observed during planning is `/Volumes/MACBAK/Projects/contact-center-pro`. It contained no project files. The separate CONNECT. project at `/Users/dudezkie/Projects/contact-center-demo` documents a Vue 3/Vite/Tailwind frontend, FastAPI token endpoint and LiveKit agent workers. Treat it as a reference and evaluate any reuse before copying. This package makes no changes to either project.

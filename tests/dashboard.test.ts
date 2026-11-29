@@ -935,3 +935,55 @@ test('command center attachments stay with their owner and reach the model; answ
   const spare = await upload(quality, png, 'spare.png');
   assert.equal((await call(N + '/assistant/files/' + spare.data.id, quality, 'DELETE')).status, 200);
 });
+
+test('direct messages: only the two people read them, pushed live to both', async () => {
+  const manager = await signIn('ns-manager');
+  const agent = await signIn('ns-agent');
+  const quality = await signIn('ns-quality');
+  const atlasOnly = await signIn('atlas-agent');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  const N = '/tenants/' + northstar.id;
+  const managerId = (await call('/me', manager)).data.id;
+  const agentId = (await call('/me', agent)).data.id;
+
+  const start = (await call(N + '/messages', manager)).data;
+  assert.ok(start.people.some((item: { slug: string }) => item.slug === 'ns-agent'));
+  assert.ok(!start.people.some((item: { slug: string }) => item.slug === 'ns-manager'), 'you cannot message yourself');
+  assert.equal((await call(N + '/messages/ns-manager', manager, 'POST', { body: 'me' })).status, 404);
+  assert.equal((await call(N + '/messages/ns-manager', agent, 'POST', { body: '   ' })).status, 400);
+  assert.equal((await call(N + '/messages/ns-manager', agent, 'POST', { body: 'x'.repeat(2001) })).status, 400);
+  assert.equal((await call(N + '/messages/ns-manager', agent, 'POST', { body: 'hi' }, false)).status, 403);
+  assert.equal((await call(N + '/messages/ns-manager', atlasOnly, 'POST', { body: 'hi' })).status, 404);
+  assert.equal((await call(N + '/messages/nobody-here', agent, 'POST', { body: 'hi' })).status, 404);
+
+  const sent = await call(N + '/messages/ns-manager', agent, 'POST', { body: 'Can you join my next call?' });
+  assert.equal(sent.status, 200);
+  assert.equal(sent.data.recipientId, managerId);
+  // Both people's channels get it, each naming the other person.
+  const toManager = await published((channel, name, data) => channel === `t:${northstar.id}:u:${managerId}` && name === 'dm' && data.id === sent.data.id);
+  assert.equal(toManager?.with.slug, 'ns-agent');
+  const toAgent = await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'dm' && data.id === sent.data.id);
+  assert.equal(toAgent?.with.slug, 'ns-manager');
+
+  const inbox = (await call(N + '/messages', manager)).data;
+  const row = inbox.threads.find((item: { person: { slug: string } }) => item.person.slug === 'ns-agent');
+  assert.equal(row.unread, 1);
+  assert.equal(row.last.body, 'Can you join my next call?');
+  assert.equal(row.last.mine, false);
+  assert.ok(inbox.unread >= 1);
+  // Someone else in the workspace sees none of it, even asking for the same person.
+  assert.ok(!(await call(N + '/messages', quality)).data.threads.some((item: { last: { body: string } }) => item.last.body === 'Can you join my next call?'));
+  assert.ok(!(await call(N + '/messages/ns-agent', quality)).data.messages.some((item: { id: string }) => item.id === sent.data.id));
+  assert.equal((await call(N + '/messages', atlasOnly)).status, 404);
+
+  // Reading the chat marks it read and tells the sender.
+  const chat = (await call(N + '/messages/ns-agent', manager)).data;
+  assert.equal(chat.person.slug, 'ns-agent');
+  assert.ok(chat.messages.some((item: { id: string; readAt: string | null }) => item.id === sent.data.id && item.readAt));
+  assert.ok(await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'dm-read' && data.by === managerId));
+  assert.equal((await call(N + '/messages', manager)).data.threads.find((item: { person: { slug: string } }) => item.person.slug === 'ns-agent').unread, 0);
+  const reply = await call(N + '/messages/ns-agent', manager, 'POST', { body: 'Yes, ping me when it starts.' });
+  const thread = (await call(N + '/messages/ns-manager', agent)).data.messages;
+  assert.deepEqual(thread.slice(-2).map((item: { body: string }) => item.body), ['Can you join my next call?', 'Yes, ping me when it starts.']);
+  assert.equal(thread.at(-1).id, reply.data.id);
+});
