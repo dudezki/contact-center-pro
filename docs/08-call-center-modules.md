@@ -23,9 +23,9 @@ An agent's status is one of Available, Break, Training or Offline. On a call and
 
 ## Quality review
 
-In **Operations → Quality**, select **Score** on a closed conversation. The right-side drawer contains the scorecard and the **Recording** and **Transcript** tabs. Open an audio file to listen and seek through its waveform, or open a transcript file to read along. Review files stay in the current browser session and are cleared when the drawer closes. The saved scorecard contains the ratings and notes.
+In **Operations → Quality**, select **Score** on a closed conversation. The right-side drawer loads evidence for the linked call. Reviewers can play an available recording, seek through its waveform, and read the transcript without uploading files. The saved scorecard contains the ratings and notes.
 
-Quality does not yet attach captured conversation audio or transcripts automatically. The seeded billing example **Dispute a late fee** offers an optional synthetic practice call and a matching scripted transcript when the conversation is listed as Voice.
+The synthetic **Dispute a late fee** voice conversation has a linked sample recording and scripted transcript. Linked voice calls can show the transcript stored by the voice worker. The simulated dialer has no audio capture, and the voice worker does not store audio in the dashboard. Historical conversations with no linked evidence show an unavailable state.
 
 ## CRM
 

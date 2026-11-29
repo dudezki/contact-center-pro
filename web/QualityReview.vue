@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useId } from 'vue';
-import type { Reviewable, Scores } from './api';
+import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue';
+import { api, ApiError, type QualityEvidence, type Reviewable, type Scores } from './api';
 import { clock } from './labels';
 import { qualitySample } from './qualitySample';
 import QuickView from './QuickView.vue';
 
-const props = defineProps<{ item: Reviewable; criteria: readonly (keyof Scores)[]; busy: boolean; problem: string }>();
+const props = defineProps<{ tenant: string; item: Reviewable; criteria: readonly (keyof Scores)[]; busy: boolean; problem: string }>();
 const emit = defineEmits<{ close: []; dirty: []; save: [scores: Scores, notes: string] }>();
 const id = useId();
 const title = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
@@ -14,23 +14,25 @@ const notes = ref('');
 const complete = computed(() => props.criteria.every((key) => scores.value[key] > 0));
 const tabs = ['recording', 'transcript'] as const;
 const tab = ref<(typeof tabs)[number]>('recording');
-const demoAvailable = computed(() => props.item.channel === 'voice' &&
-  props.item.queue === 'Billing line' && props.item.subject === 'Dispute a late fee');
-
-type Recording = { kind: 'sample' | 'file'; url: string; label: string; blob: Blob };
+type EvidenceState = { status: 'loading' } | { status: 'error'; message: string; retry: boolean } |
+  { status: 'ready'; data: QualityEvidence };
 type Waveform = { state: 'loading' | 'unavailable' } | { state: 'ready'; peaks: number[] };
-const recording = ref<Recording>();
+
+const evidence = ref<EvidenceState>({ status: 'loading' });
+const recordingUrl = ref('');
 const player = ref<HTMLAudioElement>();
 const duration = ref(0);
 const elapsed = ref(0);
 const waveform = ref<Waveform>();
 const audioProblem = ref('');
-const sampleLoading = ref(false);
-const transcriptFile = ref<{ name: string; text: string }>();
-const transcriptProblem = ref('');
-let transcriptRead = 0;
-let recordingRead: AbortController | undefined;
-let sampleRequest: AbortController | undefined;
+let recording: Blob | undefined;
+let request: AbortController | undefined;
+const transcript = computed(() => {
+  if (evidence.value.status !== 'ready') return [];
+  const { data } = evidence.value;
+  if (data.recording === 'late_fee_demo') return qualitySample.transcript;
+  return data.transcript;
+});
 
 function selectTab(index: number, event: KeyboardEvent) {
   let target: number;
@@ -46,79 +48,45 @@ function selectTab(index: number, event: KeyboardEvent) {
   document.getElementById(id + '-' + tab.value)?.focus();
 }
 
-function releaseRecording() {
-  sampleRequest?.abort();
-  sampleRequest = undefined;
-  sampleLoading.value = false;
-  recordingRead?.abort();
-  recordingRead = undefined;
-  if (recording.value) URL.revokeObjectURL(recording.value.url);
+function releaseEvidence() {
+  request?.abort();
+  if (recordingUrl.value) URL.revokeObjectURL(recordingUrl.value);
+  recordingUrl.value = '';
+  recording = undefined;
 }
 
-function setRecording(next: Recording) {
-  releaseRecording();
-  audioProblem.value = '';
+async function loadEvidence() {
+  releaseEvidence();
+  const controller = new AbortController();
+  request = controller;
+  evidence.value = { status: 'loading' };
   waveform.value = undefined;
   duration.value = elapsed.value = 0;
-  recording.value = next;
-}
-
-function openRecording(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = '';
-  if (file) setRecording({ kind: 'file', blob: file, url: URL.createObjectURL(file), label: file.name });
-}
-
-async function openSample() {
-  const request = new AbortController();
-  sampleRequest = request;
-  sampleLoading.value = true;
   audioProblem.value = '';
   try {
-    const response = await fetch(qualitySample.recording, { signal: request.signal });
-    if (!response.ok) throw new Error('Sample unavailable');
-    const blob = await response.blob();
-    if (request.signal.aborted) return;
-    transcriptRead++;
-    transcriptFile.value = undefined;
-    transcriptProblem.value = '';
-    setRecording({ kind: 'sample', blob, url: URL.createObjectURL(blob), label: 'Synthetic sample call' });
-  } catch {
-    if (!request.signal.aborted) audioProblem.value = 'The sample call could not be opened. Try again or choose an audio file.';
-  } finally {
-    if (sampleRequest === request) {
-      sampleRequest = undefined;
-      sampleLoading.value = false;
+    const data = await api<QualityEvidence>(
+      `/api/tenants/${props.tenant}/quality/${props.item.id}/evidence`, 'GET', {}, controller.signal);
+    if (controller.signal.aborted) return;
+    evidence.value = { status: 'ready', data };
+    if (data.recording !== 'late_fee_demo') return;
+    try {
+      const response = await fetch(qualitySample.recording, { signal: controller.signal });
+      if (!response.ok) throw new Error('Recording missing');
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+      recording = blob;
+      recordingUrl.value = URL.createObjectURL(blob);
+    } catch {
+      if (!controller.signal.aborted) audioProblem.value = 'The call recording could not be loaded.';
     }
-  }
-}
-
-async function openTranscript(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = '';
-  if (!file) return;
-  const read = ++transcriptRead;
-  transcriptProblem.value = '';
-  if (file.size > 1024 * 1024) {
-    transcriptProblem.value = 'Choose a transcript under 1 MB.';
-    return;
-  }
-  try {
-    const text = (await file.text()).trim();
-    if (transcriptRead !== read) return;
-    if (!text) {
-      transcriptProblem.value = 'This transcript is empty. Choose another text file.';
-      return;
-    }
-    if (recording.value?.kind === 'sample' || sampleLoading.value) {
-      releaseRecording();
-      recording.value = undefined;
-    }
-    transcriptFile.value = { name: file.name, text };
-  } catch {
-    if (transcriptRead === read) transcriptProblem.value = 'The transcript could not be opened. Choose the file again.';
+  } catch (reason) {
+    if (controller.signal.aborted) return;
+    const denied = reason instanceof ApiError && [401, 403, 404].includes(reason.status);
+    evidence.value = {
+      status: 'error',
+      message: denied ? 'Review evidence is unavailable for this conversation.' : 'Review evidence could not be loaded.',
+      retry: !denied
+    };
   }
 }
 
@@ -141,38 +109,37 @@ function peakLevels(buffer: AudioBuffer) {
 
 async function loadWaveform(event: Event) {
   const audio = event.target as HTMLAudioElement;
-  const source = recording.value;
-  if (!source || audio !== player.value || waveform.value) return;
+  const source = recording;
+  const signal = request?.signal;
+  if (!source || audio !== player.value || waveform.value || signal?.aborted) return;
   duration.value = Number.isFinite(audio.duration) ? audio.duration : 0;
-  if (!duration.value || duration.value > 30 * 60 || source.blob.size > 32 * 1024 * 1024) {
+  if (!duration.value || duration.value > 30 * 60 || source.size > 32 * 1024 * 1024) {
     waveform.value = { state: 'unavailable' };
     return;
   }
-  const controller = new AbortController();
-  recordingRead = controller;
   waveform.value = { state: 'loading' };
   try {
-    const content = await source.blob.arrayBuffer();
-    if (controller.signal.aborted) return;
+    const content = await source.arrayBuffer();
+    if (signal?.aborted) return;
     const buffer = await new OfflineAudioContext(1, 1, 8000).decodeAudioData(content);
-    if (!controller.signal.aborted) waveform.value = { state: 'ready', peaks: peakLevels(buffer) };
+    if (!signal?.aborted && !audioProblem.value) waveform.value = { state: 'ready', peaks: peakLevels(buffer) };
   } catch {
-    if (!controller.signal.aborted) waveform.value = { state: 'unavailable' };
+    if (!signal?.aborted) waveform.value = { state: 'unavailable' };
   }
 }
 
 function audioError(event: Event) {
   if (event.target !== player.value) return;
-  recordingRead?.abort();
   waveform.value = undefined;
-  audioProblem.value = 'This recording could not be played. Try an MP3, WAV or another format supported by your browser.';
+  audioProblem.value = 'The call recording could not be played.';
 }
 
 function seek(event: Event) {
   if (player.value) player.value.currentTime = (event.target as HTMLInputElement).valueAsNumber;
 }
 
-onBeforeUnmount(() => { transcriptRead++; releaseRecording(); });
+onMounted(loadEvidence);
+onBeforeUnmount(releaseEvidence);
 </script>
 
 <template>
@@ -187,53 +154,54 @@ onBeforeUnmount(() => { transcriptRead++; releaseRecording(); });
           @click="tab = name" @keydown="selectTab(index, $event)">{{ title(name) }}</button>
       </div>
 
-      <section v-if="recording" class="quality-player" aria-label="Recording playback">
-        <p class="quality-media-name">{{ recording.label }}</p>
-        <audio :key="recording.url" ref="player" :src="recording.url" controls preload="metadata" aria-label="Conversation audio"
+      <section v-if="recordingUrl" class="quality-player" aria-label="Recording playback">
+        <p class="quality-media-name">Synthetic sample call</p>
+        <audio :key="recordingUrl" ref="player" :src="recordingUrl" controls preload="metadata" aria-label="Conversation audio"
           @loadedmetadata="loadWaveform" @timeupdate="elapsed = ($event.target as HTMLAudioElement).currentTime" @error="audioError"></audio>
-        <p v-if="audioProblem" class="alert" role="alert">{{ audioProblem }}</p>
       </section>
 
+      <div v-if="evidence.status === 'error'" class="quality-evidence">
+        <p class="alert" role="alert">{{ evidence.message }}</p>
+        <button v-if="evidence.retry" class="ghost" type="button" @click="loadEvidence">Retry loading evidence</button>
+      </div>
+      <p v-else-if="evidence.status === 'loading'" class="hint" role="status">Loading call evidence…</p>
+
       <section v-show="tab === 'recording'" :id="id + '-panel-recording'" role="tabpanel" :aria-labelledby="id + '-recording'" class="quality-evidence">
-        <template v-if="recording && !audioProblem">
-          <template v-if="waveform?.state === 'ready'">
-            <div class="quality-waveform">
-              <div class="quality-wave-bars" aria-hidden="true">
-                <span v-for="(peak, index) in waveform.peaks" :key="index" :style="{ height: peak + '%' }"
-                  :class="{ played: (index + 1) / waveform.peaks.length <= elapsed / duration }"></span>
+        <template v-if="evidence.status === 'ready'">
+          <div v-if="audioProblem" class="quality-evidence">
+            <p class="alert" role="alert">{{ audioProblem }}</p>
+            <button class="ghost" type="button" @click="loadEvidence">Retry recording</button>
+          </div>
+          <template v-else-if="recordingUrl">
+            <template v-if="waveform?.state === 'ready'">
+              <div class="quality-waveform">
+                <div class="quality-wave-bars" aria-hidden="true">
+                  <span v-for="(peak, index) in waveform.peaks" :key="index" :style="{ height: peak + '%' }"
+                    :class="{ played: (index + 1) / waveform.peaks.length <= elapsed / duration }"></span>
+                </div>
+                <input type="range" min="0" :max="duration" step="0.1" :value="elapsed" aria-label="Seek in recording"
+                  :aria-valuetext="clock(elapsed) + ' of ' + clock(duration)" @input="seek">
               </div>
-              <input type="range" min="0" :max="duration" step="0.1" :value="elapsed" aria-label="Seek in recording"
-                :aria-valuetext="clock(elapsed) + ' of ' + clock(duration)" @input="seek">
-            </div>
-            <p class="quality-times"><span>{{ clock(elapsed) }}</span><span>{{ clock(duration) }}</span></p>
+              <p class="quality-times"><span>{{ clock(elapsed) }}</span><span>{{ clock(duration) }}</span></p>
+            </template>
+            <p v-else-if="waveform?.state === 'unavailable'" class="hint">Waveform unavailable. Use the audio player to seek.</p>
+            <p v-else class="hint" role="status">Preparing waveform…</p>
           </template>
-          <p v-else-if="waveform?.state === 'unavailable'" class="hint">Waveform unavailable. Use the audio player to seek.</p>
-          <p v-else class="hint" role="status">Preparing waveform…</p>
+          <p v-else-if="evidence.data.recording" class="hint" role="status">Loading call recording…</p>
+          <p v-else class="empty">No recording is available for this conversation.</p>
         </template>
-        <p v-else-if="sampleLoading" class="hint" role="status">Loading sample call…</p>
-        <p v-else-if="!recording && audioProblem" class="alert" role="alert">{{ audioProblem }}</p>
-        <p v-else-if="!recording" class="empty">{{ item.channel === 'voice' ? 'No recording is attached to this conversation.' : 'This conversation has no audio recording.' }}</p>
-        <p v-if="recording?.kind === 'file'" class="hint">This audio file stays in your browser.</p>
-        <div class="actions">
-          <label class="button-link quality-file">{{ recording ? 'Change audio file' : 'Open audio file' }}<input class="sr-only" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm" @change="openRecording"></label>
-          <button v-if="demoAvailable && !recording && !transcriptFile" class="ghost" type="button" :disabled="sampleLoading" @click="openSample">Load sample call</button>
-        </div>
       </section>
 
       <section v-show="tab === 'transcript'" :id="id + '-panel-transcript'" role="tabpanel" :aria-labelledby="id + '-transcript'" class="quality-evidence">
-        <template v-if="transcriptFile">
-          <p class="quality-media-name">{{ transcriptFile.name }}</p>
-          <p class="quality-transcript-text">{{ transcriptFile.text }}</p>
+        <template v-if="evidence.status === 'ready'">
+          <template v-if="transcript.length">
+            <p v-if="evidence.data.recording === 'late_fee_demo'" class="hint">Scripted sample transcript</p>
+            <ol class="quality-transcript">
+              <li v-for="(line, index) in transcript" :key="index"><strong>{{ title(line.speaker) }}</strong><p>{{ line.text }}</p></li>
+            </ol>
+          </template>
+          <p v-else class="empty">No transcript is available for this conversation.</p>
         </template>
-        <template v-else-if="recording?.kind === 'sample'">
-          <p class="hint">Scripted sample transcript</p>
-          <ol class="quality-transcript">
-            <li v-for="(line, index) in qualitySample.transcript" :key="index"><strong>{{ line.speaker }}</strong><p>{{ line.text }}</p></li>
-          </ol>
-        </template>
-        <p v-else class="empty">No transcript is attached to this conversation.</p>
-        <p v-if="transcriptProblem" class="alert" role="alert">{{ transcriptProblem }}</p>
-        <label class="button-link quality-file">{{ transcriptFile ? 'Change transcript file' : 'Open transcript file' }}<input class="sr-only" type="file" accept=".txt,.vtt,.srt,text/plain,text/vtt" @change="openTranscript"></label>
       </section>
 
       <form :id="id + '-score'" class="scorecard quality-scorecard" @input="emit('dirty')" @submit.prevent="complete && emit('save', { ...scores }, notes)">

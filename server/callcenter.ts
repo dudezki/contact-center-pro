@@ -281,6 +281,25 @@ export async function quality(db: Client, tenant: string, actor: Actor) {
   return { evaluations: evaluations.map(named), pending: pending.map(named) };
 }
 
+// Review evidence is resolved from the exact call linked to the conversation.
+export async function qualityEvidence(db: Client, tenant: string, actor: Actor, conversation: string) {
+  await context(db, tenant, actor.id, 'evaluate');
+  await enterTenant(db, tenant);
+  const { rows: [target] } = await db.query(`SELECT c.call_id, r.asset_key
+    FROM dashboard.conversations c
+    LEFT JOIN dashboard.call_recordings r ON (r.tenant_id, r.call_id) = (c.tenant_id, c.call_id)
+    WHERE c.tenant_id = $1 AND c.id = $2 AND c.status = 'closed'
+      AND c.assigned_user_id IS NOT NULL AND c.assigned_user_id <> $3`, [tenant, conversation, actor.id]);
+  if (!target) reject(404, 'conversation_not_found');
+  if (!target.call_id) return { recording: null, transcript: [] };
+  const { rows } = await db.query(`SELECT l.speaker, l.text, l.at
+    FROM dashboard.voice_sessions v
+    JOIN dashboard.voice_transcript_lines l ON (l.tenant_id, l.session_id) = (v.tenant_id, v.id)
+    WHERE v.tenant_id = $1 AND v.call_id = $2 AND v.status = 'ended'
+    ORDER BY v.started_at, l.seq LIMIT 500`, [tenant, target.call_id]);
+  return { recording: target.asset_key, transcript: rows };
+}
+
 export async function evaluate(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
   await context(db, tenant, actor.id, 'evaluate');
   const conversation = uuid(body.conversationId);

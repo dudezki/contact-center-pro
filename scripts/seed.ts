@@ -280,6 +280,7 @@ try {
   }
   await seedDataHub(db);
   await seedAiAgents(db);
+  await db.query('SELECT dashboard.link_quality_demo_recording()');
   await db.query('COMMIT');
   console.log(JSON.stringify(credentials, null, 2));
 } catch (error) {

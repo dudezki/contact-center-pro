@@ -468,6 +468,14 @@ test('call center modules, roles and isolation', async () => {
   assert.ok(mine.evaluations.every((item: { agentId: string }) => item.agentId === agentId));
   const review = (await call(N + '/quality', quality)).data;
   assert.ok(review.pending.length > 0);
+  const sample = review.pending.find((item: { subject: string }) => item.subject === 'Dispute a late fee');
+  assert.ok(sample, 'the synthetic call is in the Quality queue');
+  assert.deepEqual((await call(`${N}/quality/${sample.id}/evidence`, quality)).data, {
+    recording: 'late_fee_demo', transcript: []
+  });
+  assert.equal((await call(`${N}/quality/${sample.id}/evidence`, agent)).status, 403);
+  const another = (await call(B + '/conversations', jordan)).data[0];
+  assert.equal((await call(`${N}/quality/${another.id}/evidence`, quality)).status, 404);
   const target = review.pending[0];
   const scores = { greeting: 5, accuracy: 4, compliance: 5, empathy: 4, resolution: 5 };
   assert.equal((await call(N + '/quality', agent, 'POST', { conversationId: target.id, scores })).status, 403);

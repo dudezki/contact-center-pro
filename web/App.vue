@@ -1120,7 +1120,7 @@ onBeforeUnmount(() => {
     <Teleport v-if="current" to="body">
       <Transition name="slide">
         <div v-if="scoring && section === 'quality'" class="panel-layer">
-          <QualityReview :item="scoring" :criteria="criteria" :busy="busy" :problem="scoreProblem"
+          <QualityReview :tenant="current.id" :item="scoring" :criteria="criteria" :busy="busy" :problem="scoreProblem"
             @dirty="dirty = true" @close="closeScoring" @save="submitScore" />
         </div>
       </Transition>

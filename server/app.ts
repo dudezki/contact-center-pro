@@ -7,7 +7,7 @@ import { accept, cancelBootstrap, invite, membership, platformGrants, provision,
 import { audit, demoPassword, HttpError, reject, transaction, verifyRuntime } from './db.ts';
 import { context, platform, slug, uuid } from './policy.ts';
 import { addContactNote, agentDetail, callDetail, contactProfile, conversationDetail, leadProfile, listDetail, memberProfile } from './details.ts';
-import { barge, bargeView, calls, evaluate, performance, publishFloor, quality, setState } from './callcenter.ts';
+import { barge, bargeView, calls, evaluate, performance, publishFloor, quality, qualityEvidence, setState } from './callcenter.ts';
 import { markRead, notifications } from './notifications.ts';
 import { inbox, send, thread } from './messages.ts';
 import { emit } from './outbox.ts';
@@ -290,6 +290,9 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'PUT' && key && !child) return saveTelephony(db, tenant, actor, key, body, correlation, origin);
       if (method === 'DELETE' && key && !child) return removeTelephony(db, tenant, actor, key, correlation, origin);
     }
+
+    const evidencePath = /^\/api\/tenants\/([^/]+)\/quality\/([^/]+)\/evidence$/.exec(path);
+    if (evidencePath && method === 'GET') return qualityEvidence(db, uuid(evidencePath[1]), actor, uuid(evidencePath[2]));
 
     const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup|test-call))?$/.exec(path);
     if (workspace) {

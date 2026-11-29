@@ -21,6 +21,10 @@ export type BargeView = {
 export type Scores = { greeting: number; accuracy: number; compliance: number; empathy: number; resolution: number };
 export type Evaluation = Scores & { id: string; conversationId: string; subject: string; queue: string; channel: string;
   agentId: string; agent: string; reviewer: string; score: number; notes: string; createdAt: string };
+export type QualityEvidence = {
+  recording: 'late_fee_demo' | null;
+  transcript: { speaker: 'caller' | 'agent'; text: string; at: string }[];
+};
 export type Reviewable = { id: string; subject: string; queue: string; channel: string; agentId: string; agent: string; handleSeconds: number | null; openedAt: string };
 export type Campaign = {
   id: string; slug: string; name: string; direction: 'inbound' | 'outbound'; status: 'draft' | 'active' | 'paused' | 'completed';
