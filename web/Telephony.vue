@@ -10,7 +10,8 @@ import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type TelephonyProviderView, type TelephonyView, type TelephonyNumber } from './api';
 import { ago } from './labels';
 
-const props = defineProps<{ tenant: string }>();
+// Integrations shows one part per tab: the providers, the numbers synced from them, or their webhook events.
+const props = withDefaults(defineProps<{ tenant: string; part?: 'providers' | 'numbers' | 'events' }>(), { part: 'providers' });
 const emit = defineEmits<{ drawer: [open: boolean] }>();
 
 const base = `/api/tenants/${props.tenant}/telephony`;
@@ -132,12 +133,12 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
 </script>
 
 <template>
-  <div class="block-head section-gap"><h2 id="telephony-title"><Icon name="calls" class="head-icon" />Telephony</h2><span>carriers and voice agents</span></div>
+  <div v-if="part === 'providers'" class="block-head"><h2 id="telephony-title"><Icon name="calls" class="head-icon" />Telephony</h2><span>carriers and voice agents</span></div>
   <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" type="button" @click="load">Retry</button></p>
   <p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading telephony…</span><i></i><i></i></div>
 
-  <template v-if="view">
+  <template v-if="view && part === 'providers'">
     <p class="hint section-note">Setup only for now: credentials, connection tests, numbers, routing and signed webhooks are live. Calls in this app are still simulated, and nothing here places or answers a real call.</p>
     <div class="table-wrap bleed"><table v-cards class="inbox integrations" aria-labelledby="telephony-title">
       <thead><tr><th scope="col">Provider</th><th scope="col" class="hide-sm">Can do</th><th scope="col" class="hide-sm">Credentials</th><th scope="col">Numbers</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
@@ -150,8 +151,10 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
         <td class="view-col"><button class="view-button" type="button" :aria-label="(item.configured ? 'Edit ' : 'Set up ') + item.label" :data-tip="item.configured ? 'Edit' : 'Set up'" @click="configure(item)"><Icon :name="item.configured ? 'edit' : 'plus'" /></button></td>
       </tr></tbody>
     </table></div>
+  </template>
 
-    <div class="block-head section-gap"><h2 id="numbers-title"><Icon name="inbound" class="head-icon" />Phone numbers</h2><span>synced from connected providers</span></div>
+  <template v-if="view && part === 'numbers'">
+    <div class="block-head"><h2 id="numbers-title"><Icon name="inbound" class="head-icon" />Phone numbers</h2><span>synced from connected providers</span></div>
     <p v-if="!view.numbers.length" class="empty">No numbers yet. Connect a provider and sync its numbers.</p>
     <div v-else class="table-wrap bleed"><table v-cards class="inbox" aria-labelledby="numbers-title">
       <thead><tr><th scope="col">Number</th><th scope="col">Provider</th><th scope="col" class="hide-sm">Can do</th><th scope="col">Routes to</th></tr></thead>
@@ -162,8 +165,10 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
         <td class="cell-select"><UiSelect variant="cell" :label="'Route for ' + number.e164" :model-value="routeOf(number)" :options="routeOptions" :disabled="busy" @change="(value) => assign(number, value)" /></td>
       </tr></tbody>
     </table></div>
+  </template>
 
-    <div class="block-head section-gap"><h2 id="events-title"><Icon name="history" class="head-icon" />Webhook events</h2><span>the latest 50, newest first</span><button class="ghost small" type="button" :disabled="busy" @click="load">Refresh</button></div>
+  <template v-if="view && part === 'events'">
+    <div class="block-head"><h2 id="events-title"><Icon name="history" class="head-icon" />Webhook events</h2><span>the latest 50, newest first</span><button class="ghost small" type="button" :disabled="busy" @click="load">Refresh</button></div>
     <p v-if="!view.events.length" class="empty">No webhook events yet.</p>
     <div v-else class="table-wrap bleed"><table v-cards class="inbox" aria-labelledby="events-title">
       <thead><tr><th scope="col">Received</th><th scope="col">Provider</th><th scope="col">Event</th><th scope="col" class="hide-sm">From</th><th scope="col" class="hide-sm">To</th><th scope="col" class="status-col">Signature</th></tr></thead>

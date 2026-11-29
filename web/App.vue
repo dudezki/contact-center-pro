@@ -17,6 +17,7 @@ import LeadPage from './LeadPage.vue';
 import MemberPage from './MemberPage.vue';
 import CampaignSetup from './CampaignSetup.vue';
 import Integrations from './Integrations.vue';
+import { integrationTabs, isIntegrationTab, type IntegrationTab } from './integrationTabs';
 import AiLayer from './AiLayer.vue';
 import AgentPage from './AgentPage.vue';
 import ModelProviders from './ModelProviders.vue';
@@ -144,6 +145,16 @@ const sections = computed(() => [
 // Records with a full profile open their own page at /workspaces/:workspace/:section/:slug, for example
 // /contacts/ana-cruz. Campaigns render here; contacts, leads and members have their own page components.
 const itemId = ref('');
+// Settings, Integrations has one tab per category at /integrations/:tab; the bare address opens the first.
+const integrationTab = ref<IntegrationTab>('assistant');
+const integrationSubtitle = computed(() => integrationTabs.find((tab) => tab.key === integrationTab.value)?.subtitle);
+// The third path segment is a record slug on detail pages, or the tab on Integrations; anything else is not a page.
+function readPage(match: RegExpExecArray | null) {
+  const part = match?.[3]?.toLowerCase();
+  itemId.value = detailSections.includes(section.value) ? part ?? '' : '';
+  if (section.value === 'integrations') integrationTab.value = isIntegrationTab(part) ? part : 'assistant';
+  return !part || !!itemId.value || (section.value === 'integrations' && isIntegrationTab(part));
+}
 const detailSections = ['campaigns', 'contacts', 'leads', 'members', 'messages', 'ai'];
 const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members', 'ai'].includes(section.value));
 const crumb = ref('');
@@ -281,14 +292,16 @@ async function route(moveFocus = false) {
   try {
     const signal = controller.signal;
     if (soft) {
+      const from = section.value;
       section.value = match?.[2] ?? 'command';
-      itemId.value = detailSections.includes(section.value) ? match?.[3]?.toLowerCase() ?? '' : '';
-      loadingSection.value = true;
+      const known = readPage(match);
+      // Switching Integrations tabs keeps the page (and what it loaded) on screen instead of a skeleton.
+      loadingSection.value = !(from === 'integrations' && section.value === 'integrations');
       const data = await api<Context>(path('context'),'GET',{},signal);
       if (signal.aborted) return;
       current.value = data;
       workspaceName.value = data.displayName;
-      if (!sections.value.includes(section.value) || (match?.[3] && !itemId.value)) {
+      if (!sections.value.includes(section.value) || !known) {
         view.value = 'error';
         error.value = 'Your role or plan does not allow this page.';
         return;
@@ -349,8 +362,8 @@ async function route(moveFocus = false) {
         current.value = data;
         workspaceName.value = data.displayName;
         section.value = match?.[2] ?? 'command';
-        itemId.value = detailSections.includes(section.value) ? match?.[3]?.toLowerCase() ?? '' : '';
-        if (!sections.value.includes(section.value) || (match?.[3] && !itemId.value)) {
+        const known = readPage(match);
+        if (!sections.value.includes(section.value) || !known) {
           view.value = 'error';
           error.value = 'Your role or plan does not allow this page.';
           return;
@@ -1227,7 +1240,7 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access, and set who can use the dialer.</p>
             <p v-else-if="section === 'general'" class="subtitle">The workspace name and what its plan includes.</p>
             <p v-else-if="section === 'ai'" class="subtitle">{{ current.permissions.includes('ai_manage') ? 'Agents the Command Center can hand tasks to. They read only what the person asking may see.' : 'Agents the Command Center can hand your questions to. They read only what you can see.' }}</p>
-            <p v-else-if="section === 'integrations'" class="subtitle">Choose the language model behind the Command Center, the data providers enrichment can use, and the telephony providers that carry calls. Keys are stored encrypted and never shown again.</p>
+            <p v-else-if="section === 'integrations'" class="subtitle">{{ integrationSubtitle }}</p>
             <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. ' + (live.status === 'live' ? 'Updates live.' : 'Refreshes every 5 seconds.') }}</p>
             <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
             <p v-else-if="section === 'contacts'" class="subtitle">{{ people.length }} people · {{ people.filter((item) => item.doNotCall).length }} do not call</p>
@@ -1816,7 +1829,7 @@ onBeforeUnmount(() => {
 
         <AgentPage v-else-if="profile && section === 'ai'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
         <AiLayer v-else-if="section === 'ai'" :tenant="current.id" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
-        <Integrations v-else-if="section === 'integrations'" :tenant="current.id" @drawer="(open) => settingsDrawer = open" />
+        <Integrations v-else-if="section === 'integrations'" :tenant="current.id" :tab="integrationTab" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
 
         <template v-else-if="section === 'members'">
           <div class="seat-meter">

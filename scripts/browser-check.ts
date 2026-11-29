@@ -398,9 +398,55 @@ try {
     await reader.screenshot({ path: process.env.CHECK_CHAT_SHOTS + '/chat-phone.png' });
   }
   await chatPhone.close();
+  // Settings, Integrations: one tab per category, each at its own address that survives a refresh.
+  const settingsDesk = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', deviceScaleFactor: process.env.CHECK_SHOTS ? 2 : 1 });
+  const settings = await settingsDesk.newPage();
+  settings.on('pageerror', (error) => failures.push(error.message));
+  await login(settings, 'ns-admin');
+  await settings.getByRole('heading', { name: 'Command Center' }).waitFor();
+  const workspaceBase = new URL(settings.url()).pathname.replace(/\/command$/, '');
+  await settings.goto(origin + workspaceBase + '/integrations');
+  const categories = settings.getByRole('navigation', { name: 'Integration categories' });
+  await categories.getByRole('link', { name: 'Assistant' }).and(settings.locator('[aria-current="page"]')).waitFor();
+  await settings.getByRole('heading', { name: 'Command Center assistant' }).waitFor();
+  assert.equal(await settings.getByRole('heading', { name: 'Telephony' }).count(), 0, 'other categories stay on their own tabs');
+  await categories.getByRole('link', { name: 'Telephony' }).click();
+  await settings.waitForURL('**/integrations/telephony');
+  await settings.getByRole('heading', { name: 'Telephony' }).waitFor();
+  assert.equal(await settings.getByRole('heading', { name: 'Command Center assistant' }).count(), 0);
+  if (process.env.CHECK_SHOTS) await settings.screenshot({ path: process.env.CHECK_SHOTS + '/integrations-telephony.png' });
+  await settings.reload();
+  await settings.getByRole('heading', { name: 'Telephony' }).waitFor();
+  await categories.getByRole('link', { name: 'Webhooks' }).click();
+  await settings.getByRole('heading', { name: 'Webhook events' }).waitFor();
+  await settings.goBack();
+  await settings.waitForURL('**/integrations/telephony');
+  await settings.getByRole('heading', { name: 'Telephony' }).waitFor();
+  await settings.goto(origin + workspaceBase + '/integrations/nonsense');
+  await settings.getByText('Your role or plan does not allow this page.').waitFor();
+  await settingsDesk.close();
+  const settingsPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', isMobile: true, hasTouch: true });
+  const phoneSettings = await settingsPhone.newPage();
+  phoneSettings.on('pageerror', (error) => failures.push(error.message));
+  await login(phoneSettings, 'ns-admin', workspaceBase + '/integrations/enrichment');
+  await phoneSettings.getByRole('heading', { name: 'Data providers', level: 2 }).waitFor();
+  const phoneTabs = phoneSettings.getByRole('navigation', { name: 'Integration categories' });
+  // Later tabs move into More on a phone.
+  assert.equal(await phoneTabs.getByRole('link', { name: 'Phone numbers' }).isVisible(), false);
+  await phoneTabs.getByRole('button', { name: 'More' }).click();
+  await phoneTabs.getByRole('link', { name: 'Phone numbers' }).click();
+  await phoneSettings.waitForURL('**/integrations/numbers');
+  await phoneSettings.getByRole('heading', { name: 'Phone numbers' }).waitFor();
+  assert.equal(await phoneTabs.getByRole('button', { name: 'More' }).getAttribute('aria-pressed'), 'true');
+  assert.ok(await phoneSettings.evaluate(() => document.documentElement.scrollWidth <= 390), 'Integrations fits the phone width');
+  if (process.env.CHECK_SHOTS) {
+    await phoneTabs.getByRole('button', { name: 'More' }).click();
+    await phoneSettings.screenshot({ path: process.env.CHECK_SHOTS + '/integrations-phone.png' });
+  }
+  await settingsPhone.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the AI Layer page by role, chat list and chat windows on desktop and phone, and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the AI Layer page by role, chat list and chat windows on desktop and phone, Integrations tabs, and sign-out.');
 } finally {
   await browser.close();
 }

@@ -7,7 +7,7 @@ checks it on every request.
 | Page | Path | What it does |
 | --- | --- | --- |
 | General | `/workspaces/:id/general` | Workspace name (moved here from Members) and a read-only plan summary. |
-| Integrations | `/workspaces/:id/integrations` | The Command Center language model, and the data providers contact enrichment can use. |
+| Integrations | `/workspaces/:id/integrations/:tab` | One tab per category, each at its own address (bare `/integrations` opens Assistant): `assistant` (Command Center language model), `enrichment` (data providers), `telephony` (carriers and voice agents), `numbers` (synced numbers and routing), `webhooks` (signed provider events). Tabs are defined in `web/integrationTabs.ts`; an unknown tab is not a page. On phones the later tabs sit in a More menu. |
 
 ## Command Center provider
 
