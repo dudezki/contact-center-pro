@@ -15,6 +15,9 @@ import { agentProvider, savedProviders, type AssistantConfig } from './integrati
 import { ProviderError, startChat, type Chat, type Prompt, type ToolCall, type ToolOutcome, type ToolSpec, type Usage } from './llm.ts';
 
 export const MAX_AGENTS = 20;
+export const MAX_MODELS = 4;
+// One entry of an agent's ordered model list. A null model uses the model the workspace saved for that provider.
+export type AgentModel = { provider: string; model: string | null };
 export const MAX_HANDOFFS = 4;
 export const MAX_DEPTH = 2;
 const AGENT_STEPS = 6;
@@ -31,11 +34,11 @@ export type DataTool = {
 
 export type Agent = {
   id: string; slug: string; name: string; purpose: string; instructions: string; tools: string[];
-  allowedRoles: string[]; canDelegate: boolean; provider: string | null; active: boolean; version: number;
+  allowedRoles: string[]; canDelegate: boolean; models: AgentModel[]; active: boolean; version: number;
 };
 
 const columns = `id, slug, name, purpose, instructions, tools, allowed_roles AS "allowedRoles", can_delegate AS "canDelegate",
-  provider, active, version, updated_at AS "updatedAt"`;
+  models, active, version, updated_at AS "updatedAt"`;
 
 // ---- Settings API --------------------------------------------------------------------------------------------
 
@@ -52,6 +55,9 @@ export async function listAgents(db: Client, tenant: string, actor: Actor, catal
   const workspace = await context(db, tenant, actor.id, 'overview');
   const manage = workspace.permissions.includes('ai_manage');
   const providers = manage ? await savedProviders(db, tenant) : [];
+  // Names for the usage-by-person table, read as the control role before the session narrows to the workspace.
+  const members = manage ? (await db.query(`SELECT m.user_id AS id, u.subject FROM dashboard.memberships m
+      JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id=$1`, [tenant])).rows : [];
   await enterTenant(db, tenant);
   const { rows } = await db.query(`SELECT ${columns} FROM dashboard.ai_layer_agents WHERE tenant_id=$1 ORDER BY name`, [tenant]);
   const mine = new Set(catalog.filter((tool) => workspace.permissions.includes(tool.action)).map((tool) => tool.name));
@@ -59,6 +65,16 @@ export async function listAgents(db: Client, tenant: string, actor: Actor, catal
   const usage = manage ? (await db.query(`SELECT agent, sum(runs)::int AS runs, sum(input_tokens + output_tokens)::bigint AS tokens
       FROM dashboard.ai_layer_usage WHERE tenant_id=$1 AND day > current_date - 30 GROUP BY agent`, [tenant])).rows : [];
   const byAgent = new Map(usage.map((row) => [row.agent as string, { runs: row.runs as number, tokens: Number(row.tokens) }]));
+  // 30-day breakdowns for admins: which providers and models the tokens went to, and who asked.
+  const byModel = manage ? (await db.query(`SELECT provider, model, sum(runs)::int AS runs, sum(input_tokens)::bigint AS input,
+      sum(output_tokens)::bigint AS output FROM dashboard.ai_layer_usage WHERE tenant_id=$1 AND day > current_date - 30
+      GROUP BY provider, model ORDER BY sum(input_tokens + output_tokens) DESC`, [tenant])).rows
+      .map((row) => ({ provider: row.provider as string, model: row.model as string, runs: row.runs as number, input: Number(row.input), output: Number(row.output) })) : [];
+  const byPerson = manage ? (await db.query(`SELECT user_id AS id, sum(runs) FILTER (WHERE agent = 'command')::int AS questions,
+      sum(input_tokens + output_tokens)::bigint AS tokens FROM dashboard.ai_layer_usage WHERE tenant_id=$1 AND day > current_date - 30
+      GROUP BY user_id ORDER BY sum(input_tokens + output_tokens) DESC LIMIT 100`, [tenant])).rows
+      .map((row) => ({ id: row.id as string, name: (members.find((item) => item.id === row.id)?.subject as string | undefined) ?? null,
+        questions: (row.questions as number | null) ?? 0, tokens: Number(row.tokens) })) : [];
   const limits = await todayUsage(db, tenant);
   return {
     canManage: manage,
@@ -67,6 +83,7 @@ export async function listAgents(db: Client, tenant: string, actor: Actor, catal
     providers,
     limits: { dailyTokenCap: limits.cap, usedToday: manage ? limits.used : null },
     command: manage ? byAgent.get('command') ?? { runs: 0, tokens: 0 } : null,
+    usage: manage ? { byModel, byPerson } : null,
     agents: visible.map((agent) => ({
       ...agent,
       instructions: manage ? agent.instructions : undefined,
@@ -83,8 +100,8 @@ export async function agentProfile(db: Client, tenant: string, actor: Actor, slu
   const view = await listAgents(db, tenant, actor, catalog);
   const agent = view.agents.find((item) => item.slug === slug);
   if (!agent) return reject(404, 'agent_not_found');
-  const daily = view.canManage ? (await db.query(`SELECT to_char(day, 'YYYY-MM-DD') AS day, runs, (input_tokens + output_tokens)::bigint AS tokens
-      FROM dashboard.ai_layer_usage WHERE tenant_id=$1 AND agent=$2 AND day > current_date - 30 ORDER BY day DESC`, [tenant, agent.id])).rows
+  const daily = view.canManage ? (await db.query(`SELECT to_char(day, 'YYYY-MM-DD') AS day, sum(runs)::int AS runs, sum(input_tokens + output_tokens)::bigint AS tokens
+      FROM dashboard.ai_layer_usage WHERE tenant_id=$1 AND agent=$2 AND day > current_date - 30 GROUP BY day ORDER BY day DESC`, [tenant, agent.id])).rows
       .map((row) => ({ day: row.day as string, runs: row.runs as number, tokens: Number(row.tokens) })) : [];
   // Agents this one can hand tasks to, as the Command Center would offer them to this person.
   const handsTo = agent.canDelegate ? view.agents.filter((item) => item.active && item.id !== agent.id).map((item) => ({ slug: item.slug, name: item.name })) : [];
@@ -108,34 +125,45 @@ function agentFields(body: Record<string, unknown>, catalog: DataTool[]) {
   if (!Array.isArray(tools) || tools.length > 20 || !tools.every((name) => typeof name === 'string' && names.has(name))) reject(400, 'invalid_tools');
   const roles = body.allowedRoles ?? [];
   if (!Array.isArray(roles) || !roles.every(isRole)) reject(400, 'invalid_roles');
-  const provider = body.provider ?? null;
-  if (provider !== null && !['anthropic', 'openai', 'google', 'ollama'].includes(provider as string)) reject(400, 'invalid_provider');
+  const models = body.models ?? [];
+  if (!Array.isArray(models) || models.length > MAX_MODELS || !models.every((item) => item && typeof item === 'object'
+    && typeof item.provider === 'string' && /^[a-z0-9-]{1,40}$/.test(item.provider)
+    && (item.model === null || item.model === undefined || item.model === '' || (typeof item.model === 'string' && /^[\w][\w.:/@-]{0,99}$/.test(item.model))))) reject(400, 'invalid_models');
+  const list: AgentModel[] = (models as { provider: string; model?: string | null }[]).map((item) => ({ provider: item.provider, model: item.model || null }));
+  if (new Set(list.map((item) => item.provider + '/' + item.model)).size !== list.length) reject(400, 'invalid_models');
   if (body.canDelegate !== undefined && typeof body.canDelegate !== 'boolean') reject(400, 'invalid_can_delegate');
   if (body.active !== undefined && typeof body.active !== 'boolean') reject(400, 'invalid_active');
   return {
     name: text(body.name, 'name', 60), purpose: text(body.purpose, 'purpose', 300),
     instructions: body.instructions === undefined ? '' : text(body.instructions, 'instructions', 8000, 0),
     tools: [...new Set(tools as string[])], allowedRoles: [...new Set(roles as string[])],
-    canDelegate: body.canDelegate === true, provider: provider as string | null, active: body.active !== false,
+    canDelegate: body.canDelegate === true, models: list, active: body.active !== false,
   };
 }
 
-// An agent may only run on a provider the workspace has already saved in Settings, Integrations.
-async function checkProvider(db: Client, tenant: string, provider: string | null) {
-  if (provider && !(await savedProviders(db, tenant)).some((item) => item.provider === provider)) reject(409, 'provider_not_configured');
+// An agent may only run on providers the workspace has saved in Settings, Integrations and the platform still
+// offers, and on a model from the provider's fixed list when it has one.
+async function checkModels(db: Client, tenant: string, models: AgentModel[]) {
+  if (!models.length) return;
+  const saved = await savedProviders(db, tenant);
+  for (const item of models) {
+    const provider = saved.find((entry) => entry.provider === item.provider);
+    if (!provider) reject(409, 'provider_not_configured');
+    if (item.model && provider!.models && !provider!.models.includes(item.model)) reject(400, 'invalid_models');
+  }
 }
 
 export async function createAgent(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, catalog: DataTool[], correlation: string) {
   await context(db, tenant, actor.id, 'ai_manage');
   const fields = agentFields(body, catalog);
-  await checkProvider(db, tenant, fields.provider);
+  await checkModels(db, tenant, fields.models);
   await tenantAction(db, tenant, actor.id, 'ai_manage');
   const { rows: [count] } = await db.query('SELECT count(*)::int AS n FROM dashboard.ai_layer_agents WHERE tenant_id=$1', [tenant]);
   if (count.n >= MAX_AGENTS) reject(409, 'agent_limit_reached');
   const { rows: [row] } = await db.query(`INSERT INTO dashboard.ai_layer_agents
-      (tenant_id, name, purpose, instructions, tools, allowed_roles, can_delegate, provider, active, created_by, updated_by)
+      (tenant_id, name, purpose, instructions, tools, allowed_roles, can_delegate, models, active, created_by, updated_by)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) RETURNING ${columns}`,
-    [tenant, fields.name, fields.purpose, fields.instructions, fields.tools, fields.allowedRoles, fields.canDelegate, fields.provider, fields.active, actor.id]);
+    [tenant, fields.name, fields.purpose, fields.instructions, fields.tools, fields.allowedRoles, fields.canDelegate, JSON.stringify(fields.models), fields.active, actor.id]);
   await enterControl(db);
   await audit(db, actor.id, tenant, 'ai_agent.create', correlation, row.id);
   return row;
@@ -146,12 +174,12 @@ export async function updateAgent(db: Client, tenant: string, actor: Actor, id: 
   await context(db, tenant, actor.id, 'ai_manage');
   const fields = agentFields(body, catalog);
   if (!Number.isInteger(body.version)) reject(400, 'invalid_version');
-  await checkProvider(db, tenant, fields.provider);
+  await checkModels(db, tenant, fields.models);
   await tenantAction(db, tenant, actor.id, 'ai_manage');
   const { rows: [row] } = await db.query(`UPDATE dashboard.ai_layer_agents SET name=$3, purpose=$4, instructions=$5, tools=$6, allowed_roles=$7,
-      can_delegate=$8, provider=$9, active=$10, updated_by=$11, updated_at=now(), version=version+1
+      can_delegate=$8, models=$9, active=$10, updated_by=$11, updated_at=now(), version=version+1
     WHERE tenant_id=$1 AND id=$2 AND version=$12 RETURNING ${columns}`,
-    [tenant, id, fields.name, fields.purpose, fields.instructions, fields.tools, fields.allowedRoles, fields.canDelegate, fields.provider, fields.active, actor.id, body.version]);
+    [tenant, id, fields.name, fields.purpose, fields.instructions, fields.tools, fields.allowedRoles, fields.canDelegate, JSON.stringify(fields.models), fields.active, actor.id, body.version]);
   if (!row) {
     const { rowCount } = await db.query('SELECT 1 FROM dashboard.ai_layer_agents WHERE tenant_id=$1 AND id=$2', [tenant, id]);
     return reject(rowCount ? 409 : 404, rowCount ? 'agent_changed' : 'agent_not_found');
@@ -188,6 +216,8 @@ export async function saveAiSettings(db: Client, tenant: string, actor: Actor, b
 export type Handoff = {
   id: string; parent: string | null; agent: string; agentName: string; task: string;
   status: 'done' | 'failed'; reply: string; sources: string[]; tokens: number; durationMs: number;
+  // The provider and model that answered, and any that failed first and were skipped.
+  model?: string; skipped?: string[];
 };
 
 // Live progress for the asking browser. Optional: the answer is the same without it.
@@ -242,6 +272,9 @@ export function delegateTool(run: Run, chain: string[]): ToolSpec | undefined {
   };
 }
 
+// Usage is kept per agent, provider and model, and saved for the person who asked.
+const usageKey = (agent: string, config: AssistantConfig) => [agent, config.provider, config.model].join('\u0000');
+
 function record(run: Run, key: string, usage: Usage, runs = 0) {
   const total = run.usage.get(key) ?? { input: 0, output: 0, runs: 0 };
   total.input += usage.input; total.output += usage.output; total.runs += runs;
@@ -254,17 +287,19 @@ export async function saveUsage(run: Run) {
   if (!run.usage.size) return;
   await transaction(async (db) => {
     await tenantAction(db, run.tenant, run.actor.id, 'overview');
-    for (const [agent, usage] of run.usage) {
-      await db.query(`INSERT INTO dashboard.ai_layer_usage (tenant_id, agent, runs, input_tokens, output_tokens) VALUES ($1,$2,$3,$4,$5)
-        ON CONFLICT (tenant_id, day, agent) DO UPDATE SET runs = ai_layer_usage.runs + excluded.runs,
+    for (const [key, usage] of run.usage) {
+      const [agent, provider, model] = key.split('\u0000');
+      await db.query(`INSERT INTO dashboard.ai_layer_usage (tenant_id, agent, provider, model, user_id, runs, input_tokens, output_tokens)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        ON CONFLICT (tenant_id, day, agent, provider, model, user_id) DO UPDATE SET runs = ai_layer_usage.runs + excluded.runs,
           input_tokens = ai_layer_usage.input_tokens + excluded.input_tokens, output_tokens = ai_layer_usage.output_tokens + excluded.output_tokens`,
-        [run.tenant, agent, usage.runs, usage.input, usage.output]);
+        [run.tenant, agent, provider, model.slice(0, 100), run.actor.id, usage.runs, usage.input, usage.output]);
     }
   });
 }
 
 // Counts the Command Center's own tokens toward the run (and the day).
-export const recordCommand = (run: Run, chat: Chat) => record(run, 'command', chat.usage, 1);
+export const recordCommand = (run: Run, chat: Chat) => record(run, usageKey('command', run.command), chat.usage, 1);
 
 function agentPrompt(run: Run, agent: Agent, tools: DataTool[]): Prompt {
   const stable = `You are "${agent.name}", an AI agent inside a contact center dashboard. The Command Center assistant hands you one task at a time and passes your reply on to the person who asked.
@@ -304,59 +339,72 @@ async function delegate(run: Run, call: ToolCall, chain: string[], parent: strin
   const id = `h${run.handoffs.length + 1}-${Math.random().toString(36).slice(2, 8)}`;
   const started = Date.now();
   run.events?.started?.({ id, parent, agent: agent.slug, agentName: agent.name, task });
-  const finish = (status: Handoff['status'], reply: string, sources: string[], tokens: number): ToolOutcome => {
-    const handoff: Handoff = { id, parent, agent: agent.slug, agentName: agent.name, task, status, reply, sources, tokens, durationMs: Date.now() - started };
+  const finish = (status: Handoff['status'], reply: string, sources: string[], tokens: number, model: string, skipped: string[]): ToolOutcome => {
+    const handoff: Handoff = { id, parent, agent: agent.slug, agentName: agent.name, task, status, reply, sources, tokens, durationMs: Date.now() - started,
+      model, ...(skipped.length ? { skipped } : {}) };
     run.handoffs.push(handoff);
     run.events?.finished?.(handoff);
     return { id: call.id, isError: status === 'failed', content: `${agent.name} replied:\n${reply}` };
   };
 
-  // The agent's own provider when it has one and it is still set up, otherwise the Command Center's.
-  const provider = (agent.provider ? await transaction((db) => agentProvider(db, run.tenant, agent.provider!)).catch(() => undefined) : undefined) ?? run.command;
+  // The agent's models in order, each still set up for this workspace, else the Command Center's own.
+  const listed = await Promise.all(agent.models.map((item) => transaction((db) => agentProvider(db, run.tenant, item.provider, item.model)).catch(() => undefined)));
+  const configs = listed.filter((item): item is AssistantConfig => !!item);
+  if (!configs.length) configs.push(run.command);
   const mine = new Set(run.allowed.map((tool) => tool.name));
   const tools = run.allowed.filter((tool) => agent.tools.includes(tool.name) && mine.has(tool.name));
   const nextChain = [...chain, agent.id];
   const handoffTool = agent.canDelegate ? delegateTool(run, nextChain) : undefined;
-  const chat = startChat(provider, agentPrompt(run, agent, tools), [...tools, ...(handoffTool ? [handoffTool] : [])], [{ role: 'user', content: task }]);
   const used = new Set<string>();
-  try {
-    for (let step = 0; step < AGENT_STEPS; step++) {
-      const last = step === AGENT_STEPS - 1 || Date.now() > run.deadline - 30_000 || run.tokensLeft <= 0;
-      const before = { ...chat.usage };
-      let next;
-      try {
-        next = await chat.next(last);
-      } finally {
-        record(run, agent.id, { input: chat.usage.input - before.input, output: chat.usage.output - before.output }, step === 0 ? 1 : 0);
-      }
-      if (next.kind === 'refusal') return finish('failed', 'The agent declined this task.', [...used], chat.usage.input + chat.usage.output);
-      if (next.kind === 'answer') {
-        const reply = (next.text || 'The agent had no answer.').slice(0, REPLY_CHARS);
-        return finish('done', reply, [...used], chat.usage.input + chat.usage.output);
-      }
-      const handoffs = next.calls.filter((item) => item.name === DELEGATE && handoffTool);
-      const results = await Promise.all(next.calls.map(async (item): Promise<ToolOutcome> => {
-        if (item.name === DELEGATE) return handoffs.includes(item) ? delegate(run, item, nextChain, id) : { id: item.id, isError: true, content: 'This agent cannot hand tasks to other agents.' };
-        const tool = tools.find((entry) => entry.name === item.name);
-        if (!tool) return { id: item.id, isError: true, content: 'This tool is not available to this agent for this person.' };
+  const skipped: string[] = [];
+  let tokens = 0;
+
+  // A model that fails on its first request (down, rate limited, rejected key or model) hands over to the next one.
+  // Once an agent has started working on a model it stays there, so no tool call or hand-off runs twice.
+  for (const [index, provider] of configs.entries()) {
+    const label = `${provider.label} · ${provider.model}`;
+    const chat = startChat(provider, agentPrompt(run, agent, tools), [...tools, ...(handoffTool ? [handoffTool] : [])], [{ role: 'user', content: task }]);
+    const outcome = (status: Handoff['status'], reply: string) => finish(status, reply, [...used], tokens + chat.usage.input + chat.usage.output, label, skipped);
+    let step = 0;
+    try {
+      for (; step < AGENT_STEPS; step++) {
+        const last = step === AGENT_STEPS - 1 || Date.now() > run.deadline - 30_000 || run.tokensLeft <= 0;
+        const before = { ...chat.usage };
+        let next;
         try {
-          const content = await run.runTool(tool);
-          used.add(tool.label);
-          return { id: item.id, isError: false, content };
-        } catch (error) {
-          if (!(error instanceof HttpError)) throw error;
-          return { id: item.id, isError: true, content: error.status === 403 ? 'Access denied for this person\'s role or plan.' : `The data could not be read (${error.code}).` };
+          next = await chat.next(last);
+        } finally {
+          record(run, usageKey(agent.id, provider), { input: chat.usage.input - before.input, output: chat.usage.output - before.output }, step === 0 ? 1 : 0);
         }
-      }));
-      chat.results(results);
+        if (next.kind === 'refusal') return outcome('failed', 'The agent declined this task.');
+        if (next.kind === 'answer') return outcome('done', (next.text || 'The agent had no answer.').slice(0, REPLY_CHARS));
+        const handoffs = next.calls.filter((item) => item.name === DELEGATE && handoffTool);
+        const results = await Promise.all(next.calls.map(async (item): Promise<ToolOutcome> => {
+          if (item.name === DELEGATE) return handoffs.includes(item) ? delegate(run, item, nextChain, id) : { id: item.id, isError: true, content: 'This agent cannot hand tasks to other agents.' };
+          const tool = tools.find((entry) => entry.name === item.name);
+          if (!tool) return { id: item.id, isError: true, content: 'This tool is not available to this agent for this person.' };
+          try {
+            const content = await run.runTool(tool);
+            used.add(tool.label);
+            return { id: item.id, isError: false, content };
+          } catch (error) {
+            if (!(error instanceof HttpError)) throw error;
+            return { id: item.id, isError: true, content: error.status === 403 ? 'Access denied for this person\'s role or plan.' : `The data could not be read (${error.code}).` };
+          }
+        }));
+        chat.results(results);
+      }
+      return outcome('failed', 'The agent took too many steps and stopped.');
+    } catch (error) {
+      if (!(error instanceof ProviderError)) throw error;
+      console.error('agent_failed', run.correlation, provider.provider, error.kind, error.status ?? '');
+      tokens += chat.usage.input + chat.usage.output;
+      if (step === 0 && index < configs.length - 1) { skipped.push(`${label} (${error.kind})`); continue; }
+      const reason = error.kind === 'rate' ? 'its provider is rate limiting requests' : error.kind === 'auth' || error.kind === 'model' ? 'its provider is not set up correctly' : 'its provider did not answer';
+      return outcome('failed', `The agent could not finish because ${reason}.`);
     }
-    return finish('failed', 'The agent took too many steps and stopped.', [...used], chat.usage.input + chat.usage.output);
-  } catch (error) {
-    if (!(error instanceof ProviderError)) throw error;
-    console.error('agent_failed', run.correlation, provider.provider, error.kind, error.status ?? '');
-    const reason = error.kind === 'rate' ? 'its provider is rate limiting requests' : error.kind === 'auth' || error.kind === 'model' ? 'its provider is not set up correctly' : 'its provider did not answer';
-    return finish('failed', `The agent could not finish because ${reason}.`, [...used], chat.usage.input + chat.usage.output);
   }
+  return finish('failed', 'The agent has no model available.', [], tokens, '', skipped);
 }
 
 // One audit entry per hand-off, naming the agent.
