@@ -17,6 +17,7 @@ import MemberPage from './MemberPage.vue';
 import CampaignSetup from './CampaignSetup.vue';
 import Integrations from './Integrations.vue';
 import AiLayer from './AiLayer.vue';
+import AgentPage from './AgentPage.vue';
 import NotificationBell from './NotificationBell.vue';
 import { channel, connect, disconnect, isLive, listen, live, onResume, projectFloor, reauthorize, shareFloor, startPulse, stopPulse } from './realtime';
 import { follow, unfollow } from './notifications';
@@ -134,8 +135,8 @@ const sections = computed(() => [
 // Records with a full profile open their own page at /workspaces/:workspace/:section/:slug, for example
 // /contacts/ana-cruz. Campaigns render here; contacts, leads and members have their own page components.
 const itemId = ref('');
-const detailSections = ['campaigns', 'contacts', 'leads', 'members', 'messages'];
-const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members'].includes(section.value));
+const detailSections = ['campaigns', 'contacts', 'leads', 'members', 'messages', 'ai'];
+const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members', 'ai'].includes(section.value));
 const crumb = ref('');
 const settingsDrawer = ref(false);
 const detail = ref<CampaignDetail>();
@@ -1783,7 +1784,8 @@ onBeforeUnmount(() => {
           </dl>
         </template>
 
-        <AiLayer v-else-if="section === 'ai'" :tenant="current.id" @drawer="(open) => settingsDrawer = open" />
+        <AgentPage v-else-if="profile && section === 'ai'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
+        <AiLayer v-else-if="section === 'ai'" :tenant="current.id" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <Integrations v-else-if="section === 'integrations'" :tenant="current.id" @drawer="(open) => settingsDrawer = open" />
 
         <template v-else-if="section === 'members'">

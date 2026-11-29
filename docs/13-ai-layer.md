@@ -26,6 +26,13 @@ monitor) and one for Beacon CX (Pipeline analyst), once, only in a workspace tha
 The voice AI agents on the call floor (`dashboard.ai_agents`, migration 006) are a different thing: they take
 calls. AI Layer agents live in `dashboard.ai_layer_agents`.
 
+## Page and controls
+
+The AI Layer table has the usual control column. The magnifier (and the agent's name) opens the agent's profile
+at `/workspaces/:id/ai/:slug`: purpose, what it reads for the viewer, who can use it, which agents it hands tasks
+to, and for admins its model, instructions, last change and usage by day. The pencil, and Edit agent on the
+profile, open the same editor drawer (`web/AgentEditor.vue`); only admins see them.
+
 ## Permission model
 
 An agent has no access of its own. It always acts as the person who asked:
@@ -75,6 +82,7 @@ was gathered. Live step-by-step progress over the same request is the Command Ce
 | Endpoint | Who | Purpose |
 | --- | --- | --- |
 | `GET /api/tenants/:id/ai-agents` | Command Center users | Agents, catalog, roles, saved providers (admins), limits and usage (admins) |
+| `GET /api/tenants/:id/ai-agents/:slug` | Command Center users | One agent's profile; 404 for an agent the caller may not use |
 | `POST /api/tenants/:id/ai-agents` | admins | Create |
 | `PATCH /api/tenants/:id/ai-agents/:agent` | admins | Update; send the loaded `version`, a stale one is 409 `agent_changed` |
 | `DELETE /api/tenants/:id/ai-agents/:agent` | admins | Delete |
