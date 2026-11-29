@@ -1347,3 +1347,4 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
   .dm-back { display: inline-flex; }
   .dm-start, .dm-row, .dm-empty, .dm-head, .dm-log, .dm-compose { padding-inline: 16px; }
 }
+.agent-instructions { margin: 12px 0 0; padding: 12px 14px; max-width: 80ch; white-space: pre-wrap; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunk); font-size: 14px; line-height: 1.55; }

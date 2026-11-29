@@ -268,6 +268,16 @@ try {
   assert.equal(await ai.getByRole('checkbox', { name: 'Quality', exact: true }).first().isChecked(), true);
   await ai.keyboard.press('Escape');
   await ai.getByRole('button', { name: 'New agent' }).waitFor();
+  // The magnifier opens the agent's profile by slug; its Edit button opens the same drawer.
+  await ai.getByRole('link', { name: 'Open Campaign analyst' }).click();
+  await ai.getByRole('heading', { name: 'Campaign analyst', level: 1 }).waitFor();
+  assert.match(ai.url(), /\/ai\/campaign-analyst$/);
+  await ai.getByText('Usage by day').waitFor();
+  await ai.getByRole('button', { name: 'Edit agent' }).click();
+  await ai.getByLabel('Instructions').waitFor();
+  await ai.keyboard.press('Escape');
+  await ai.reload();
+  await ai.getByRole('heading', { name: 'Campaign analyst', level: 1 }).waitFor();
   await aiContext.close();
   const aiPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', isMobile: true, hasTouch: true });
   const aiAgent = await aiPhone.newPage();
@@ -277,6 +287,10 @@ try {
   await aiAgent.getByText('Reads for you').first().waitFor();
   assert.equal(await aiAgent.getByText('QA reviewer').count(), 0);
   assert.equal(await aiAgent.getByRole('button', { name: 'New agent' }).count(), 0);
+  await aiAgent.getByRole('link', { name: 'Open Floor monitor' }).click();
+  await aiAgent.getByRole('heading', { name: 'Floor monitor', level: 1 }).waitFor();
+  assert.equal(await aiAgent.getByRole('button', { name: 'Edit agent' }).count(), 0);
+  assert.equal(await aiAgent.getByText('Usage by day').count(), 0);
   assert.ok(await aiAgent.evaluate(() => document.documentElement.scrollWidth <= 390));
   await aiPhone.close();
   assert.deepEqual(failures, []);

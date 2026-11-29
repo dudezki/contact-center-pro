@@ -974,6 +974,16 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.deepEqual(forAgent.agents.find((item: { slug: string }) => item.slug === 'campaign-analyst').yourTools, ['list_campaigns', 'call_floor']);
   assert.ok((await call(N + '/ai-agents', manager)).data.agents.some((item: { slug: string }) => item.slug === 'qa-reviewer'));
   assert.equal((await call(N + '/ai-agents', beaconAdmin)).status, 404);
+  // Profiles by slug follow the same rules: admins see instructions and daily usage, others only agents they may use.
+  const profile = (await call(N + '/ai-agents/campaign-analyst', admin)).data;
+  assert.equal(profile.agent.name, 'Campaign analyst');
+  assert.ok(Array.isArray(profile.daily) && typeof profile.agent.instructions === 'string');
+  const agentView = (await call(N + '/ai-agents/campaign-analyst', agent)).data;
+  assert.equal(agentView.agent.instructions, undefined);
+  assert.deepEqual(agentView.daily, []);
+  assert.equal((await call(N + '/ai-agents/qa-reviewer', agent)).status, 404);
+  assert.equal((await call(N + '/ai-agents/campaign-analyst', beaconAdmin)).status, 404);
+  assert.equal((await call(N + '/ai-agents/Not_A_Slug', admin)).status, 404);
 
   // Only admins change agents, and the server validates every field.
   const body = { name: 'Leads scout', purpose: 'Finds new leads worth calling.', instructions: 'Be brief.', tools: ['list_leads'], allowedRoles: [] };

@@ -4,13 +4,11 @@
 // see their instructions and usage, and set the workspace's daily token cap. The server checks all of that.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
-import QuickView from './QuickView.vue';
-import UiSelect, { type SelectOption } from './UiSelect.vue';
+import AgentEditor from './AgentEditor.vue';
 import { api, ApiError, type AiAgent, type AiLayerView } from './api';
-import { ago } from './labels';
 
 const props = defineProps<{ tenant: string }>();
-const emit = defineEmits<{ drawer: [open: boolean] }>();
+const emit = defineEmits<{ drawer: [open: boolean]; navigate: [url: string] }>();
 
 const base = `/api/tenants/${props.tenant}/ai-agents`;
 const view = ref<AiLayerView>();
@@ -32,55 +30,19 @@ const providerLabel = (agent: AiAgent) => agent.provider ? view.value?.providers
 const number = (value: number) => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1000 ? `${Math.round(value / 1000)}k` : String(value);
 const usedShare = computed(() => view.value?.limits.usedToday == null ? 0 : Math.min(100, Math.round(view.value.limits.usedToday / view.value.limits.dailyTokenCap * 100)));
 
-// ---- Editor ----
-type Form = { id: string | null; version: number; name: string; purpose: string; instructions: string; tools: string[];
-  allowedRoles: string[]; canDelegate: boolean; provider: string; active: boolean };
-const form = ref<Form>();
-const formProblem = ref('');
-const dirty = ref(false);
-watch(form, (value, previous) => { if (!!value !== !!previous) emit('drawer', !!value); });
-
-function edit(agent?: AiAgent) {
-  formProblem.value = ''; dirty.value = false;
-  form.value = agent
-    ? { id: agent.id, version: agent.version, name: agent.name, purpose: agent.purpose, instructions: agent.instructions ?? '', tools: [...agent.tools],
-        allowedRoles: [...agent.allowedRoles], canDelegate: agent.canDelegate, provider: agent.provider ?? '', active: agent.active }
-    : { id: null, version: 0, name: '', purpose: '', instructions: '', tools: [], allowedRoles: [], canDelegate: false, provider: '', active: true };
+// ---- Controls: the magnifier opens the agent's profile page, the pencil (admins) the editor drawer ----
+const editing = ref<{ agent: AiAgent | null }>();
+const edit = (agent?: AiAgent) => { editing.value = { agent: agent ?? null }; };
+const profileUrl = (agent: AiAgent) => `/workspaces/${props.tenant}/ai/${agent.slug}`;
+async function saved(agent: AiAgent) {
+  notice.value = `${agent.name} ${editing.value?.agent ? 'saved' : 'created'}.`;
+  editing.value = undefined;
+  await load();
 }
-function close() {
-  if (dirty.value && !window.confirm('Discard unsaved changes?')) return;
-  form.value = undefined;
-}
-const providerOptions = computed<SelectOption[]>(() => [
-  { value: '', label: 'Command Center default', detail: 'whatever answers in the Command Center' },
-  ...(view.value?.providers ?? []).map((item) => ({ value: item.provider, label: item.label, detail: item.model })),
-]);
-
-async function save() {
-  const value = form.value;
-  if (!value) return;
-  if (!value.tools.length && !window.confirm('This agent has no data tools, so it can only reason over the task it is given. Save anyway?')) return;
-  busy.value = true; formProblem.value = '';
-  const body = { name: value.name, purpose: value.purpose, instructions: value.instructions, tools: value.tools, allowedRoles: value.allowedRoles,
-    canDelegate: value.canDelegate, provider: value.provider || null, active: value.active, version: value.version };
-  try {
-    const saved = await api<AiAgent>(value.id ? `${base}/${value.id}` : base, value.id ? 'PATCH' : 'POST', body);
-    notice.value = `${saved.name} ${value.id ? 'saved' : 'created'}.`;
-    dirty.value = false; form.value = undefined;
-    await load();
-  } catch (reason) { formProblem.value = describe(reason); } finally { busy.value = false; }
-}
-
-async function remove() {
-  const value = form.value;
-  if (!value?.id || !window.confirm(`Delete ${value.name}? The Command Center stops handing it tasks right away.`)) return;
-  busy.value = true; formProblem.value = '';
-  try {
-    await api(`${base}/${value.id}`, 'DELETE', {});
-    notice.value = `${value.name} deleted.`;
-    dirty.value = false; form.value = undefined;
-    await load();
-  } catch (reason) { formProblem.value = describe(reason); } finally { busy.value = false; }
+async function deleted(name: string) {
+  notice.value = `${name} deleted.`;
+  editing.value = undefined;
+  await load();
 }
 
 // ---- Daily token cap ----
@@ -96,7 +58,7 @@ async function saveCap() {
 }
 
 onMounted(load);
-onBeforeUnmount(() => { controller.abort(); if (form.value) emit('drawer', false); });
+onBeforeUnmount(() => controller.abort());
 </script>
 
 <template>
@@ -117,17 +79,20 @@ onBeforeUnmount(() => { controller.abort(); if (form.value) emit('drawer', false
         <th v-if="view.canManage" scope="col" class="hide-sm">Model</th>
         <th v-if="view.canManage" scope="col" class="hide-sm num">Runs, 30 days</th>
         <th scope="col" class="status-col">Status</th>
-        <th v-if="view.canManage" scope="col" class="view-col"><span class="sr-only">Actions</span></th>
+        <th scope="col" class="view-col"><span class="sr-only">Actions</span></th>
       </tr></thead>
       <tbody><tr v-for="agent in view.agents" :key="agent.id">
-        <td><span class="subject">{{ agent.name }}</span><span class="meta"><span>{{ agent.purpose }}</span></span></td>
+        <td><a class="subject row-link" :href="profileUrl(agent)" @click.prevent="emit('navigate', profileUrl(agent))">{{ agent.name }}</a><span class="meta"><span>{{ agent.purpose }}</span></span></td>
         <td><span class="tool-list">{{ (view.canManage ? agent.tools : agent.yourTools).map(toolLabel).join(', ') || 'None' }}</span>
           <span v-if="agent.canDelegate" class="meta"><span>Can hand tasks to other agents</span></span></td>
         <td class="hide-sm">{{ agent.allowedRoles.length ? agent.allowedRoles.map(roleLabel).join(', ') : 'Everyone' }}</td>
         <td v-if="view.canManage" class="hide-sm">{{ providerLabel(agent) }}</td>
         <td v-if="view.canManage" class="hide-sm num">{{ agent.usage?.runs ?? 0 }}<span class="meta"><span>{{ number(agent.usage?.tokens ?? 0) }} tokens</span></span></td>
         <td><span v-if="agent.active" class="status is-closed">Active</span><span v-else class="status muted-status">Off</span></td>
-        <td v-if="view.canManage" class="view-col"><button class="view-button" type="button" :aria-label="'Edit ' + agent.name" data-tip="Edit" @click="edit(agent)"><Icon name="edit" /></button></td>
+        <td class="view-col"><span class="view-actions">
+          <a class="view-button" :href="profileUrl(agent)" :aria-label="'Open ' + agent.name" data-tip="Open profile" @click.prevent="emit('navigate', profileUrl(agent))"><Icon name="view" /></a>
+          <button v-if="view.canManage" class="view-button" type="button" :aria-label="'Edit ' + agent.name" data-tip="Edit" @click="edit(agent)"><Icon name="edit" /></button>
+        </span></td>
       </tr></tbody>
     </table></div>
     <p class="hint section-note">An agent never has access of its own. It reads only what the person asking could open in the dashboard, and only through the tools it is given here.</p>
@@ -146,39 +111,6 @@ onBeforeUnmount(() => { controller.abort(); if (form.value) emit('drawer', false
     </template>
   </template>
 
-  <Teleport to="body">
-    <Transition name="slide">
-      <div v-if="form && view" class="panel-layer">
-        <QuickView :title="form.id ? form.name || 'Agent' : 'New agent'" :problem="formProblem" @close="close">
-          <template #eyebrow>AI Layer agent</template>
-          <form id="agent-form" class="side-form" @input="dirty = true" @change="dirty = true" @submit.prevent="save">
-            <label>Name<input v-model="form.name" required maxlength="60" autocomplete="off" placeholder="Campaign analyst"></label>
-            <label>Purpose<input v-model="form.purpose" required maxlength="300" autocomplete="off" placeholder="What it is for, in one sentence">
-              <span class="hint">The Command Center reads this to decide when to hand the agent a task.</span></label>
-            <label>Instructions<textarea v-model="form.instructions" rows="6" maxlength="8000" placeholder="How it should work and what its answers should look like"></textarea></label>
-            <fieldset class="ai-fieldset">
-              <legend>Data tools</legend>
-              <label v-for="tool in view.catalog" :key="tool.name" class="check" :title="tool.description"><input v-model="form.tools" type="checkbox" :value="tool.name"> {{ tool.label }}</label>
-              <span class="hint">Read-only. When someone asks, the agent gets only the tools that person's role and plan also allow.</span>
-            </fieldset>
-            <fieldset class="ai-fieldset">
-              <legend>Who can use it</legend>
-              <label v-for="role in view.roles" :key="role" class="check"><input v-model="form.allowedRoles" type="checkbox" :value="role"> {{ roleLabel(role) }}</label>
-              <span class="hint">{{ form.allowedRoles.length ? 'Only these roles.' : 'None ticked means every role.' }}</span>
-            </fieldset>
-            <label>Model<UiSelect v-model="form.provider" label="Model" :options="providerOptions" @change="dirty = true" />
-              <span class="hint">Providers come from Settings, Integrations, with your workspace's own keys.</span></label>
-            <label class="check"><input v-model="form.canDelegate" type="checkbox"> Can hand tasks to other agents</label>
-            <label class="check"><input v-model="form.active" type="checkbox"> Active</label>
-            <p v-if="form.id && view.agents.find((agent) => agent.id === form!.id)" class="hint">Updated {{ ago(view.agents.find((agent) => agent.id === form!.id)!.updatedAt) }}</p>
-          </form>
-          <template #footer>
-            <button v-if="form.id" class="ghost danger-text" type="button" :disabled="busy" @click="remove">Delete</button>
-            <span class="foot-spacer"></span>
-            <button class="primary" type="submit" form="agent-form" :disabled="busy">{{ form.id ? 'Save' : 'Create agent' }}</button>
-          </template>
-        </QuickView>
-      </div>
-    </Transition>
-  </Teleport>
+  <AgentEditor v-if="editing && view" :tenant="tenant" :view="view" :agent="editing.agent"
+    @close="editing = undefined" @saved="saved" @deleted="deleted" @drawer="(open) => emit('drawer', open)" />
 </template>

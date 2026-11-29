@@ -16,7 +16,7 @@ import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createC
 import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
 import { ask, assistantStatus, deleteChat, listChats, readChat, tools as dataTools } from './assistant.ts';
-import { createAgent, deleteAgent, listAgents, saveAiSettings, updateAgent } from './agents.ts';
+import { agentProfile, createAgent, deleteAgent, listAgents, saveAiSettings, updateAgent } from './agents.ts';
 import { createActivity, type ActivityEvent } from './activity.ts';
 import { deleteFile, serveFile, uploadFile } from './files.ts';
 import { chooseAssistant, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
@@ -296,6 +296,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'performance' && method === 'GET' && !suffix) return child ? agentDetail(db, tenant, actor, uuid(child)) : performance(db, tenant, actor);
       if (module === 'ai-agents' && !suffix) {
         if (method === 'GET' && !child) return listAgents(db, tenant, actor, dataTools);
+        if (method === 'GET' && child) return agentProfile(db, tenant, actor, slug(child), dataTools);
         if (method === 'POST' && !child) return createAgent(db, tenant, actor, body, dataTools, correlation);
         if (method === 'PUT' && child === 'settings') return saveAiSettings(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateAgent(db, tenant, actor, uuid(child), body, dataTools, correlation);
