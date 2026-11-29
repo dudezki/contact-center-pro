@@ -22,6 +22,7 @@ import { deleteFile, serveFile, uploadFile } from './files.ts';
 import { chooseAssistant, draftConfig, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { listProviders, platformUsage, providerVersions, rollbackProvider, saveProvider, setProviderActive } from './providers.ts';
 import { probe, ProviderError } from './llm.ts';
+import { assignNumber, receiveWebhook, removeTelephony, sandboxEvent, saveTelephony, syncNumbers, telephony, testTelephony } from './telephony.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
 import { startTestCall, workerRequest } from './voice.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
@@ -173,6 +174,24 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     }
   }
 
+  // Telephony connection tests, number syncs and sandbox events call the provider (or the webhook path), so like
+  // the assistant they hold no transaction while they wait.
+  const telephonyCall = /^\/api\/tenants\/([^/]+)\/telephony\/([a-z0-9-]{1,40})\/(test|sync|event)$/.exec(path);
+  if (telephonyCall && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    const [, id, key, action] = telephonyCall;
+    const run = action === 'test' ? testTelephony(uuid(id), actor, key, correlation, origin)
+      : action === 'sync' ? syncNumbers(uuid(id), actor, key, correlation, origin)
+      : key === 'sandbox' ? sandboxEvent(uuid(id), actor, correlation, origin) : reject(404, 'route_not_found');
+    return run.catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
+  }
+
   let actorId: string | undefined;
   const result = await transaction(async (db) => {
     const actor = await authenticate(db, session);
@@ -245,6 +264,16 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'GET' && !chat) return listChats(db, uuid(id), actor);
       if (method === 'GET' && chat) return readChat(db, uuid(id), actor, uuid(chat));
       if (method === 'DELETE' && chat) return deleteChat(db, uuid(id), actor, uuid(chat));
+    }
+
+    const telephonyPath = /^\/api\/tenants\/([^/]+)\/telephony(?:\/([a-z0-9-]{1,40}))?(?:\/([^/]+))?$/.exec(path);
+    if (telephonyPath) {
+      const [, id, key, child] = telephonyPath;
+      const tenant = uuid(id);
+      if (method === 'GET' && !key) return telephony(db, tenant, actor, origin);
+      if (method === 'PUT' && key === 'numbers' && child) return assignNumber(db, tenant, actor, uuid(child), body, correlation, origin);
+      if (method === 'PUT' && key && !child) return saveTelephony(db, tenant, actor, key, body, correlation, origin);
+      if (method === 'DELETE' && key && !child) return removeTelephony(db, tenant, actor, key, correlation, origin);
     }
 
     const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup|test-call))?$/.exec(path);
@@ -449,6 +478,26 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
       // Unauthenticated deployment check: reports only whether the database is usable, never its details.
       const database = await (verified ??= verifyRuntime()).then(() => 'ok', (error) => { verified = undefined; return databaseProblem(error); });
       json(res, database === 'ok' ? 200 : 503, { database });
+      return;
+    }
+    const hook = /^\/api\/webhooks\/telephony\/([\w-]{43})$/.exec(path);
+    if (hook) {
+      // Provider webhooks: no session or origin check. The token picks the workspace and the provider's own
+      // signature, checked with that workspace's credentials, decides whether the event is accepted.
+      if (req.method !== 'POST') reject(405, 'method_not_allowed');
+      await (verified ??= verifyRuntime()).catch((error) => { verified = undefined; reject(503, `database_${databaseProblem(error)}`); });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        size += chunk.length;
+        if (size > 65_536) { req.resume(); reject(413, 'request_too_large'); }
+        chunks.push(chunk);
+      }
+      const headers = Object.fromEntries(Object.entries(req.headers).map(([name, value]) => [name, Array.isArray(value) ? value[0] : value]));
+      const search = new URL(req.url ?? '/', origin).search;
+      const reply = await receiveWebhook(hook[1]!, origin + path + search, headers, Buffer.concat(chunks));
+      res.writeHead(reply.status, { 'Content-Type': reply.contentType });
+      res.end(reply.body);
       return;
     }
     if (path.startsWith('/api/')) {

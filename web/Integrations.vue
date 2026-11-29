@@ -6,6 +6,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
+import Telephony from './Telephony.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type DataSource, type DataSourcesView, type IntegrationsView, type LlmIntegration } from './api';
 import { ago } from './labels';
@@ -193,6 +194,8 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
         <td class="view-col"><button v-if="item.kind !== 'native' && sources.canConfigure" class="view-button" type="button" :aria-label="'Edit ' + item.label" data-tip="Edit" @click="configureSource(item)"><Icon name="edit" /></button></td>
       </tr></tbody>
     </table></div>
+
+    <Telephony :tenant="tenant" @drawer="(open) => emit('drawer', open)" />
   </template>
 
   <Teleport to="body">

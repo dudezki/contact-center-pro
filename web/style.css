@@ -1388,3 +1388,11 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .usage-bars li { flex: 1; height: 100%; display: flex; align-items: flex-end; }
 .usage-bars li > span:first-child { width: 100%; background: var(--signal); border-radius: 2px 2px 0 0; }
 .cc-handoff-model { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+
+/* Telephony (web/Telephony.vue) */
+.side-panel-foot { flex-wrap: wrap; }
+.webhook-box { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.webhook-label { font-weight: 600; font-size: 13px; }
+.webhook-row { display: flex; gap: 8px; align-items: center; }
+.webhook-row input { flex: 1; min-width: 0; font-size: 12px; }
+.caps { color: var(--muted); font-size: 12px; }
