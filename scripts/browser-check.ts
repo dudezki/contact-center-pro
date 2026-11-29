@@ -333,7 +333,13 @@ try {
   await login(chatter, 'ns-manager');
   await chatter.getByRole('heading', { name: 'Command Center' }).waitFor();
   await chatter.getByRole('button', { name: /^Chats/ }).click();
-  const list = chatter.getByRole('region', { name: 'Chats', exact: true });
+  const list = chatter.getByRole('dialog', { name: 'Chats', exact: true });
+  // The contact list is a full-height drawer on the right, not a menu under the button.
+  const chatDrawer = await list.boundingBox();
+  assert.ok(chatDrawer && Math.round(chatDrawer.x + chatDrawer.width) === 1440 && chatDrawer.y === 0 && chatDrawer.height === 900, 'contact list is a right drawer');
+  await list.getByLabel('Search people').fill('quality');
+  await list.getByRole('button', { name: /ns-quality/ }).waitFor();
+  assert.equal(await list.getByRole('button', { name: /ns-agent/ }).count(), 0);
   await list.getByLabel('Search people').fill('ns-agent');
   if (process.env.CHECK_CHAT_SHOTS) {
     await list.getByLabel('Search people').fill('');
@@ -366,7 +372,7 @@ try {
     for (let i = 0; i < 25; i++) await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dashboard-action': '1' }, body: JSON.stringify({ body: 'Backlog note ' + i }) });
   }, '/api/tenants/' + chatter.url().split('/')[4] + '/messages/ns-agent');
   await chatter.getByRole('button', { name: /^Chats/ }).click();
-  await chatter.getByRole('region', { name: 'Chats', exact: true }).getByRole('button', { name: /ns-agent/ }).click();
+  await chatter.getByRole('dialog', { name: 'Chats', exact: true }).getByRole('button', { name: /ns-agent/ }).click();
   await chatter.locator('.chat-bubble', { hasText: 'Backlog note 24' }).waitFor();
   await chatter.waitForFunction(() => { const b = document.querySelector('.chat-window-body')!; return b.scrollHeight - b.scrollTop - b.clientHeight < 2; });
   const pinned = await chatter.evaluate(() => [document.querySelector('.chat-compose')!.getBoundingClientRect().bottom, innerHeight]);
@@ -385,7 +391,7 @@ try {
   await login(reader, 'ns-agent');
   await reader.getByRole('heading', { name: 'Command Center' }).waitFor();
   await reader.getByRole('button', { name: /^Chats, \d+ unread$/ }).click();
-  await reader.getByRole('region', { name: 'Chats', exact: true }).getByRole('button', { name: /ns-manager.*unread/ }).click();
+  await reader.getByRole('dialog', { name: 'Chats', exact: true }).getByRole('button', { name: /ns-manager.*unread/ }).click();
   const phoneWindow = reader.getByRole('region', { name: 'ns-manager' });
   await phoneWindow.locator('.chat-bubble', { hasText: 'Can you take the 3pm callback?' }).waitFor();
   const phoneBox = await phoneWindow.boundingBox();
