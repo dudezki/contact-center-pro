@@ -22,6 +22,7 @@ import { deleteFile, serveFile, uploadFile } from './files.ts';
 import { chooseAssistant, draftConfig, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { listProviders, platformUsage, providerVersions, rollbackProvider, saveProvider, setProviderActive } from './providers.ts';
 import { probe, ProviderError } from './llm.ts';
+import { addCredit, dialer, dialerAdmin, hangUp, saveDialerAccount, saveDialerSettings, startCall } from './dialer.ts';
 import { assignNumber, receiveWebhook, removeTelephony, sandboxEvent, saveTelephony, syncNumbers, telephony, testTelephony } from './telephony.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
 import { startTestCall, workerRequest } from './voice.ts';
@@ -82,7 +83,8 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   // AI agent its instructions, so they may be larger than other requests.
   const large = assistantPath || /^\/api\/tenants\/[^/]+\/campaigns\/[^/]+\/setup$/.test(path)
     || /^\/api\/tenants\/[^/]+\/enrichment\/runs\/[^/]+\/apply$/.test(path)
-    || /^\/api\/tenants\/[^/]+\/ai-agents(?:\/[^/]+)?$/.test(path);
+    || /^\/api\/tenants\/[^/]+\/ai-agents(?:\/[^/]+)?$/.test(path)
+    || /^\/api\/tenants\/[^/]+\/dialer\/settings$/.test(path);
   const body = write ? await input(req, large ? 98_304 : 16_384) : {};
   if (method === 'POST' && path === '/api/sign-in') {
     const now = Date.now();
@@ -266,6 +268,19 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'DELETE' && chat) return deleteChat(db, uuid(id), actor, uuid(chat));
     }
 
+    const dialerPath = /^\/api\/tenants\/([^/]+)\/dialer(?:\/(calls|admin|settings|accounts)(?:\/([^/]+))?(?:\/(hangup|credit))?)?$/.exec(path);
+    if (dialerPath) {
+      const [, id, part, child, action] = dialerPath;
+      const tenant = uuid(id);
+      if (method === 'GET' && !part) return dialer(db, tenant, actor);
+      if (method === 'POST' && part === 'calls' && !child) return startCall(db, tenant, actor, body, correlation);
+      if (method === 'POST' && part === 'calls' && child && action === 'hangup') return hangUp(db, tenant, actor, uuid(child), correlation);
+      if (method === 'GET' && part === 'admin' && !child) return dialerAdmin(db, tenant, actor);
+      if (method === 'PUT' && part === 'settings' && !child) return saveDialerSettings(db, tenant, actor, body, correlation);
+      if (method === 'PUT' && part === 'accounts' && child && !action) return saveDialerAccount(db, tenant, actor, uuid(child), body, correlation);
+      if (method === 'POST' && part === 'accounts' && child && action === 'credit') return addCredit(db, tenant, actor, uuid(child), body, correlation);
+    }
+
     const telephonyPath = /^\/api\/tenants\/([^/]+)\/telephony(?:\/([a-z0-9-]{1,40}))?(?:\/([^/]+))?$/.exec(path);
     if (telephonyPath) {
       const [, id, key, child] = telephonyPath;
@@ -397,6 +412,9 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
 
 // After a write commits: tell the browsers that show what changed (server/realtime.ts), and start queued work.
 function announce(path: string, method: string) {
+  // A dialer call starting or ending changes the Call dashboard.
+  const dialed = /^\/api\/tenants\/([0-9a-f-]{36})\/dialer\/calls(?:\/[0-9a-f-]{36}\/hangup)?$/.exec(path);
+  if (dialed && realtimeEnabled) background(transaction((db) => publishFloor(db, dialed[1]!)));
   const match = /^\/api\/(?:platform\/)?tenants\/([0-9a-f-]{36})\/([a-z-]+)(?:\/([^/]+))?(?:\/([a-z]+))?$/.exec(path);
   if (!match) return;
   const [, tenant, module, child, suffix] = match;

@@ -1389,3 +1389,94 @@ test('voice agent: managers start browser test calls; the worker reads setups an
   assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')).status, 200);
   assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')).status, 429);
 });
+
+test('global dialer: admins assign caller IDs and credit, the server enforces countries and balance, per workspace', async () => {
+  const admin = await signIn('ns-admin');
+  const agent = await signIn('ns-agent');
+  const manager = await signIn('ns-manager');
+  const beaconAdmin = await signIn('beacon-admin');
+  const atlasAgent = await signIn('atlas-agent');
+  const northstar = (await call('/me/tenants', admin)).data.find((item: { displayName: string }) => item.displayName.startsWith('Northstar'));
+  const beacon = (await call('/me/tenants', beaconAdmin)).data.find((item: { displayName: string }) => item.displayName === 'Beacon CX');
+  const atlas = (await call('/me/tenants', atlasAgent)).data.find((item: { displayName: string }) => item.displayName === 'Atlas Support');
+  const N = `/tenants/${northstar.id}`;
+  const B = `/tenants/${beacon.id}`;
+
+  // Not enabled until an admin turns it on; a plan without the call center has no dialer.
+  assert.deepEqual((await call(N + '/dialer', agent)).data, { enabled: false, reason: 'not_enabled' });
+  assert.deepEqual((await call(`/tenants/${atlas.id}/dialer`, atlasAgent)).data, { enabled: false, reason: 'plan' });
+  assert.equal((await call(N + '/dialer/calls', agent, 'POST', { to: '5550109999', country: '1' })).data.code, 'dialer_not_enabled');
+
+  // Caller IDs are this workspace's synced numbers.
+  await call(N + '/telephony/sandbox', admin, 'PUT', { fields: {} });
+  await call(N + '/telephony/sandbox/sync', admin, 'POST', {});
+  await call(B + '/telephony/sandbox', beaconAdmin, 'PUT', { fields: {} });
+  await call(B + '/telephony/sandbox/sync', beaconAdmin, 'POST', {});
+  const beaconNumber = (await call(B + '/telephony', beaconAdmin)).data.numbers[0];
+
+  // Only this workspace's admins manage it.
+  assert.equal((await call(N + '/dialer/admin', manager)).status, 403);
+  assert.equal((await call(N + '/dialer/admin', agent)).status, 403);
+  assert.equal((await call(N + '/dialer/admin', beaconAdmin)).status, 404);
+  const view = (await call(N + '/dialer/admin', admin)).data;
+  assert.equal(view.numbers.length, 3);
+  const person = view.people.find((item: { subject: string }) => item.subject === 'ns-agent');
+  assert.equal(person.balance, '0.0000');
+  assert.equal((await call(`${B}/dialer/accounts/${person.id}`, beaconAdmin, 'PUT', { enabled: true })).status, 404);
+  assert.equal((await call(`${N}/dialer/accounts/${person.id}`, admin, 'PUT', { enabled: true, numberIds: [beaconNumber.id] })).data.code, 'invalid_caller_ids');
+  const [first, second] = view.numbers;
+  assert.equal((await call(`${N}/dialer/accounts/${person.id}`, admin, 'PUT', { enabled: true, numberIds: [first.id], monthlyAllowance: '0' })).status, 200);
+  assert.equal((await call(`${N}/dialer/settings`, admin, 'PUT', { currency: 'USD', defaultRate: '0.0200', holdMinutes: 5, rates: [{ prefix: '44', label: 'United Kingdom', rate: '0.0500' }] })).status, 200);
+  assert.equal((await call(`${N}/dialer/settings`, admin, 'PUT', { currency: 'usd', defaultRate: '1', holdMinutes: 5, rates: [] })).data.code, 'invalid_currency');
+
+  // No credit, no call.
+  const mine = (await call(N + '/dialer', agent)).data;
+  assert.equal(mine.enabled, true);
+  assert.equal(mine.defaultNumberId, first.id);
+  assert.equal((await call(N + '/dialer/calls', agent, 'POST', { to: '(555) 010-9999', country: '1', numberId: first.id })).data.code, 'insufficient_credit');
+  assert.equal((await call(`${N}/dialer/accounts/${person.id}/credit`, admin, 'POST', { amount: '1.00', note: 'Starter credit' })).status, 200);
+  assert.equal((await call(`${N}/dialer/accounts/${person.id}/credit`, admin, 'POST', { amount: '-5' })).data.code, 'balance_below_zero');
+  assert.equal((await call(`${N}/dialer/accounts/${person.id}/credit`, beaconAdmin, 'POST', { amount: '100' })).status, 404);
+
+  // A caller ID not assigned to the person, a bad number.
+  assert.equal((await call(N + '/dialer/calls', agent, 'POST', { to: '5550109999', country: '1', numberId: second.id })).data.code, 'caller_id_not_assigned');
+  assert.equal((await call(N + '/dialer/calls', agent, 'POST', { to: '12', country: '1', numberId: first.id })).data.code, 'invalid_destination');
+
+  // A domestic call holds 5 minutes, shows on the floor, and charges one started minute.
+  const started = await call(N + '/dialer/calls', agent, 'POST', { to: '(555) 010-9999', country: '1', numberId: first.id });
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+  assert.equal(started.data.active.destination, '+15550109999');
+  assert.equal(started.data.balance, '0.9000');
+  assert.ok((await call(N + '/calls', manager)).data.calls.some((item: { customer: string; status: string }) => item.customer === '+1 ••• 9999' && item.status === 'active'));
+  assert.equal((await call(N + '/dialer/calls', agent, 'POST', { to: '5550108888', country: '1', numberId: first.id })).data.code, 'call_in_progress');
+  assert.equal((await call(`${N}/dialer/calls/${started.data.active.id}/hangup`, manager, 'POST', {})).status, 404);
+  const ended = await call(`${N}/dialer/calls/${started.data.active.id}/hangup`, agent, 'POST', {});
+  assert.equal(ended.data.active, null);
+  assert.equal(ended.data.recent[0].charge, '0.0200');
+  assert.equal(ended.data.balance, '0.9800');
+
+  // International: off by default, then limited to the countries an admin picks, at that country's rate.
+  const london = { to: '011 44 20 7946 0958', country: '1', numberId: first.id };
+  assert.equal((await call(N + '/dialer/calls', agent, 'POST', london)).data.code, 'international_not_allowed');
+  await call(`${N}/dialer/accounts/${person.id}`, admin, 'PUT', { enabled: true, numberIds: [first.id], international: true, countries: ['33'] });
+  assert.equal((await call(N + '/dialer/calls', agent, 'POST', london)).data.code, 'country_not_allowed');
+  await call(`${N}/dialer/accounts/${person.id}`, admin, 'PUT', { enabled: true, numberIds: [first.id], international: true, countries: ['44'] });
+  const abroad = await call(N + '/dialer/calls', agent, 'POST', london);
+  assert.equal(abroad.status, 200, JSON.stringify(abroad.data));
+  assert.equal(abroad.data.active.destination, '+442079460958');
+  assert.equal(abroad.data.active.international, true);
+  assert.equal(abroad.data.active.rate, '0.0500');
+  assert.equal((await call(`${N}/dialer/calls/${abroad.data.active.id}/hangup`, agent, 'POST', {})).data.balance, '0.9300');
+
+  // A rate the balance cannot cover for the hold is refused.
+  await call(`${N}/dialer/settings`, admin, 'PUT', { currency: 'USD', defaultRate: '0.0200', holdMinutes: 5, rates: [{ prefix: '44', label: 'United Kingdom', rate: '1' }] });
+  assert.equal((await call(N + '/dialer/calls', agent, 'POST', london)).data.code, 'insufficient_credit');
+
+  // Beacon's admin sees none of it.
+  const beaconView = (await call(B + '/dialer/admin', beaconAdmin)).data;
+  assert.ok(!beaconView.people.some((item: { id: string; balance: string }) => item.id === person.id && item.balance !== '0.0000'));
+  assert.equal(beaconView.rates.length, 0);
+
+  for (const [path, cookie] of [[N, admin], [B, beaconAdmin]] as const) assert.equal((await call(path + '/telephony/sandbox', cookie, 'DELETE', {})).status, 200);
+  assert.deepEqual((await call(N + '/dialer', agent)).data.callerIds, []);
+});
