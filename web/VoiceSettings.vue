@@ -38,6 +38,13 @@ async function saveVapiNumber() {
 const vapiNumberOptions = computed<SelectOption[]>(() => [{ value: '', label: 'None', detail: 'Campaigns use their own Vapi number' },
   ...(vapi.value?.numbers ?? []).map((item) => ({ value: item.id, label: item.e164, detail: item.campaign ? `Assigned to ${item.campaign}` : item.label ?? undefined }))]);
 const onVapi = computed(() => form.value.backend === 'vapi');
+async function changeBridge(enable: boolean) {
+  if (!enable && !window.confirm('Disconnect the bridge? New LiveKit calls will use the voice worker.')) return;
+  await run(async () => {
+    await api(`${base}/vapi-bridge`, enable ? 'POST' : 'DELETE');
+    return api<VoiceSettingsView>(`${base}/settings`);
+  }, enable ? 'Vapi bridge connected.' : 'Vapi bridge disconnected.');
+}
 const numbersPage = computed(() => `/workspaces/${props.tenant}/integrations/numbers`);
 
 const saved = (next: VoiceSettingsView) => ({ backend: next.backend, outboundTrunk: next.outboundTrunk ?? '', agentName: next.worker.agentName ?? '' });
@@ -175,6 +182,14 @@ onMounted(() => { void load(); void loadVapi(); });
             <button class="ghost small" type="submit" :disabled="busy || !dirty">Save</button>
           </form>
           <p class="hint">The name your worker registers under. Dispatch rules for your phone numbers use it too.</p>
+        </li>
+        <li :class="{ done: view.vapiBridge }">
+          <p class="byo-step-title">Use Vapi assistants in LiveKit calls</p>
+          <p class="hint">{{ view.vapiBridge ? 'Connected. Link a Vapi assistant on an agent’s Voice page.' :
+            'Connect LiveKit and Vapi above to set up the SIP bridge. Agents without a linked Vapi assistant use the voice worker.' }}</p>
+          <button v-if="view.vapiBridge" class="ghost small" type="button" :disabled="busy" @click="changeBridge(false)">Disconnect Vapi bridge</button>
+          <button v-else class="ghost small" type="button" :disabled="busy || dirty || !view.liveKit || !view.ready || !vapi?.connected"
+            @click="changeBridge(true)">Connect Vapi bridge</button>
         </li>
         <li :class="{ done: !!view.worker.seenAt }">
           <p class="byo-step-title">Deploy the worker to LiveKit Cloud</p>

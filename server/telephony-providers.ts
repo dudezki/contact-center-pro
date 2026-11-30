@@ -145,7 +145,9 @@ export const telephonyProviders = {
     summary: 'AI voice agents with their own numbers.',
     fields: [
       { key: 'apiKey', label: 'Private API key', secret: true, required: true, pattern: /^[\w-]{16,100}$/, hint: 'Vapi dashboard, API Keys.' },
-      webhookSecretField('Vapi'),
+      { key: 'assistantId', label: 'Default Assistant ID', secret: false, required: false, pattern: /^[\w-]{1,100}$/,
+        hint: 'Copy the Assistant ID from Vapi. An agent can select this assistant on its Talk tab.' },
+      { ...webhookSecretField('Vapi'), required: false, hint: 'Leave blank to generate a secret on first save. Enter your own only if you configure the webhook manually in Vapi.' },
     ],
     webhook: { scheme: 'X-Vapi-Secret header matching the webhook secret', setup: 'Set it as the Server URL, with the same secret, on the assistant or phone number.' },
   },

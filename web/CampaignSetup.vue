@@ -9,9 +9,9 @@ import UiSelect from './UiSelect.vue';
 import CampaignVoiceAgent from './CampaignVoice.vue';
 import type { Campaign, CampaignSetup, CampaignVoice } from './api';
 
-const props = defineProps<{ tenant: string; campaign: string; setup: CampaignSetup; canEdit: boolean; agentMode: Campaign['agentMode']; aiAgent: string | null; direction: 'inbound' | 'outbound'; busy: boolean;
-  voice: CampaignVoice }>();
-const emit = defineEmits<{ save: [body: Record<string, unknown>]; dirty: [value: boolean]; voice: [voice: CampaignVoice]; navigate: [url: string] }>();
+const props = defineProps<{ tenant: string; campaign: string; campaignName: string; setup: CampaignSetup; canEdit: boolean; agentMode: Campaign['agentMode'];
+  aiAgent: string | null; direction: 'inbound' | 'outbound'; busy: boolean; voice: CampaignVoice }>();
+const emit = defineEmits<{ save: [body: Record<string, unknown>]; dirty: [value: boolean]; voice: [voice: CampaignVoice]; navigate: [url: string]; drawer: [open: boolean] }>();
 
 type Form = Omit<CampaignSetup, 'updatedBy' | 'updatedAt'>;
 const copy = (setup: CampaignSetup): Form => {
@@ -93,8 +93,9 @@ function discard() { form.value = copy(props.setup); }
       <div class="block-head"><h2 id="setup-persona">AI persona</h2><span>{{ usesAi ? (aiAgent ? `How ${aiAgent} speaks on this campaign` : 'How the AI agent speaks on this campaign') : 'Not used: this campaign has human agents only' }}</span></div>
       <p v-if="!usesAi" class="hint">The persona applies when AI {{ direction === 'inbound' ? 'answers' : 'dials' }}. Anything saved here is kept if the campaign switches to AI or blended later.</p>
       <template v-else>
-        <CampaignVoiceAgent :tenant="tenant" :campaign="campaign" :direction="direction" :voice="voice" :unsaved="touched"
-          :persona="setup.personaName || aiAgent || 'the AI agent'" @changed="(value) => emit('voice', value)" @navigate="(url) => emit('navigate', url)" />
+        <CampaignVoiceAgent :tenant="tenant" :campaign="campaign" :campaign-name="campaignName" :direction="direction" :voice="voice" :unsaved="touched"
+          :persona="setup.personaName || aiAgent || 'the AI agent'" :can-simulate="canEdit" @changed="(value) => emit('voice', value)"
+          @navigate="(url) => emit('navigate', url)" @drawer="(open) => emit('drawer', open)" />
         <div class="setup-trio">
           <label>Persona name<input v-model="form.personaName" maxlength="60" placeholder="Ava"></label>
           <label>Tone<UiSelect v-model="form.personaTone" label="Tone" :options="tones" /></label>

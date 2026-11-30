@@ -6,16 +6,35 @@ them, agent to agent, on the workspace's own language model providers (BYOK, Set
 Code: `server/agents.ts` (API and runtime), the hand-off tool in `server/assistant.ts`, `web/AiLayer.vue` (page),
 `web/Handoffs.vue` (sub-threads in the chat). Migration `014_ai_layer.sql`.
 
+## Provider-neutral execution contract
+
+`server/agent-contract.ts` defines the canonical execution request, normalized events and response types, modality
+inputs, and the adapter capability registry. The contract carries tenant, user, agent-version, deployment,
+conversation and session identity, plus instructions, tools, knowledge and memory context, messages, normalized
+runtime parameters and modality-specific input. Provider credentials and provider payloads do not belong in it.
+Adapters declare capabilities; resolving an execution that requires an unsupported capability fails explicitly.
+
+AI Layer agent hand-off chat now enters `server/llm.ts` through this contract and the `language-model` adapter.
+The adapter receives the already-authorized connection as server-side state, maps normalized prompts, messages,
+tools and attachments to the current model client, and reports normalized usage. The Command Center's built-in
+assistant and the LiveKit/Vapi voice paths have not yet moved behind this boundary. Legacy chat executions have no
+deployment row yet, so the contract represents their deployment and conversation ids as nullable during migration.
+
+The next steps are to wrap the voice paths, add versioned deployment records, and migrate chat and voice history
+into a tenant-scoped conversation event store before enabling cross-channel memory. Public customer chat and
+customer identity resolution are outside the first migration scope; staff chat and existing voice/campaign flows
+remain the compatibility boundary.
+
 ## Agents
 
 | Field | Meaning |
 | --- | --- |
 | Name, slug | The slug comes from the name on create and never changes. The Command Center's model names the agent by it. |
 | Purpose | One sentence. The Command Center reads it to decide when to hand the agent a task. |
-| Instructions | Up to 8,000 characters from the admin: how the agent works and what its answers look like. |
+| Instructions | Up to 40,000 characters from the admin: the single shared provider-independent behavior instruction for every deployment and modality. |
 | Data tools | Picked from the Command Center's read-only catalog (overview, conversations, call floor, campaigns, contacts, prospecting, leads, quality, team performance). |
 | Who can use it | Roles that may invoke it. None ticked means every role. |
-| Models | An ordered list of up to 4 `{ provider, model }` from the workspace's saved providers (a blank model uses the one saved in Settings, Integrations). The first is used; if it fails on its first request (down, rate limited, rejected key or model) the next takes over. An entry whose provider is removed or turned off is skipped. An empty list, or none left, uses the Command Center's own. |
+| Current language-model route | Legacy agent-level ordered list of up to 4 `{ provider, model }` entries. This provider-specific routing is transitional and must move to deployment records; an empty list uses the Command Center default. |
 | Can hand tasks to other agents | Lets the agent call other agents itself. |
 | Active | Off means the Command Center never offers it. |
 
@@ -30,13 +49,37 @@ calls. AI Layer agents live in `dashboard.ai_layer_agents`.
 
 The AI Layer table has the usual control column. The magnifier (and the agent's name) opens the agent's profile
 at `/workspaces/:id/agents/:slug` (the AI Layer itself is `/workspaces/:id/agents`; old `/ai` and `/ai/:slug`
-links redirect there). The profile shows purpose, what the agent reads for the viewer, who can use it, which agents
-it hands tasks to, and for admins its models, instructions, voice profile, simulator, last change and usage by day.
+links redirect there). The profile opens on the canonical Agent view: identity, purpose, shared general instructions,
+authorized tools, audience, and hand-offs. Admins also see the current knowledge/memory implementation status,
+voice behavior settings, simulator, last change and usage. Activity and usage are separate from modalities.
 
 It is one list of agents. Voice agents are ordinary rows with a call chip ("Takes calls", "Makes calls", or a tinted
 "Gatekeeper" for the workspace's default inbound agent); there is no separate voice block. Admins get *New agent*
 at the top, plus *New Gatekeeper* while the workspace has none. Any agent with an inbound voice can be made the
 Gatekeeper, or stop being it, from the Voice box on its profile (`PUT /voice/settings { inboundAgentId }`).
+
+The canonical agent currently stores its name, purpose, one shared instruction, tools, allowed roles, delegation flag
+and active status. These are provider-independent identity and behavior fields. The profile displays the saved shared
+instruction directly; it is not split into Chat and Talk instructions. Voice-specific behavior is an expandable
+section within the Agent view, not a modality tab. Provider connections and credentials belong in Settings →
+Integrations.
+
+The existing model fallback list and voice profile are still legacy agent/workspace fields; they are not yet
+independently addressable deployments. Editable prompt templates, knowledge-base sources, and persistent short- or
+long-term memory are also not implemented. The execution contract has knowledge and memory context slots, but the
+current agent chat runtime supplies empty context arrays. The UI states these limits instead of presenting fake
+configuration controls.
+
+Incremental architecture work still required:
+
+1. Version the canonical agent definition and add provider-neutral prompt-template, knowledge-reference and memory
+   policy fields.
+2. Add tenant-scoped knowledge and conversation/memory services, including retrieval, event ordering, deduplication
+   and isolation tests.
+3. Add tenant-scoped deployment and integration-connection records; migrate the legacy model/voice configuration
+   additively and preserve existing routes while both representations coexist.
+4. Route chat and voice through the canonical runtime and bidirectional adapters, then prove continuity, provider
+   switching, concurrency, capability rejection and recovery with automated tests.
 
 The profile's controls follow the viewer's privilege, from the `access` the server returns with it:
 
@@ -44,9 +87,13 @@ The profile's controls follow the viewer's privilege, from the `access` the serv
 | --- | --- | --- |
 | A member whose role the agent allows, agent on | Purpose, what it reads for them, who can use it, hand-offs | None (read only) |
 | Any other member, or the agent is off | Nothing: 404, "not found" page | None |
-| Workspace admin (`ai_manage`) | Everything, any agent | Edit agent (drawer), Delete, voice profile, simulator |
+| Workspace admin (`ai_manage`) | Everything, any agent | Edit agent fields directly on its profile, Save/Discard, Delete, voice profile, simulator |
 
-The pencil in the table and Edit agent on the profile open the same editor drawer (`web/AgentEditor.vue`). Every
+The pencil in the table opens the editor drawer (`web/AgentEditor.vue`). On the profile, admins edit the displayed
+identity, shared system prompt, tools, audience and model route directly in place; there is no separate details/edit
+view. The model route leads, followed by the single system prompt and the agent's identity and capabilities. The
+Assistant, Logs and Traffic tabs separate configuration from history and usage, not from chat or voice modalities.
+Save and Discard stay with those fields, and pending changes participate in the app's unsaved-change guard. Every
 action is checked again by its own endpoint, so hiding a button is never the only guard.
 
 ## Permission model
@@ -111,10 +158,18 @@ was gathered. Live step-by-step progress over the same request is the Command Ce
 
 ## Profile page layout and activity log
 
-The profile uses the contact record layout (`.contact-profile`): basic details on the left (status, who can use it,
-models, voice, slug, last change, 30-day usage), the activity log in the middle, and connections on the right (data
-tools, voice role and backend, campaigns that use it for calls, agents it hands tasks to and gets tasks from).
-Admins get tabs in the middle for Instructions, Voice and Usage by day, and a compact Simulate button in the header opens the simulator (Type or Talk, as a caller or as the person the agent rings) as a floating window like the docked chat windows, with minimize and close (`web/AgentSimulator.vue`). On phones it fills the screen. On phones the columns stack.
+The profile keeps the agent's canonical configuration together in the Agent view, with data tools and linked records in
+the adjacent connections region. There are no Chat/Talk profile tabs. Admins also get Activity and Usage by day.
+Simulate opens the shared right-side drawer (`web/AgentSimulator.vue`) with one conversation and one pinned composer:
+send typed text or use its microphone for a live voice session. Both modalities appear in the same transcript, with the
+caller on the right and agent on the left; typed replies stream into the transcript, and voice transcript segments
+update in place. There are no chat/voice mode tabs in the simulator. The microphone uses the configured LiveKit or
+Vapi path, with call controls in the drawer; the drawer title identifies the voice provider. Live voice calls still
+start a fresh provider session; shared durable cross-channel memory is not implemented yet. An agent that takes both
+directions can be simulated as either a caller or the person the agent rings. Edit and Delete stay available in the
+drawer header while it is open. Unsaved settings disable simulation until saved. The same drawer is available from
+Campaign Setup for the selected agent or inbound Gatekeeper; campaign simulations use the saved campaign script and
+customer profile. On phones the drawer fills the screen and the profile columns stack.
 
 The activity log reads `dashboard.ai_layer_agent_events` (migration 023, append only, tenant RLS) and, for admins,
 the agent's voice sessions (test and phone calls). Events: created, edited (field names and version, never the

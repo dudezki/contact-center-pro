@@ -20,17 +20,18 @@ import { agentProfile, createAgent, deleteAgent, listAgents, saveAiSettings, upd
 import { createActivity, type ActivityEvent } from './activity.ts';
 import { deleteFile, serveFile, uploadFile } from './files.ts';
 import { EVALUATION_BODY_BYTES, serveClip } from './clips.ts';
-import { styleSrc } from './csp.ts';
+import { styleSrc, vapiConnectSrc, vapiScriptSrc } from './csp.ts';
 import { callRecords, exportCallRecords } from './records.ts';
-import { agentVapi, phoneTest, saveAgentVapi, saveVapiNumber, vapiStatus } from './vapi.ts';
+import { agentVapi, browserTest, phoneTest, saveAgentVapi, saveVapiNumber, vapiStatus } from './vapi.ts';
+import { bargeTrack, removeBridge, setupBridge } from './vapi-bridge.ts';
 import { chooseAssistant, draftConfig, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { listProviders, platformUsage, providerVersions, rollbackProvider, saveProvider, setProviderActive } from './providers.ts';
 import { probe, ProviderError } from './llm.ts';
 import { addCredit, dialer, dialerAdmin, hangUp, saveDialerAccount, saveDialerSettings, startCall } from './dialer.ts';
 import { assignNumber, receiveWebhook, removeTelephony, sandboxEvent, saveTelephony, syncNumbers, telephony, testTelephony } from './telephony.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
-import { agentVoice, createGatekeeper, revokeWorkerSecret, rotateWorkerSecret, saveAgentVoice, saveVoiceSettings, setCampaignVoiceAgent, simulateAgent, startAgentTest,
-  bargeAudio, startTestCall, voiceSettings, workerRequest } from './voice.ts';
+import { agentVoice, createGatekeeper, revokeWorkerSecret, rotateWorkerSecret, saveAgentVoice, saveVoiceSettings, setCampaignVoiceAgent, simulateAgent,
+  bargeAudio, voiceSettings, workerRequest } from './voice.ts';
 import { createQuotes, defaultPeriod, deleteQuote, periodSegment, points, quoteDetail, quotes, rules as financeRules, saveRules, updateQuote } from './finance.ts';
 import { hrRoute } from './hr.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
@@ -185,6 +186,13 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     }
   }
 
+  const webTest = /^\/api\/tenants\/([^/]+)\/(?:campaigns\/([^/]+)\/test-call|ai-agents\/([^/]+)\/voice\/test)$/.exec(path);
+  if (webTest && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    const [, id, campaign, agent] = webTest;
+    return browserTest(uuid(id), actor, campaign ? { campaign: uuid(campaign) } : { agent: uuid(agent) }, body, correlation, req.headers.origin ?? origin);
+  }
+
   // A phone test rings a real phone and waits for an answer, and a simulator turn waits for a model, so neither holds
   // a transaction while it waits.
   const voiceCall = /^\/api\/tenants\/([^/]+)\/(?:campaigns\/([^/]+)\/phone-test|ai-agents\/([^/]+)\/voice\/simulate)$/.exec(path);
@@ -192,7 +200,50 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     const actor = await transaction((db) => authenticate(db, session));
     const [, id, campaign, agent] = voiceCall;
     // On the Vapi backend the phone test goes through Vapi (server/vapi.ts), otherwise through LiveKit.
-    const run = campaign ? phoneTest(uuid(id), actor, uuid(campaign), body, correlation) : simulateAgent(uuid(id), actor, uuid(agent), body);
+    const auditDenied = async (error: unknown) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+    };
+    if (campaign) return phoneTest(uuid(id), actor, uuid(campaign), body, correlation).catch(async (error) => {
+      await auditDenied(error);
+      throw error;
+    });
+
+    const streaming = /application\/x-ndjson/.test(req.headers.accept ?? '');
+    if (!streaming) return simulateAgent(uuid(id), actor, uuid(agent), body).catch(async (error) => {
+      await auditDenied(error);
+      throw error;
+    });
+    const line = (event: object) => {
+      if (res.destroyed) return;
+      if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' });
+      res.write(JSON.stringify(event) + '\n');
+    };
+    try {
+      const result = await simulateAgent(uuid(id), actor, uuid(agent), body, line);
+      line({ type: 'done', result });
+      res.end();
+      return null;
+    } catch (error) {
+      await auditDenied(error);
+      if (!res.headersSent) throw error;
+      if (!(error instanceof HttpError)) console.error('request_failed', correlation, (error as { code?: string }).code ?? 'internal');
+      line({ type: 'error', code: error instanceof HttpError ? error.code : 'internal_error', status: error instanceof HttpError ? error.status : 500, correlation });
+      res.end();
+      return null;
+    }
+  }
+
+  // The Vapi bridge (server/vapi-bridge.ts): setting it up calls Vapi and LiveKit, and isolating a barging manager's
+  // microphone calls LiveKit, so neither holds a transaction while it waits.
+  const bridgeCall = /^\/api\/tenants\/([^/]+)\/(?:voice\/vapi-bridge|calls\/([^/]+)\/barge-track)$/.exec(path);
+  if (bridgeCall && (method === 'POST' || (method === 'DELETE' && !bridgeCall[2]))) {
+    const actor = await transaction((db) => authenticate(db, session));
+    const [, id, callId] = bridgeCall;
+    const run = callId ? bargeTrack(uuid(id), actor, uuid(callId), body, correlation)
+      : method === 'POST' ? setupBridge(uuid(id), actor, origin, correlation) : removeBridge(uuid(id), actor, correlation);
     return run.catch(async (error) => {
       if (error instanceof HttpError && [403, 404].includes(error.status)) {
         await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
@@ -346,12 +397,11 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (voicePath[2] === 'worker-secret' && method === 'POST') return rotateWorkerSecret(db, tenant, actor, correlation);
       if (voicePath[2] === 'worker-secret' && method === 'DELETE') return revokeWorkerSecret(db, tenant, actor, correlation);
     }
-    const agentVoicePath = /^\/api\/tenants\/([^/]+)\/ai-agents\/([^/]+)\/voice(\/test)?$/.exec(path);
+    const agentVoicePath = /^\/api\/tenants\/([^/]+)\/ai-agents\/([^/]+)\/voice$/.exec(path);
     if (agentVoicePath) {
-      const [, id, agent, testing] = agentVoicePath;
-      if (!testing && method === 'GET') return agentVoice(db, uuid(id), actor, uuid(agent));
-      if (!testing && method === 'PUT') return saveAgentVoice(db, uuid(id), actor, uuid(agent), body, correlation);
-      if (testing && method === 'POST') return startAgentTest(db, uuid(id), actor, uuid(agent), body, correlation);
+      const [, id, agent] = agentVoicePath;
+      if (method === 'GET') return agentVoice(db, uuid(id), actor, uuid(agent));
+      if (method === 'PUT') return saveAgentVoice(db, uuid(id), actor, uuid(agent), body, correlation);
     }
 
     const clipPath = /^\/api\/tenants\/([^/]+)\/quality\/clips\/([^/]+)$/.exec(path);
@@ -434,7 +484,6 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'campaigns' && child && suffix === 'team' && method === 'PUT') return assignCampaign(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'setup' && method === 'PUT') return saveCampaignSetup(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'voice-agent' && method === 'PUT') return setCampaignVoiceAgent(db, tenant, actor, uuid(child), body, correlation);
-      if (module === 'campaigns' && child && suffix === 'test-call' && method === 'POST') return startTestCall(db, tenant, actor, uuid(child), correlation);
       if (module === 'campaigns' && child && suffix === 'contacts' && method === 'POST') return addCampaignContacts(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);
       if (module === 'campaigns' && !suffix) {
@@ -579,7 +628,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src ${styleSrc}; media-src 'self' blob:; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKitOrigins}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
+  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' ${vapiScriptSrc}; worker-src 'self' blob:; style-src ${styleSrc}; media-src 'self' blob:; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKitOrigins} ${vapiConnectSrc}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
   try {
     const path = new URL(req.url ?? '/', origin).pathname;
     if (path === '/api/demo-password' && req.method === 'GET') {

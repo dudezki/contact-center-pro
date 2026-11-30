@@ -37,6 +37,7 @@ const open = ref(false);
 const active = ref(-1);
 const trigger = ref<HTMLButtonElement>();
 const list = ref<HTMLElement>();
+const listHost = ref<HTMLElement>();
 const place = ref<Record<string, string>>({});
 
 const initials = (name: string) => name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join('');
@@ -58,6 +59,7 @@ function position() {
 }
 
 async function show(at?: number) {
+  listHost.value = trigger.value?.closest('dialog') ?? undefined;
   if (props.disabled || open.value) return;
   position();
   open.value = true;
@@ -174,7 +176,7 @@ defineExpose({ focus: () => trigger.value?.focus() });
     <slot name="after" />
   </button>
   <input v-if="name" type="hidden" :name="name" :form="form" :value="value">
-  <Teleport to="body">
+  <Teleport :to="listHost ?? 'body'">
     <Transition name="pop">
       <ul v-if="open" :id="uid + '-list'" ref="list" class="ui-select-list" role="listbox" tabindex="-1" :style="place"
         :aria-label="label" :aria-activedescendant="active >= 0 ? optionId(active) : undefined" @keydown="onList">

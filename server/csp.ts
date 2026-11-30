@@ -8,3 +8,7 @@
 export const WAVESURFER_VERSION = '8.1.1';
 export const waveformStyleHash = "'sha256-x/KmdM/SGREoWmRNaCGscEMcg0v66RABBc4c26fxqKA='";
 export const styleSrc = `'self' ${waveformStyleHash}`;
+
+// Vapi's Web SDK uses Daily's call machine and blob workers for audio transport.
+export const vapiScriptSrc = 'https://c.daily.co';
+export const vapiConnectSrc = 'https://*.daily.co wss://*.daily.co';

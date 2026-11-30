@@ -9,7 +9,8 @@ Platform console and every workspace uses it from its next request, with no depl
   `dashboard.model_provider_versions` (every saved definition, with a note, who saved it and when). Migration
   016 adds them and seeds the five built-in providers as version 1.
 - Code: `server/providers.ts` (validation, versions, platform API, platform usage), `server/llm.ts` (the two
-  wire protocols, driven by the definition), `server/integrations.ts` (workspace keys and endpoints).
+  wire protocols, driven by the definition), `server/integrations.ts` (workspace keys and endpoints),
+  `server/agent-contract.ts` (the provider-neutral execution request and adapter capability boundary).
 - Page: Platform console, Model providers (`/platform/models`), for the `platform_admin` grant.
 
 ## Definition

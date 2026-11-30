@@ -14,6 +14,9 @@ const log: unknown[] = [];
 const apolloLog: unknown[] = [];
 const ablyLog: unknown[] = [];
 const vapiLog: unknown[] = [];
+// Vapi phone-number writes and LiveKit server API calls made by the Vapi bridge (server/vapi-bridge.ts).
+const bridgeLog: { url: string; body: Record<string, unknown> }[] = [];
+let failNextDial = false;
 const port = Number(process.env.MOCK_ANTHROPIC_PORT ?? 4181);
 // Optional pause between streamed events, for screenshots of an answer in progress.
 const pause = Number(process.env.MOCK_STREAM_DELAY_MS ?? 0);
@@ -35,14 +38,34 @@ createServer(async (req, res) => {
   // A stand-in for Vapi's API (server/vapi.ts, the Vapi telephony adapter): one number, one assistant with a prompt and a
   // tool, and call creation. Only the check's key works. GET /vapi-log returns the calls it was asked to place.
   if (req.url?.startsWith('/vapi/')) {
+    if (req.method === 'POST' && req.url === '/vapi/call/web') {
+      const parts = req.headers.authorization?.replace(/^Bearer /, '').split('.') ?? [];
+      if (parts.length !== 3) return send(401, { message: 'Missing web JWT' });
+      const { token } = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString());
+      if (token?.tag !== 'public' || !token.restrictions.allowedOrigins.includes(req.headers.origin)) return send(403, {});
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (!token.restrictions.allowedAssistantIds.includes(body.assistantId) || !body.assistantOverrides?.model) return send(400, {});
+      return send(201, { webCallUrl: 'https://vapi.daily.co/check-web-call' });
+    }
     if (req.headers.authorization !== 'Bearer vapi-check-key-0123456789') return send(401, { message: 'Invalid Key.' });
-    const assistant = { id: 'asst_check_1', name: 'Check concierge', firstMessage: 'Hi, this is Check.', updatedAt: '2026-11-01T00:00:00Z',
+    const assistant = { id: 'asst_check_1', orgId: '00000000-0000-4000-8000-000000000001', name: 'Check concierge', firstMessage: 'Hi, this is Check.', updatedAt: '2026-11-01T00:00:00Z',
       model: { provider: 'openai', model: 'gpt-4o', temperature: 0.3, toolIds: ['tool_lookup_order'], messages: [{ role: 'system', content: 'You are Check, the concierge built in Vapi.' }] },
       voice: { provider: '11labs', voiceId: 'check-voice' } };
     if (req.method === 'GET' && req.url.startsWith('/vapi/phone-number')) return send(200, [{ id: 'pn_check_1', number: '+15550100777', name: 'Check line', provider: 'vapi' }]);
     if (req.method === 'GET' && req.url.startsWith('/vapi/assistant?')) return send(200, [assistant, { id: 'asst_check_2', name: 'Second', model: { provider: 'openai', model: 'gpt-4o-mini' } }]);
     if (req.method === 'GET' && req.url === '/vapi/assistant/asst_check_1') return send(200, assistant);
     if (req.method === 'GET' && req.url.startsWith('/vapi/assistant/')) return send(404, { message: 'Not found' });
+    // The bridge's SIP address: created with no assistant, removed on teardown.
+    if (req.method === 'POST' && req.url === '/vapi/phone-number') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      bridgeLog.push({ url: req.url, body });
+      return send(201, { id: 'pn_bridge_' + bridgeLog.length, provider: 'vapi', sipUri: body.sipUri, name: body.name });
+    }
+    if (req.method === 'DELETE' && req.url.startsWith('/vapi/phone-number/')) { bridgeLog.push({ url: req.url, body: {} }); return send(200, {}); }
     if (req.method === 'POST' && req.url === '/vapi/call') {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
@@ -52,6 +75,22 @@ createServer(async (req, res) => {
     return send(404, { message: 'Not found' });
   }
   if (req.method === 'GET' && req.url === '/vapi-log') return send(200, vapiLog);
+  if (req.method === 'GET' && req.url === '/bridge-log') return send(200, bridgeLog);
+  if (req.method === 'POST' && req.url === '/livekit-fail-next-dial') { failNextDial = true; return send(200, {}); }
+  // A stand-in for the LiveKit server API (Twirp, JSON), as LIVEKIT_API_BASE_URL: the SIP and room calls the bridge makes.
+  if (req.method === 'POST' && req.url?.startsWith('/twirp/livekit.')) {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    bridgeLog.push({ url: req.url, body });
+    if (!String(req.headers.authorization ?? '').startsWith('Bearer ')) return send(401, { code: 'unauthenticated', msg: 'no token' });
+    if (req.url === '/twirp/livekit.SIP/CreateSIPOutboundTrunk') return send(200, { sipTrunkId: 'ST_check_vapi', name: body.trunk?.name, address: body.trunk?.address });
+    if (req.url === '/twirp/livekit.SIP/CreateSIPParticipant') {
+      if (failNextDial) { failNextDial = false; return send(408, { code: 'deadline_exceeded', msg: 'timeout' }); }
+      return send(200, { participantId: 'PA_check', participantIdentity: body.participantIdentity, roomName: body.roomName, sipCallId: 'SCL_check' });
+    }
+    return send(200, {});
+  }
   // A stand-in for Apollo's People bulk match, for live-mode enrichment. Any person with a company matches.
   if (req.method === 'POST' && req.url?.startsWith('/api/v1/people/bulk_match')) {
     if (req.headers['x-api-key'] !== 'apollo-test-key') return send(401, { error: 'Invalid access credentials.' });

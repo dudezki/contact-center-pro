@@ -105,7 +105,9 @@ onBeforeUnmount(() => controller.abort());
       </tr></thead>
       <tbody><tr v-for="agent in view.agents" :key="agent.id">
         <td><a class="subject row-link" :href="profileUrl(agent)" @click.prevent="emit('navigate', profileUrl(agent))">{{ agent.name }}</a>
-          <span v-if="voiceLabel(agent)" class="voice-chip" :class="{ gatekeeper: agent.voice.gatekeeper }" :data-tip="voiceTip(agent)"><Icon name="calls" />{{ voiceLabel(agent) }}</span><span class="meta"><span>{{ agent.purpose }}</span></span></td>
+          <span v-if="voiceLabel(agent)" class="voice-chip" :class="{ gatekeeper: agent.voice.gatekeeper }" :data-tip="voiceTip(agent)"><Icon name="calls" />{{ voiceLabel(agent) }}</span>
+          <span v-if="agent.voice.vapiAssistantName" class="meta"><span>Linked Vapi assistant · {{ agent.voice.vapiAssistantName }}</span></span>
+          <span class="meta"><span>{{ agent.purpose }}</span></span></td>
         <td><span class="tool-list">{{ (view.canManage ? agent.tools : agent.yourTools).map(toolLabel).join(', ') || 'None' }}</span>
           <span v-if="agent.canDelegate" class="meta"><span>Can hand tasks to other agents</span></span></td>
         <td class="hide-sm">{{ agent.allowedRoles.length ? agent.allowedRoles.map(roleLabel).join(', ') : 'Everyone' }}</td>

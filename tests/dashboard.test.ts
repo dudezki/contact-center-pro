@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 const origin = process.env.CHECK_URL ?? 'http://127.0.0.1:4173';
 if (!process.env.TEST_CREDENTIALS) throw new Error('Use scripts/check-local.sh to create disposable demo credentials');
 const credentials = JSON.parse(await readFile(process.env.TEST_CREDENTIALS, 'utf8')) as { user: string; password: string }[];
+const sharedInstructions = 'Only state that the office is open 9 to 5 on weekdays.';
 
 async function call(path: string, cookie = '', method = 'GET', body = {}, csrf = true) {
   const res = await fetch(origin + '/api' + path, {
@@ -1091,6 +1092,10 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
 
   // A hand-off: the Command Center is offered the delegate tool, and the agent runs with the caller's tools only.
   await setAgents(northstar.id, admin, (slug) => slug === 'campaign-analyst');
+  const sharedAnalyst = (await call(N + '/ai-agents', admin)).data.agents.find((item: { slug: string }) => item.slug === 'campaign-analyst');
+  const sharedInstruction = 'Name the evidence supporting each recommendation.';
+  const savedInstructions = await call(N + '/ai-agents/' + sharedAnalyst.id, admin, 'PATCH', { ...sharedAnalyst, instructions: sharedInstruction });
+  assert.equal(savedInstructions.status, 200, JSON.stringify(savedInstructions.data));
   const answer = await call(N + '/assistant', agent, 'POST', { messages: [{ role: 'user', content: 'How are my campaigns doing?' }] });
   assert.equal(answer.status, 200, JSON.stringify(answer.data));
   assert.equal(answer.data.handoffs.length, 1);
@@ -1104,6 +1109,7 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   const log = await mockLog();
   const agentRequests = log.filter((item) => JSON.stringify(item.system ?? '').includes('You are \\"Campaign analyst\\"'));
   assert.ok(agentRequests.length >= 2);
+  assert.match(JSON.stringify(agentRequests.at(-1)!.system), new RegExp(sharedInstruction));
   // The agent got its own tools cut down to the agent role's, and no hand-off tool (it is the only agent, already in the chain).
   assert.deepEqual(agentRequests.at(-1)!.tools.map((tool: { name: string }) => tool.name).sort(), ['call_floor', 'list_campaigns']);
   assert.match(JSON.stringify(agentRequests.at(-1)!.system), /role \\"agent\\"/);
@@ -1620,20 +1626,25 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
   // The AI Layer list shows voice agents as ordinary rows, marking the Gatekeeper.
   const layer = (await call(N + '/ai-agents', admin)).data;
   assert.equal(layer.hasGatekeeper, true);
-  assert.deepEqual(layer.agents.find((agent: { id: string }) => agent.id === gatekeeper).voice, { direction: 'inbound', gatekeeper: true });
+  const gatekeeperAgent = layer.agents.find((agent: { id: string }) => agent.id === gatekeeper);
+  assert.ok(gatekeeperAgent, 'the Gatekeeper appears in the AI Layer list');
+  assert.deepEqual(gatekeeperAgent.voice, { direction: 'inbound', gatekeeper: true, vapiAssistantName: null });
   assert.ok(layer.agents.filter((agent: { voice: { gatekeeper: boolean } }) => agent.voice.gatekeeper).length === 1);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, manager)).status, 403);
   assert.ok([403, 404].includes((await call(`/tenants/${beacon.id}/ai-agents/${gatekeeper}/voice`, beaconAdmin)).status), 'another workspace cannot read it');
 
   // The profile is validated, versioned, and the Gatekeeper must keep answering inbound calls.
-  const profile = { ...voice.profile, identity: { name: 'Gwen', role: 'the front desk' }, knowledge: 'Open 9 to 5 on weekdays.',
+  const layerAgent = (await call(N + `/ai-agents/${gatekeeperAgent.slug}`, admin)).data.agent;
+  const updatedAgent = await call(N + `/ai-agents/${gatekeeper}`, admin, 'PATCH', { ...layerAgent, instructions: sharedInstructions });
+  assert.equal(updatedAgent.status, 200, JSON.stringify(updatedAgent.data));
+  const profile = { ...voice.profile, identity: { name: 'Gwen', role: 'the front desk' },
     outbound: { ...voice.profile.outbound, opening: 'Hi, Gwen from Northstar here.' } };
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'inbound', profile: { ...profile, tone: 'shouty' }, version: voice.version })).status, 400);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'outbound', profile, version: voice.version })).data.code, 'gatekeeper_needs_inbound');
   const saved = await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'both', profile, version: voice.version });
   assert.equal(saved.status, 200, JSON.stringify(saved.data));
   assert.equal(saved.data.version, voice.version + 1);
-  assert.match(saved.data.preview.inbound.instructions, /Open 9 to 5/);
+  assert.match(saved.data.preview.inbound.instructions, new RegExp(sharedInstructions));
   assert.match(saved.data.preview.outbound.greeting, /Gwen from Northstar/);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'both', profile, version: voice.version })).data.code, 'agent_changed');
 
@@ -1641,12 +1652,57 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
   const opening = await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, admin, 'POST', { direction: 'inbound', turns: [] });
   assert.equal(opening.status, 200, JSON.stringify(opening.data));
   assert.match(opening.data.reply, /Gwen/);
-  const reply = await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, admin, 'POST', { direction: 'inbound',
-    turns: [{ role: 'assistant', content: opening.data.reply }, { role: 'user', content: 'When are you open?' }] });
-  assert.equal(reply.status, 200, JSON.stringify(reply.data));
+  const streamResponse = await fetch(origin + '/api' + N + `/ai-agents/${gatekeeper}/voice/simulate`, {
+    method: 'POST',
+    headers: { cookie: admin, origin, 'content-type': 'application/json', 'x-dashboard-action': '1', accept: 'application/x-ndjson' },
+    body: JSON.stringify({ direction: 'inbound', turns: [
+      { role: 'assistant', content: opening.data.reply }, { role: 'user', content: 'When are you open?' },
+    ] }),
+  });
+  assert.equal(streamResponse.status, 200);
+  assert.match(streamResponse.headers.get('content-type') ?? '', /application\/x-ndjson/);
+  const streamEvents = (await streamResponse.text()).trim().split('\n').map((line) => JSON.parse(line) as { type: string; text?: string; result?: { reply: string } });
+  const streamedParts = streamEvents.filter((event) => event.type === 'text');
+  assert.ok(streamedParts.length > 1, 'the agent response should arrive in multiple text chunks');
+  const finalEvent = streamEvents.find((event) => event.type === 'done');
+  assert.ok(finalEvent?.result, 'the stream should include its final reply');
+  const reply = { status: streamResponse.status, data: finalEvent.result };
   assert.ok(reply.data.reply.length > 0);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, admin, 'POST', { direction: 'sideways', turns: [] })).status, 400);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, manager, 'POST', { direction: 'inbound', turns: [] })).status, 403);
+
+  // Campaign setup simulation is available to its manager and compiles the saved campaign context.
+  const campaignBoard = (await call(N + '/campaigns', manager)).data;
+  const simulationCampaign = (await call(N + '/campaigns', manager, 'POST', {
+    name: 'Voice simulation fixture', direction: 'inbound', queueId: campaignBoard.queues[0].id,
+    agentMode: 'ai', number: '+15550109998',
+  })).data;
+  const campaignSlug = (await call(N + '/campaigns', manager)).data.campaigns.find((item: { id: string }) => item.id === simulationCampaign.id).slug;
+  const ownCampaign = (await call(N + '/campaigns/' + campaignSlug, manager)).data;
+  const simulationSetup = { ...ownCampaign.setup, objective: 'Collect feedback about the new support process.',
+    script: 'Ask how quickly the caller reached the right team.' };
+  assert.equal((await call(N + `/campaigns/${simulationCampaign.id}/setup`, manager, 'PUT', simulationSetup)).status, 200);
+  assert.equal((await call(N + `/campaigns/${simulationCampaign.id}/voice-agent`, manager, 'PUT', { agentId: gatekeeper })).status, 200);
+  const campaignOpening = await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, manager, 'POST',
+    { campaignId: simulationCampaign.id, direction: 'inbound', turns: [] });
+  assert.equal(campaignOpening.status, 200, JSON.stringify(campaignOpening.data));
+  assert.match(campaignOpening.data.reply, /Gwen/);
+  const mock = process.env.MOCK_ANTHROPIC_URL ?? 'http://127.0.0.1:4181';
+  const beforeCampaignReply = (await (await fetch(mock + '/log')).json() as unknown[]).length;
+  const campaignReply = await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, manager, 'POST', { campaignId: simulationCampaign.id, direction: 'inbound',
+    turns: [{ role: 'assistant', content: campaignOpening.data.reply }, { role: 'user', content: 'What should I ask?' }] });
+  assert.equal(campaignReply.status, 200, JSON.stringify(campaignReply.data));
+  const providerRequests = (await (await fetch(mock + '/log')).json() as unknown[]).slice(beforeCampaignReply);
+  assert.ok(JSON.stringify(providerRequests).includes('Collect feedback about the new support process.'));
+  assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, manager, 'POST',
+    { campaignId: simulationCampaign.id, direction: 'outbound', turns: [] })).data.code, 'campaign_direction_mismatch');
+  assert.equal((await call(N + `/ai-agents/00000000-0000-4000-8000-000000000099/voice/simulate`, manager, 'POST',
+    { campaignId: simulationCampaign.id, direction: 'inbound', turns: [] })).data.code, 'voice_agent_not_selected');
+  const otherCampaign = campaignBoard.campaigns.find((item: { canEdit: boolean }) => !item.canEdit);
+  assert.ok(otherCampaign, 'a campaign managed by another person exists');
+  assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, manager, 'POST',
+    { campaignId: otherCampaign.id, direction: otherCampaign.direction, turns: [] })).status, 403);
+  assert.equal((await call(N + `/campaigns/${simulationCampaign.id}/voice-agent`, manager, 'PUT', { agentId: null })).status, 200);
 
   // Voice simulator: a browser session for the agent alone, which the worker starts from the agent's profile.
   const test = await call(N + `/ai-agents/${gatekeeper}/voice/test`, admin, 'POST', { direction: 'outbound' });
@@ -1764,7 +1820,16 @@ test('vapi: a workspace links its own Vapi assistants; numbers, webhooks and pho
   };
 
   // Connect the workspace's own Vapi account (Telephony row) and sync its numbers.
-  const connected = await call(N + '/telephony/vapi', admin, 'PUT', { fields: { apiKey: 'vapi-check-key-0123456789', webhookSecret } });
+  const saveVapi = (fields: Record<string, string>) => call(N + '/telephony/vapi', admin, 'PUT', { fields });
+  const secretField = (result: Awaited<ReturnType<typeof saveVapi>>) => result.data.providers
+    .find((item: { provider: string }) => item.provider === 'vapi').fields
+    .find((field: { key: string }) => field.key === 'webhookSecret');
+  const generated = await saveVapi({ apiKey: 'vapi-check-key-0123456789' });
+  assert.equal(generated.status, 200);
+  assert.match(secretField(generated).hint4, /^[0-9a-f]{4}$/);
+  assert.equal(secretField(generated).value, null);
+  assert.equal(secretField(await saveVapi({ apiKey: 'vapi-check-key-0123456789' })).hint4, secretField(generated).hint4);
+  const connected = await saveVapi({ webhookSecret });
   assert.equal(connected.status, 200, JSON.stringify(connected.data));
   const webhookUrl = connected.data.providers.find((item: { provider: string }) => item.provider === 'vapi').webhookUrl as string;
   assert.equal((await call(N + '/telephony/vapi/test', admin, 'POST', {})).data.ok, true);
@@ -1792,15 +1857,14 @@ test('vapi: a workspace links its own Vapi assistants; numbers, webhooks and pho
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/vapi`, manager)).status, 403);
   assert.ok([403, 404].includes((await call(`/tenants/${beacon.id}/ai-agents/${gatekeeper}/voice/vapi`, beaconAdmin, 'PUT', { assistantId: 'asst_check_1' })).status));
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/vapi`, admin, 'PUT', { assistantId: 'asst_missing' })).data.code, 'vapi_assistant_not_found');
-  assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/vapi`, admin, 'PUT', { assistantId: 'asst_check_1', override: 'loud' })).data.code, 'invalid_vapi_override');
-  const linked = await call(N + `/ai-agents/${gatekeeper}/voice/vapi`, admin, 'PUT', { assistantId: 'asst_check_1', override: 'append' });
+  const linked = await call(N + `/ai-agents/${gatekeeper}/voice/vapi`, admin, 'PUT', { assistantId: 'asst_check_1' });
   assert.equal(linked.data.assistantId, 'asst_check_1');
   assert.equal(linked.data.assistantName, 'Check concierge');
   status = (await call(N + '/voice/vapi', admin)).data;
   assert.equal(status.linkedAgents, 1);
 
   // Inbound: the number (routed to a queue) has no assistant in Vapi, so Vapi asks; the Gatekeeper's assistant
-  // answers with our profile appended to its own prompt and its tools kept.
+  // receives the shared AI Layer instructions, replacing its own prompt while keeping its tools.
   const queueId = (await call(N + '/telephony', admin)).data.targets.queues[0].id as string;
   assert.equal((await call(`${N}/telephony/numbers/${line.id}`, admin, 'PUT', { queueId })).status, 200);
   const inboundCall = { id: 'call_check_in_1', type: 'inboundPhoneCall', phoneNumberId: 'pn_check_1', customer: { number: '+15550109876' } };
@@ -1811,9 +1875,11 @@ test('vapi: a workspace links its own Vapi assistants; numbers, webhooks and pho
   const overrides = answer.data.assistantOverrides;
   assert.deepEqual(overrides.model.toolIds, ['tool_lookup_order']);
   assert.equal(overrides.model.provider, 'openai');
-  assert.match(overrides.model.messages[0].content, /^You are Check, the concierge built in Vapi\.\n\nContext from Northstar/);
+  assert.match(overrides.model.messages[0].content, /^You are Gwen, the front desk, a voice agent for Northstar/);
+  assert.match(overrides.model.messages[0].content, new RegExp(sharedInstructions));
+  assert.doesNotMatch(overrides.model.messages[0].content, /concierge built in Vapi/);
   assert.match(overrides.firstMessage, /Gwen/);
-  assert.equal(overrides.variableValues.workspace_name, northstar.displayName);
+  assert.equal(overrides.variableValues, undefined, 'campaign and workspace context is compiled into the shared instruction');
   assert.ok(!JSON.stringify(overrides).includes('9876'), 'no customer number in the overrides');
   assert.equal(overrides.server, undefined, 'never a server override');
 
@@ -1841,7 +1907,7 @@ test('vapi: a workspace links its own Vapi assistants; numbers, webhooks and pho
   assert.equal(detail.voice.trunk, true, 'Vapi needs no SIP trunk');
   assert.equal((await call(N + `/campaigns/${outbound.id}/phone-test`, admin, 'POST', { phone: '+15550100000' })).data.code, 'vapi_assistant_missing');
   assert.equal((await call(N + `/campaigns/${outbound.id}/voice-agent`, admin, 'PUT', { agentId: gatekeeper })).status, 200);
-  assert.equal((await call(N + `/campaigns/${outbound.id}/test-call`, admin, 'POST')).data.code, 'vapi_browser_unavailable');
+  assert.deepEqual((await call(N + `/campaigns/${outbound.id}/test-call`, admin, 'POST')).data, { provider: 'vapi', url: 'https://vapi.daily.co/check-web-call' });
   const dialed = await call(N + `/campaigns/${outbound.id}/phone-test`, admin, 'POST', { phone: '+15550100000' });
   assert.equal(dialed.status, 200, JSON.stringify(dialed.data));
   assert.equal(dialed.data.status, 'ringing');
@@ -1849,16 +1915,52 @@ test('vapi: a workspace links its own Vapi assistants; numbers, webhooks and pho
   assert.equal(placed.assistantId, 'asst_check_1');
   assert.equal(placed.phoneNumberId, 'pn_check_1');
   assert.deepEqual(placed.customer, { number: '+15550100000' });
-  assert.match(placed.assistantOverrides.model.messages[0].content, /Context from Northstar[\s\S]*campaign/i);
-  assert.equal(placed.assistantOverrides.variableValues.call_direction, 'outbound');
+  assert.ok(placed.assistantOverrides.model.messages[0].content.includes(`This call belongs to the campaign "${outbound.name}"`));
+  assert.equal(placed.assistantOverrides.variableValues, undefined, 'Vapi prompt variables are not used');
   // Vapi reports the outbound call by its id, which the session already holds.
   const outCall = { id: 'call_check_out_' + (await (await fetch(mock + '/vapi-log')).json()).length, type: 'outboundPhoneCall', customer: { number: '+15550100000' } };
   assert.equal((await hook(webhookUrl, { type: 'end-of-call-report', endedReason: 'assistant-ended-call', cost: 0.1, call: outCall, artifact: { messages: [] } })).status, 200);
 
-  // "Use as built" sends only the variables.
+  // A legacy request cannot turn off shared instructions.
   await call(N + `/ai-agents/${gatekeeper}/voice/vapi`, admin, 'PUT', { assistantId: 'asst_check_1', override: 'none' });
   const plain = await hook(webhookUrl, { type: 'assistant-request', call: { ...inboundCall, id: 'call_check_in_2' } });
-  assert.deepEqual(Object.keys(plain.data.assistantOverrides), ['variableValues']);
+  assert.match(plain.data.assistantOverrides.model.messages[0].content, new RegExp(sharedInstructions));
+
+  // A linked assistant can answer inside a LiveKit room. Provider calls go to the local stand-ins.
+  const voicePath = N + `/ai-agents/${gatekeeper}/voice`;
+  assert.equal((await call(N + '/voice/settings', admin, 'PUT', { backend: 'livekit' })).data.vapiBridge, false);
+  assert.equal((await call(N + '/voice/vapi-bridge', manager, 'POST')).status, 403);
+  const bridge = await call(N + '/voice/vapi-bridge', admin, 'POST');
+  assert.deepEqual(bridge, { status: 200, data: { connected: true }, cookie: '' });
+  assert.equal((await call(voicePath, admin)).data.vapiBridge, true);
+  assert.equal((await call(`/tenants/${beacon.id}/voice/settings`, beaconAdmin)).data.vapiBridge, false);
+
+  const inbound = board.campaigns.find((item: { name: string }) => item.name === 'Billing hotline');
+  assert.ok(inbound, 'the demo has an inbound campaign');
+  const browserTest = await call(N + `/campaigns/${inbound.id}/test-call`, admin, 'POST');
+  assert.equal(browserTest.status, 200, JSON.stringify(browserTest.data));
+  const browserGrant = JSON.parse(Buffer.from(browserTest.data.token.split('.')[1], 'base64url').toString());
+  const { voiceToken } = JSON.parse(browserGrant.roomConfig.agents[0].metadata);
+  const worker = await fetch(origin + '/api/voice/worker/sessions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.VOICE_AGENT_SECRET}` },
+    body: JSON.stringify({ voiceToken, room: browserTest.data.room })
+  });
+  const handoff = await worker.json();
+  assert.equal(worker.status, 200, JSON.stringify(handoff));
+  assert.equal(handoff.handoff, 'vapi');
+  const bridgeLog = await (await fetch(mock + '/bridge-log')).json();
+  const dial = bridgeLog.findLast((entry: any) => entry.url.endsWith('/CreateSIPParticipant'));
+  const bridgeToken = dial.body.headers['X-CC-Bridge'];
+  const bridgeNumber = 'pn_bridge_' + (bridgeLog.findIndex((entry: any) => entry.url === '/vapi/phone-number') + 1);
+  const bridgeCall = { id: 'call_check_bridge_1', phoneNumberId: bridgeNumber };
+  const unsigned = await hook(webhookUrl, { type: 'assistant-request', call: bridgeCall });
+  assert.ok(unsigned.data.error);
+  const answered = await hook(webhookUrl, { type: 'assistant-request', call: { ...bridgeCall, headers: { 'X-CC-Bridge': bridgeToken } } });
+  assert.equal(answered.data.assistantId, 'asst_check_1');
+  assert.equal((await hook(webhookUrl, { type: 'end-of-call-report', call: bridgeCall, cost: 0.2 })).status, 200);
+  assert.equal((await call(N + '/voice/vapi-bridge', admin, 'DELETE')).status, 200);
+  assert.equal((await call(voicePath, admin)).data.vapiBridge, false);
 
   // Clean up: back to LiveKit, the campaign to its persona, the agent unlinked, the connection removed.
   assert.equal((await call(N + `/campaigns/${outbound.id}/voice-agent`, admin, 'PUT', { agentId: null })).status, 200);

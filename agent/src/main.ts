@@ -3,14 +3,18 @@
 // app (CC_API_URL) for that campaign's instructions, and posts the transcript and the end of the call back.
 //   - Browser test calls: the app dispatches this agent with a signed start token in the job metadata.
 //   - Phone calls: a LiveKit SIP dispatch rule sends the call here; the dialed number names the campaign.
+//   - Either way, when the agent is linked to a Vapi assistant the app may dial that assistant into the room instead
+//     and answer `handoff: 'vapi'`: this worker then leaves without speaking, and Vapi's reports end the session.
 import { fileURLToPath } from 'node:url';
 import { ParticipantKind } from '@livekit/rtc-node';
 import { type JobContext, ServerOptions, cli, defineAgent, inference, log, voice } from '@livekit/agents';
-import { api, type AgentConfig } from './api.ts';
+import { api } from './api.ts';
 
 const agentName = process.env.VOICE_AGENT_NAME || 'cc-voice-agent';
 
-async function startSession(ctx: JobContext): Promise<{ sessionId: string; sessionToken: string; agent: AgentConfig } | undefined> {
+type Started = Awaited<ReturnType<typeof api.start>>;
+
+async function startSession(ctx: JobContext): Promise<Started | undefined> {
   const metadata = (() => { try { return JSON.parse(ctx.job.metadata || '{}'); } catch { return {}; } })();
   const room = ctx.room.name ?? '';
   if (typeof metadata.voiceToken === 'string') return api.start({ voiceToken: metadata.voiceToken, room });
@@ -33,6 +37,11 @@ export default defineAgent({
     if (!started) {
       // Not a call we may answer (unknown number, used or expired token): leave without speaking.
       ctx.shutdown('session_refused');
+      return;
+    }
+    if (started.handoff === 'vapi') {
+      logger.info({ sessionId: started.sessionId }, 'handed_off_to_vapi');
+      ctx.shutdown('handed_off');
       return;
     }
     const { sessionId, sessionToken, agent: config } = started;

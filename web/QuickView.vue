@@ -6,7 +6,8 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue';
 import Icon from './Icon.vue';
 
-withDefaults(defineProps<{ title: string; problem?: string; scroll?: boolean; wide?: boolean }>(), { problem: '', scroll: true, wide: false });
+withDefaults(defineProps<{ title: string; problem?: string; scroll?: boolean; wide?: boolean }>(),
+  { problem: '', scroll: true, wide: false });
 const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement>();
 const heading = useId();
@@ -34,7 +35,10 @@ onBeforeUnmount(() => {
         <p v-if="$slots.eyebrow" class="side-panel-eyebrow"><slot name="eyebrow" /></p>
         <h2 :id="heading">{{ title }}</h2>
       </div>
-      <button class="ghost icon-button side-panel-close" type="button" aria-label="Close panel" @click="emit('close')"><Icon name="close" /></button>
+      <div class="side-panel-head-actions">
+        <slot name="actions" />
+        <button class="ghost icon-button side-panel-close" type="button" aria-label="Close panel" @click="emit('close')"><Icon name="close" /></button>
+      </div>
     </header>
     <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
     <div class="side-panel-body" :class="{ 'pinned-body': !scroll }"><slot /></div>

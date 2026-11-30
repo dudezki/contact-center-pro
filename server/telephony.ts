@@ -112,6 +112,7 @@ export async function saveTelephony(db: Client, tenant: string, actor: Actor, ke
     let value = typeof raw === 'string' ? raw.trim() : '';
     if (raw !== undefined && typeof raw !== 'string') reject(400, `invalid_${field.key}`);
     if (field.secret && !value) value = previous[field.key] ?? '';
+    if (name === 'vapi' && field.key === 'webhookSecret' && !value) value = randomBytes(32).toString('hex');
     if (!value) { if (field.required) reject(400, `${field.key}_required`); continue; }
     if (value.length > (field.max ?? 200) || /[\s\x00-\x1f]/.test(value) || (field.pattern && !field.pattern.test(value))) reject(400, `invalid_${field.key}`);
     if (name === 'livekit' && field.key === 'url') value = await endpointUrl(liveKitBase(value));
@@ -163,6 +164,13 @@ async function credentials(db: Client, tenant: string, name: TelephonyProvider):
 // service minting LiveKit tokens). The caller has already decided this workspace may use them.
 export async function providerCredentials(db: Client, tenant: string, key: string) {
   return isTelephonyProvider(key) ? credentials(db, tenant, key) : undefined;
+}
+
+// The workspace's webhook URL for one provider, as the settings view shows it. Runs under the control role.
+export async function providerWebhookUrl(db: Client, tenant: string, key: TelephonyProvider, origin: string) {
+  const { rows: [row] } = await db.query('SELECT webhook_token FROM dashboard.telephony_connections WHERE tenant_id = $1 AND provider = $2', [tenant, key]);
+  if (!row || !secretStorage()) return undefined;
+  try { return origin + webhookPath(open(row.webhook_token, tokenContext(tenant, key))); } catch { return undefined; }
 }
 
 // ---- Connection test and number sync (these call the provider, so no transaction is held while waiting) ----

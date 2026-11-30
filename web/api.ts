@@ -51,10 +51,12 @@ export type CampaignDetail = {
 export type CampaignVoice = {
   agentId: string | null; gatekeeper: { id: string; name: string; slug: string } | null;
   options: { id: string; name: string; slug: string; active: boolean }[]; phoneTest: boolean; trunk: boolean; backend: string;
+  simulationProvider: 'livekit' | 'vapi';
 };
 export type VoiceDirection = 'inbound' | 'outbound' | 'both';
 // The standard voice agent profile, cc.voice-agent/v1 (server/voice-profile.ts).
 export type VoiceProfile = {
+  talkProvider: 'workspace' | 'livekit' | 'vapi';
   schema: 'cc.voice-agent/v1'; identity: { name: string; role: string }; language: string; tone: CampaignSetup['personaTone'];
   disclosure: string; inbound: { greeting: string }; outbound: { opening: string; voicemail: 'hang_up' | 'leave_message'; voicemailMessage: string };
   goal: string; instructions: string; knowledge: string; guardrails: string; handoff: string; closing: string;
@@ -62,13 +64,15 @@ export type VoiceProfile = {
 };
 export type CompiledVoiceAgent = { name: string; instructions: string; greeting: string; maxCallSeconds: number };
 export type AgentVoiceView = {
+  adapters?: { vapi: boolean; livekit: 'workspace' | 'platform' | null };
   direction: VoiceDirection | null; profile: VoiceProfile; version: number; gatekeeper: boolean;
   campaigns: { id: string; slug: string; name: string; direction: 'inbound' | 'outbound' }[];
   preview: { inbound: CompiledVoiceAgent; outbound: CompiledVoiceAgent };
-  defaults: { stt: string; llm: string; tts: string; voice: string }; ready: boolean; backend: string;
+  defaults: { stt: string; llm: string; tts: string; voice: string }; ready: boolean; backend: string; vapiBridge: boolean;
 };
 export type VoiceSettingsView = {
   backend: string; inboundAgentId: string | null; outboundTrunk: string | null; liveKit: boolean; ready: boolean; agentName: string;
+  vapiBridge: boolean;
   liveKitSource: 'workspace' | 'platform' | null;
   worker: { agentName: string | null; credential: boolean; hint: string | null; seenAt: string | null; workspaceId: string; image: string };
   backends: { key: string; label: string; supported: boolean; detail: string }[];
@@ -144,7 +148,7 @@ export type AiAgent = {
   canDelegate: boolean; models: AgentModel[]; active: boolean; version: number; updatedAt: string;
   yourTools: string[]; usage?: { runs: number; tokens: number };
   // Phone calls: the saved voice direction (null when voice is off) and whether it is the workspace Gatekeeper.
-  voice: { direction: 'inbound' | 'outbound' | 'both' | null; gatekeeper: boolean };
+  voice: { direction: 'inbound' | 'outbound' | 'both' | null; gatekeeper: boolean; vapiAssistantName: string | null };
 };
 export type AiLayerView = {
   canManage: boolean;
@@ -265,13 +269,13 @@ const messages: Record<string,string> = {
   too_many_test_calls: 'You already have two test calls open. Hang up one first.',
   too_many_phone_tests: 'You have used today’s ten phone test calls. Try again tomorrow or use the browser test.',
   voice_backend_unsupported: 'That voice backend has no adapter yet. Use LiveKit for now.',
+  vapi_webhook_needs_public_origin: 'Vapi needs a public HTTPS callback. Configure VAPI_WEBHOOK_ORIGIN for this server, then try again.',
   vapi_not_connected: 'Connect Vapi first: Settings → Integrations → Telephony, Vapi row (private API key and webhook secret).',
   vapi_auth_failed: 'Vapi refused the private API key. Check it in Settings → Integrations → Telephony.',
   vapi_unreachable: 'Vapi did not answer. Try again in a moment.',
   vapi_failed: 'Vapi could not do that. Check the assistant and number in your Vapi dashboard, then try again.',
   vapi_assistant_not_found: 'That assistant is not in your Vapi account any more. Pick another one.',
   invalid_vapi_assistant: 'Pick an assistant from the list.',
-  invalid_vapi_override: 'Pick how the voice profile applies.',
   invalid_vapi_number: 'Pick one of your synced Vapi numbers.',
   vapi_assistant_missing: 'This campaign’s voice agent has no linked Vapi assistant. Link one on its AI Layer page (Voice).',
   vapi_number_missing: 'No Vapi number to call from. Assign one to this campaign, or pick a default in Telephony → Voice calls.',
@@ -435,4 +439,49 @@ export async function api<T>(path: string, method = 'GET', body = {}, signal?: A
     throw new ApiError(response.status, code);
   }
   return response.json() as Promise<T>;
+}
+
+export type TextStreamEvent = { type: 'text'; text: string } | { type: 'discard' };
+type StreamEvent = TextStreamEvent | { type: 'done'; result: unknown } | { type: 'error'; code?: string; status?: number };
+
+export async function streamApi<T>(path: string, body: Record<string, unknown>, signal: AbortSignal,
+  onEvent: (event: TextStreamEvent) => void | Promise<void>): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson', 'X-Dashboard-Action': '1' },
+    body: JSON.stringify(body)
+  });
+  if (!response.ok) {
+    const { code } = await response.json().catch(() => ({ code: '' }));
+    throw new ApiError(response.status, code);
+  }
+  const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader();
+  if (!reader) throw new ApiError(502, 'assistant_failed');
+  let buffer = '';
+  let result: T | undefined;
+  let completed = false;
+  const consume = async (line: string) => {
+    if (!line.trim()) return;
+    let event: StreamEvent;
+    try { event = JSON.parse(line) as StreamEvent; } catch { throw new ApiError(502, 'assistant_failed'); }
+    if (event.type === 'text' && typeof event.text === 'string') await onEvent(event);
+    else if (event.type === 'discard') await onEvent(event);
+    else if (event.type === 'done') { result = event.result as T; completed = true; }
+    else if (event.type === 'error') throw new ApiError(event.status ?? 500, event.code ?? 'assistant_failed');
+    else throw new ApiError(502, 'assistant_failed');
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += value;
+    let end = buffer.indexOf('\n');
+    while (end >= 0) {
+      await consume(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      end = buffer.indexOf('\n');
+    }
+  }
+  await consume(buffer);
+  if (!completed || result === undefined) throw new ApiError(502, 'assistant_failed');
+  return result;
 }

@@ -11,7 +11,9 @@ export type AgentConfig = {
   direction?: 'inbound' | 'outbound';
   models: { stt: string; llm: string; tts: string; voice: string; language: string };
 };
-type Started = { sessionId: string; sessionToken: string; agent: AgentConfig };
+type Started = { sessionId: string; sessionToken: string; agent: AgentConfig; handoff?: undefined }
+  // The app dialed the workspace's Vapi assistant into this room (server/vapi-bridge.ts): leave it to that assistant.
+  | { sessionId: string; handoff: 'vapi'; sessionToken?: undefined; agent?: undefined };
 type Line = { type: 'line'; speaker: 'caller' | 'agent'; text: string };
 type End = { type: 'end'; reason: string };
 
@@ -21,13 +23,13 @@ const secret = process.env.VOICE_AGENT_SECRET ?? '';
 // AI Layer generated for that workspace, and the app only lets this worker answer that workspace's calls.
 const workspace = process.env.CC_WORKSPACE_ID ?? '';
 
-async function post<T>(path: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
+async function post<T>(path: string, body: unknown, headers: Record<string, string> = {}, timeoutMs = 10_000): Promise<T> {
   if (!/^https?:\/\//.test(base) || secret.length < 32) throw new Error('worker_not_configured');
   const response = await fetch(`${base}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}`, ...(workspace ? { 'X-Voice-Workspace': workspace } : {}), ...headers },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const data = await response.json().catch(() => ({})) as T & { code?: string };
   if (!response.ok) throw new Error(data.code ?? `http_${response.status}`);
@@ -39,7 +41,7 @@ export const api = {
   ping: () => post<{ ok: boolean }>('/api/voice/worker/ping', {}),
 
   start: (body: { voiceToken: string; room: string } | { dialedNumber: string; callerNumber: string; room: string }) =>
-    post<Started>('/api/voice/worker/sessions', body),
+    post<Started>('/api/voice/worker/sessions', body, {}, 25_000),
 
   // Lines are sent in order, a few at a time. The end of the call is sent once, after any lines still queued.
   events(sessionId: string, sessionToken: string) {

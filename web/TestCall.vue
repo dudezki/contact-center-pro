@@ -3,44 +3,84 @@
 // an AI Layer agent's simulator. The server checks who may test, then returns a LiveKit room token that also
 // dispatches the voice agent worker (server/voice.ts, agent/). Audio goes browser ↔ LiveKit ↔ agent; nothing passes
 // through our API. The agent reads the saved setup when it picks up, so unsaved edits are not part of the call.
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import { api, ApiError } from './api';
 import type { Room } from 'livekit-client';
+import type Vapi from '@vapi-ai/web';
 
-const props = withDefaults(defineProps<{ endpoint: string; body?: Record<string, unknown>; unsaved: boolean; agent: string; title?: string; intro?: string }>(),
-  { body: () => ({}), title: 'Test call', intro: '' });
+const props = withDefaults(defineProps<{ endpoint: string; body?: Record<string, unknown>; unsaved: boolean; agent: string; title?: string; intro?: string; controlsAtBottom?: boolean;
+  startRequest?: number; hideStartControl?: boolean; hideTranscript?: boolean }>(),
+  { body: () => ({}), title: 'Test call', intro: '', controlsAtBottom: false, startRequest: 0, hideStartControl: false, hideTranscript: false });
 
 type Line = { id: string; speaker: 'caller' | 'agent'; text: string };
 type Phase = 'idle' | 'connecting' | 'waiting' | 'live' | 'ended';
+const emit = defineEmits<{ line: [line: Line]; phase: [phase: Phase] }>();
 const phase = ref<Phase>('idle');
 const problem = ref('');
+let request: AbortController | undefined;
 const muted = ref(false);
 const agentState = ref('');
 const lines = ref<Line[]>([]);
 const log = ref<HTMLElement>();
 let room: Room | undefined;
+let vapi: Vapi | undefined;
 let pickup: number | undefined;
+let callId = '';
 
 const stateLabel = computed(() => ({ listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', initializing: 'Joining' } as Record<string, string>)[agentState.value] ?? 'On the call');
 const live = computed(() => ['connecting', 'waiting', 'live'].includes(phase.value));
 
+watch(phase, (value) => emit('phase', value), { immediate: true });
+watch(() => props.startRequest, (value) => { if (value > 0) void start(); }, { immediate: true });
+
 function upsert(id: string, speaker: Line['speaker'], text: string) {
-  const line = lines.value.find((item) => item.id === id);
-  if (line) line.text = text; else lines.value.push({ id, speaker, text });
+  const eventId = `${callId}:${id}`;
+  const line = lines.value.find((item) => item.id === eventId);
+  if (line) line.text = text; else lines.value.push({ id: eventId, speaker, text });
+  emit('line', { id: eventId, speaker, text });
   requestAnimationFrame(() => log.value?.lastElementChild?.scrollIntoView({ block: 'end', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
 }
 
 async function start() {
+  if (live.value) return;
+  callId = crypto.randomUUID();
   problem.value = '';
   lines.value = [];
   agentState.value = '';
   phase.value = 'connecting';
   try {
-    const [{ Room, RoomEvent, Track }, grant] = await Promise.all([
-      import('livekit-client'),
-      api<{ url: string; token: string }>(props.endpoint, 'POST', props.body),
-    ]);
+    const controller = new AbortController();
+    request = controller;
+    const grant = await api<{ url: string; token: string; provider?: undefined } | { provider: 'vapi'; url: string; callToken?: string }>(
+      props.endpoint, 'POST', props.body, controller.signal);
+    if (controller.signal.aborted) return;
+    if (grant.provider === 'vapi') {
+      const sdk = (await import('@vapi-ai/web')).default;
+      // Vapi publishes a CommonJS default; bundled imports can retain that wrapper.
+      const VapiClient = typeof sdk === 'function' ? sdk : (sdk as { default: typeof sdk }).default;
+      if (controller.signal.aborted) return;
+      // The server has already created the call. Reconnect only joins its audio.
+      const client = new VapiClient('', undefined, { avoidEval: true });
+      vapi = client;
+      client.on('call-start', () => { if (vapi === client) phase.value = 'live'; });
+      client.on('call-end', () => { if (vapi === client) { vapi = undefined; phase.value = 'ended'; cleanup(); } });
+      client.on('error', () => {
+        if (vapi !== client) return;
+        problem.value = 'Vapi could not connect the audio. Check microphone access and try again.';
+      });
+      client.on('message', (message) => {
+        if (vapi !== client || message.type !== 'transcript' || message.transcriptType !== 'final' || typeof message.transcript !== 'string') return;
+        upsert(crypto.randomUUID(), message.role === 'user' ? 'caller' : 'agent', message.transcript);
+      });
+      await client.reconnect({ webCallUrl: grant.url, artifactPlan: { videoRecordingEnabled: false },
+        transport: grant.callToken ? { callToken: grant.callToken } : undefined }, { clientSideNoiseCancellationEnabled: false });
+      if (controller.signal.aborted || vapi !== client) { await client.stop().catch(() => {}); return; }
+      if (phase.value === 'connecting') phase.value = 'live';
+      return;
+    }
+    const { Room, RoomEvent, Track } = await import('livekit-client');
+    if (controller.signal.aborted) return;
     room = new Room();
     room.on(RoomEvent.TrackSubscribed, (track) => {
       if (track.kind !== Track.Kind.Audio) return;
@@ -72,6 +112,7 @@ async function start() {
       void hangUp();
     }, 25_000);
   } catch (reason) {
+    if (request?.signal.aborted) return;
     problem.value = reason instanceof ApiError ? reason.message
       : (reason as Error)?.name === 'NotAllowedError' ? 'Allow microphone access to talk to the agent.' : 'Could not start the test call. Try again.';
     await hangUp();
@@ -80,9 +121,10 @@ async function start() {
 }
 
 async function toggleMute() {
-  if (!room) return;
+  if (!room && !vapi) return;
   muted.value = !muted.value;
-  await room.localParticipant.setMicrophoneEnabled(!muted.value);
+  if (vapi) vapi.setMuted(muted.value);
+  else await room?.localParticipant.setMicrophoneEnabled(!muted.value);
 }
 
 function cleanup() {
@@ -91,10 +133,13 @@ function cleanup() {
 }
 
 async function hangUp() {
+  request?.abort();
   const current = room;
+  const direct = vapi;
   room = undefined;
+  vapi = undefined;
   if (live.value) phase.value = 'ended';
-  await current?.disconnect().catch(() => {});
+  await Promise.all([current?.disconnect().catch(() => {}), direct?.stop().catch(() => {})]);
   cleanup();
 }
 
@@ -102,29 +147,38 @@ onBeforeUnmount(() => { void hangUp(); });
 </script>
 
 <template>
-  <section class="test-call" aria-labelledby="test-call-title">
+  <section class="test-call" :class="{ 'test-call-bottom-controls': controlsAtBottom }" aria-labelledby="test-call-title">
     <div class="test-call-head">
       <div>
         <h3 id="test-call-title"><span v-if="live" class="live-dot" :class="{ off: phase !== 'live' }" aria-hidden="true"></span>{{ title }}</h3>
         <p class="hint">{{ phase === 'live' ? `${agent} · ${stateLabel}` : phase === 'waiting' ? 'Waiting for the agent to pick up…'
           : phase === 'connecting' ? 'Connecting…' : intro || `Talk to ${agent} from your browser, using the saved setup.` }}</p>
       </div>
-      <div class="test-call-actions">
+      <div v-if="!controlsAtBottom" class="test-call-actions">
         <template v-if="live">
           <button type="button" class="ghost small" :aria-pressed="muted" :disabled="phase === 'connecting'" @click="toggleMute">{{ muted ? 'Unmute' : 'Mute' }}</button>
           <button type="button" class="barge small" @click="hangUp"><Icon name="out" />Hang up</button>
         </template>
-        <button v-else type="button" class="primary small" :disabled="unsaved" @click="start">{{ phase === 'ended' ? 'Call again' : 'Start test call' }}</button>
+        <button v-else-if="!hideStartControl" type="button" class="primary small" :disabled="unsaved" @click="start">{{ phase === 'ended' ? 'Call again' : 'Start test call' }}</button>
       </div>
     </div>
     <p v-if="unsaved && !live" class="hint warn">Save the setup first: the agent uses the saved version.</p>
     <p v-if="problem" class="hint warn" role="alert">{{ problem }}</p>
-    <ol v-if="lines.length" ref="log" class="test-call-log barge-transcript" aria-live="polite" aria-label="Transcript">
+    <ol v-if="lines.length && !hideTranscript" ref="log" class="test-call-log barge-transcript" aria-live="polite" aria-label="Transcript">
       <li v-for="line in lines" :key="line.id" :class="'line-' + line.speaker">
         <p class="line-who">{{ line.speaker === 'agent' ? agent : 'You' }}</p>
         <p class="line-text">{{ line.text }}</p>
       </li>
     </ol>
-    <p v-else-if="phase === 'live'" class="hint">Say hello. The transcript appears here as you talk.</p>
+    <p v-else-if="phase === 'live' && !hideTranscript" class="hint">Say hello. The transcript appears here as you talk.</p>
+    <footer v-if="controlsAtBottom" class="test-call-footer">
+      <div class="test-call-actions">
+        <template v-if="live">
+          <button type="button" class="ghost small" :aria-pressed="muted" :disabled="phase === 'connecting'" @click="toggleMute">{{ muted ? 'Unmute' : 'Mute' }}</button>
+          <button type="button" class="barge small" @click="hangUp"><Icon name="out" />Hang up</button>
+        </template>
+        <button v-else-if="!hideStartControl" type="button" class="primary small" :disabled="unsaved" @click="start">{{ phase === 'ended' ? 'Call again' : 'Start test call' }}</button>
+      </div>
+    </footer>
   </section>
 </template>

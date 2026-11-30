@@ -1,8 +1,5 @@
-// The standard voice agent profile (docs/15-voice-agent.md). An AI Layer agent that takes calls keeps one
-// provider-neutral document, `cc.voice-agent/v1`, instead of free-form persona text. It says who the agent is, how
-// it opens a call in each direction, what it may and may not do, and when to hand off. Each voice backend adapter
-// (server/voice-backends.ts) receives the same compiled result, so moving from LiveKit to another provider does not
-// change the profile.
+// The voice-specific controls for an AI Layer agent, stored as `cc.voice-agent/v1`. Behavioral instructions live on
+// the AI Layer agent itself and are compiled with this profile, so every voice backend uses the same source.
 import { reject } from './db.ts';
 import type { CampaignSetup } from './campaigns.ts';
 
@@ -13,7 +10,10 @@ export type CallDirection = 'inbound' | 'outbound';
 export const tones = ['professional', 'friendly', 'consultative', 'direct', 'empathetic'] as const;
 export const voicemailModes = ['hang_up', 'leave_message'] as const;
 
+export const talkProviders = ['workspace', 'livekit', 'vapi'] as const;
+
 export type VoiceProfile = {
+  talkProvider: typeof talkProviders[number];
   schema: typeof PROFILE_SCHEMA;
   identity: { name: string; role: string };
   language: string;
@@ -22,13 +22,6 @@ export type VoiceProfile = {
   disclosure: string;
   inbound: { greeting: string };
   outbound: { opening: string; voicemail: typeof voicemailModes[number]; voicemailMessage: string };
-  goal: string;
-  instructions: string;
-  // Facts the agent may state: hours, services, policies. Anything else it must not invent.
-  knowledge: string;
-  guardrails: string;
-  handoff: string;
-  closing: string;
   limits: { maxCallMinutes: number };
   // LiveKit Inference style names (provider/model). Null uses the deployment's defaults (VOICE_*_MODEL).
   models: { stt: string | null; llm: string | null; tts: string | null; voice: string | null };
@@ -37,23 +30,17 @@ export type VoiceProfile = {
 export function defaultProfile(name = 'Ava', role = 'the front desk that answers every inbound call'): VoiceProfile {
   return {
     schema: PROFILE_SCHEMA,
+    talkProvider: 'workspace',
     identity: { name, role },
     language: 'English',
     tone: 'friendly',
     disclosure: '',
     inbound: { greeting: '' },
     outbound: { opening: '', voicemail: 'hang_up', voicemailMessage: '' },
-    goal: 'Find out why the person is calling, answer simple questions, and route or hand off everything else.',
-    instructions: '',
-    knowledge: '',
-    guardrails: '',
-    handoff: '',
-    closing: '',
     limits: { maxCallMinutes: 10 },
     models: { stt: null, llm: null, tts: null, voice: null },
   };
 }
-
 const field = (value: unknown, name: string, max: number) => {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string' || value.length > max) return reject(400, `invalid_voice_${name}`);
@@ -85,6 +72,7 @@ export function parseProfile(input: unknown): VoiceProfile {
   if (voice !== undefined && voice !== null && voice !== '' && (typeof voice !== 'string' || !/^[\w-]{1,80}$/.test(voice))) reject(400, 'invalid_voice_voice');
   return {
     schema: PROFILE_SCHEMA,
+    talkProvider: pick(body.talkProvider, talkProviders, 'workspace', 'talk_provider'),
     identity: { name, role: field(identity.role, 'role', 200) },
     language: field(body.language, 'language', 40) || 'English',
     tone: pick(body.tone, tones, 'friendly', 'tone'),
@@ -95,12 +83,6 @@ export function parseProfile(input: unknown): VoiceProfile {
       voicemail: pick(outbound.voicemail, voicemailModes, 'hang_up', 'voicemail'),
       voicemailMessage: field(outbound.voicemailMessage, 'voicemail_message', 600),
     },
-    goal: field(body.goal, 'goal', 600),
-    instructions: field(body.instructions, 'instructions', 6000),
-    knowledge: field(body.knowledge, 'knowledge', 8000),
-    guardrails: field(body.guardrails, 'guardrails', 3000),
-    handoff: field(body.handoff, 'handoff', 1000),
-    closing: field(body.closing, 'closing', 600),
     limits: { maxCallMinutes: minutes as number },
     models: { stt: modelName(models.stt, 'stt'), llm: modelName(models.llm, 'llm'), tts: modelName(models.tts, 'tts'), voice: (voice as string) || null },
   };
@@ -147,23 +129,19 @@ export type CompiledAgent = {
 };
 
 // The profile as one set of instructions and an opening line for a call in one direction.
-export function compileProfile(profile: VoiceProfile, direction: CallDirection, workspace: string, campaign?: { name: string; setup: CampaignSetup }): CompiledAgent {
+export function compileProfile(profile: VoiceProfile, instructions: string, direction: CallDirection, workspace: string, campaign?: { name: string; setup: CampaignSetup }): CompiledAgent {
   const { name, role } = profile.identity;
   const inbound = direction === 'inbound';
   const parts = [
     `You are ${name}${role ? `, ${role}` : ''}, a voice agent for ${workspace}. You are ${inbound ? 'answering an inbound phone call' : 'placing an outbound phone call'}.`,
     `Speak ${profile.language} in a ${profile.tone} tone. This is a live phone call: keep each reply to one or two short sentences, ask one question at a time, and never use lists, markdown, emoji or read out links.`,
-    profile.goal && `Goal of the call: ${profile.goal}`,
-    profile.instructions && `How to behave:\n${profile.instructions}`,
-    profile.knowledge && `What you know (state only these facts):\n${profile.knowledge}`,
+    instructions && `Instructions:\n${instructions}`,
     !inbound && 'You called them. If they say it is a bad time, offer to call back later and end politely. If they ask not to be called again, apologise, confirm they will not be called again, and end the call.',
     !inbound && (profile.outbound.voicemail === 'leave_message' && profile.outbound.voicemailMessage
       ? `If you reach voicemail, leave this message once and end the call: ${profile.outbound.voicemailMessage}`
       : 'If you reach voicemail or an answering machine, end the call without leaving a message.'),
     campaign && campaignContext(campaign.setup, campaign.name),
-    profile.guardrails && `Guardrails, never break these:\n${profile.guardrails}`,
-    `When to hand off to a person: ${profile.handoff || 'the caller asks for a person, is upset, or needs something you cannot do'}. You cannot transfer the call yet, so say a team member will follow up, confirm the best way to reach them, and end politely.`,
-    profile.closing && `How to close: ${profile.closing}`,
+    'When the caller asks for a person, is upset, or needs something you cannot do, say a team member will follow up, confirm the best way to reach them, and end politely.',
     'Never invent prices, policies, account details or promises that are not in these instructions. If you do not know, say so and offer a follow-up.',
   ];
   const first = inbound
@@ -171,7 +149,7 @@ export function compileProfile(profile: VoiceProfile, direction: CallDirection, 
     : profile.outbound.opening || `Hi, this is ${name} calling from ${workspace}. Do you have a minute?`;
   return {
     name,
-    instructions: parts.filter(Boolean).join('\n\n').slice(0, 24_000),
+    instructions: parts.filter(Boolean).join('\n\n').slice(0, 40_000),
     greeting: [profile.disclosure, first].filter(Boolean).join(' ').slice(0, 1200),
     speaksFirst: true,
     maxCallSeconds: profile.limits.maxCallMinutes * 60,
@@ -179,21 +157,4 @@ export function compileProfile(profile: VoiceProfile, direction: CallDirection, 
     voicemail: profile.outbound.voicemail,
     voicemailMessage: profile.outbound.voicemailMessage,
   };
-}
-
-// What our profile adds on top of an assistant built elsewhere (a linked Vapi assistant in "append" mode): the call's
-// goal, our instructions and facts, the campaign context, guardrails and hand-off. It leaves out who the agent is,
-// its tone and the phone-call style rules, which the assistant's own prompt already sets.
-export function compileAddendum(profile: VoiceProfile, direction: CallDirection, workspace: string, campaign?: { name: string; setup: CampaignSetup }) {
-  const parts = [
-    `Context from ${workspace}'s contact center for this ${direction} call. Follow it together with your own instructions; where they conflict, these guardrails win.`,
-    profile.goal && `Goal of the call: ${profile.goal}`,
-    profile.instructions && `How to behave:\n${profile.instructions}`,
-    profile.knowledge && `What you know (state only these facts):\n${profile.knowledge}`,
-    campaign && campaignContext(campaign.setup, campaign.name),
-    profile.guardrails && `Guardrails, never break these:\n${profile.guardrails}`,
-    profile.handoff && `When to hand off to a person: ${profile.handoff}`,
-    profile.closing && `How to close: ${profile.closing}`,
-  ];
-  return parts.filter(Boolean).join('\n\n').slice(0, 12_000);
 }

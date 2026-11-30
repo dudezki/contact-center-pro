@@ -20,6 +20,7 @@ import { bargeView, publishBarges, publishFloor } from './callcenter.ts';
 import { agentEvent, MAX_AGENTS, todayUsage, type AgentModel } from './agents.ts';
 import { agentProvider, assistantConfig, type AssistantConfig } from './integrations.ts';
 import { ProviderError, startChat, type Turn } from './llm.ts';
+import { createActivity } from './activity.ts';
 import { agentName, backendAccess, backends, bargeGrant, browserGrant, DEFAULT_WORKER_NAME, dialOut, liveKitFor, supportedBackend, workerImage } from './voice-backends.ts';
 import { compileProfile, covers, defaultProfile, directions, parseProfile, readProfile, tones, voicemailModes,
   type CallDirection, type VoiceDirection, type VoiceProfile } from './voice-profile.ts';
@@ -37,8 +38,9 @@ const secret = () => {
 
 // ---- Signed tokens --------------------------------------------------------------------------------------------
 // v1.<base64url JSON claims>.<base64url HMAC-SHA256 over "v1.<claims>">. Short-lived, and each kind is only
-// accepted where it belongs, so a start token cannot post events and a session token cannot start a call.
-type Claims = { kind: 'start' | 'session'; tenant: string; session: string; exp: number };
+// accepted where it belongs, so a start token cannot post events and a session token cannot start a call. A bridge
+// token travels to Vapi in a SIP header when a Vapi assistant is dialed into a LiveKit room (server/vapi-bridge.ts).
+type Claims = { kind: 'start' | 'session' | 'bridge'; tenant: string; session: string; exp: number };
 
 export function signToken(claims: Claims, key = secret()) {
   if (!key) return reject(503, 'voice_not_configured');
@@ -88,6 +90,12 @@ async function workerScope(req: IncomingMessage): Promise<string | null> {
   return workspace;
 }
 
+// ---- Vapi in LiveKit rooms -------------------------------------------------------------------------------------
+// server/vapi-bridge.ts registers the dialer, so this module does not import it (it imports this one).
+export type BridgeCall = { tenant: string; session: string; room: string; maxSeconds: number };
+let bridgeDialer: ((call: BridgeCall) => Promise<boolean>) | undefined;
+export function useBridgeDialer(dial: typeof bridgeDialer) { bridgeDialer = dial; }
+
 // ---- What the agent says ----------------------------------------------------------------------------------------
 const languages: Record<string, string> = {
   english: 'en', spanish: 'es', french: 'fr', german: 'de', portuguese: 'pt', italian: 'it', dutch: 'nl',
@@ -111,34 +119,37 @@ export function voiceModels(language: string, own: Partial<VoiceProfile['models'
   };
 }
 
-// A campaign without an AI Layer voice agent still speaks: its Setup tab's persona becomes a standard profile, and
-// the rest of the Setup tab is the campaign context, exactly as for an AI Layer agent.
-export function profileFromSetup(setup: CampaignSetup): VoiceProfile {
+// A campaign without an AI Layer voice agent uses its own persona instructions and call-specific setup.
+export function profileFromSetup(setup: CampaignSetup): { profile: VoiceProfile; instructions: string } {
   const profile = defaultProfile(setup.personaName || 'the assistant', '');
   return {
-    ...profile, language: setup.personaLanguage || 'English', tone: setup.personaTone, disclosure: setup.disclosure,
-    inbound: { greeting: setup.opening }, outbound: { ...profile.outbound, opening: setup.opening },
-    goal: '', instructions: setup.personaInstructions,
+    profile: {
+      ...profile, language: setup.personaLanguage || 'English', tone: setup.personaTone, disclosure: setup.disclosure,
+      inbound: { greeting: setup.opening }, outbound: { ...profile.outbound, opening: setup.opening },
+    },
+    instructions: setup.personaInstructions,
   };
 }
 
 // ---- Who takes a call -------------------------------------------------------------------------------------------
-type VoiceAgentRow = { id: string; name: string; slug: string; direction: VoiceDirection | null; profile: unknown; active: boolean };
+type VoiceAgentRow = { id: string; name: string; slug: string; direction: VoiceDirection | null; profile: unknown; active: boolean; instructions: string };
 
 export async function voiceAgent(db: Client, tenant: string, id: string | null | undefined): Promise<VoiceAgentRow | undefined> {
   if (!id) return undefined;
-  const { rows: [row] } = await db.query(`SELECT id, name, slug, voice_direction AS direction, voice_profile AS profile, active
+  const { rows: [row] } = await db.query(`SELECT id, name, slug, voice_direction AS direction, voice_profile AS profile, active, instructions
     FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2`, [tenant, id]);
   return row;
 }
 
 export async function settingsRow(db: Client, tenant: string) {
   const { rows: [row] } = await db.query(`SELECT backend, inbound_agent_id AS "inboundAgentId", outbound_trunk AS "outboundTrunk",
-      agent_name AS "agentName", worker_secret_hint AS "workerHint", worker_seen_at AS "workerSeenAt", vapi_number_id AS "vapiNumberId"
+      agent_name AS "agentName", worker_secret_hint AS "workerHint", worker_seen_at AS "workerSeenAt", vapi_number_id AS "vapiNumberId",
+      vapi_bridge_number AS "vapiBridgeNumber", vapi_bridge_uri AS "vapiBridgeUri", vapi_bridge_trunk AS "vapiBridgeTrunk"
     FROM dashboard.voice_settings WHERE tenant_id = $1`, [tenant]);
-  return (row ?? { backend: 'livekit', inboundAgentId: null, outboundTrunk: null, agentName: null, workerHint: null, workerSeenAt: null, vapiNumberId: null }) as {
+  return (row ?? { backend: 'livekit', inboundAgentId: null, outboundTrunk: null, agentName: null, workerHint: null, workerSeenAt: null, vapiNumberId: null,
+    vapiBridgeNumber: null, vapiBridgeUri: null, vapiBridgeTrunk: null }) as {
     backend: string; inboundAgentId: string | null; outboundTrunk: string | null; agentName: string | null; workerHint: string | null; workerSeenAt: string | null;
-    vapiNumberId: string | null };
+    vapiNumberId: string | null; vapiBridgeNumber: string | null; vapiBridgeUri: string | null; vapiBridgeTrunk: string | null };
 }
 
 // The agent for a call: the one the session names (an AI Layer test), else the campaign's own, else the
@@ -182,7 +193,7 @@ async function openBrowserSession(db: Client, tenant: string, actor: Actor, valu
 
 // ---- Browser test call from a campaign --------------------------------------------------------------------------
 // A campaign's manager (or an admin) talks to the agent that takes this campaign's calls, in the campaign's direction.
-export async function startTestCall(db: Client, tenant: string, actor: Actor, id: string, correlation: string) {
+export async function startTestCall(db: Client, tenant: string, actor: Actor, id: string, correlation: string, forceLiveKit = false) {
   const workspace = await context(db, tenant, actor.id, 'campaign_manage');
   if (!secret()) reject(503, 'voice_not_configured');
   await enterTenant(db, tenant);
@@ -190,7 +201,7 @@ export async function startTestCall(db: Client, tenant: string, actor: Actor, id
   await editable(db, tenant, actor, workspace.role, id);
   const { rows: [campaign] } = await db.query('SELECT agent_mode, direction FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
   if (campaign.agent_mode === 'human') reject(409, 'campaign_has_no_ai');
-  return openBrowserSession(db, tenant, actor, { campaign: id, agent: null, direction: campaign.direction }, 'voice.test_call', correlation, settings);
+  return openBrowserSession(db, tenant, actor, { campaign: id, agent: null, direction: campaign.direction }, 'voice.test_call', correlation, forceLiveKit ? { ...settings, backend: 'livekit' } : settings);
 }
 
 // ---- Barge audio ------------------------------------------------------------------------------------------------
@@ -203,13 +214,13 @@ export async function bargeAudio(db: Client, tenant: string, actor: Actor, id: s
   if (!view.call.voice) reject(409, 'call_has_no_audio');
   await enterTenant(db, tenant);
   const settings = await settingsRow(db, tenant);
-  const { rows: [session] } = await db.query(`SELECT id, room FROM dashboard.voice_sessions
+  const { rows: [session] } = await db.query(`SELECT id, room, brain FROM dashboard.voice_sessions
     WHERE tenant_id = $1 AND call_id = $2 AND status = 'active' ORDER BY created_at DESC LIMIT 1`, [tenant, id]);
   if (!session) reject(409, 'call_has_no_audio');
   await enterControl(db);
   const access = await backendAccess(db, tenant, settings.backend, settings.agentName);
   await audit(db, actor.id, tenant, 'call.barge.audio', correlation, id);
-  return bargeGrant(access, session.room, `barge-${actor.id}`, actor.subject);
+  return { ...await bargeGrant(access, session.room, `barge-${actor.id}`, actor.subject), isolateMic: session.brain === 'vapi' };
 }
 
 // ---- Outbound test call to a phone ------------------------------------------------------------------------------
@@ -280,10 +291,12 @@ export async function voiceSettings(db: Client, tenant: string, actor: Actor) {
   await context(db, tenant, actor.id, 'ai_manage');
   const access = await liveKitFor(db, tenant);
   await enterTenant(db, tenant);
-  const { workerHint, workerSeenAt, agentName: ownAgent, ...settings } = await settingsRow(db, tenant);
+  const { workerHint, workerSeenAt, agentName: ownAgent, vapiBridgeNumber, vapiBridgeTrunk, vapiBridgeUri, ...settings } = await settingsRow(db, tenant);
   return {
     ...settings, backends, liveKit: !!access, liveKitSource: access?.source ?? null, ready: !!secret(),
     agentName: access?.source === 'workspace' ? ownAgent || DEFAULT_WORKER_NAME : agentName,
+    // Vapi assistants answer inside LiveKit rooms (server/vapi-bridge.ts) once this is set up.
+    vapiBridge: !!(vapiBridgeUri && vapiBridgeTrunk && vapiBridgeNumber),
     worker: { agentName: ownAgent, credential: !!workerHint, hint: workerHint, seenAt: workerSeenAt, workspaceId: tenant, image: workerImage },
     agents: await agentList(db, tenant),
   };
@@ -378,11 +391,23 @@ export async function agentVoice(db: Client, tenant: string, actor: Actor, id: s
   const settings = await settingsRow(db, tenant);
   const { rows: campaigns } = await db.query(`SELECT id, slug, name, direction FROM dashboard.campaigns WHERE tenant_id = $1 AND voice_agent_id = $2 ORDER BY name`, [tenant, id]);
   const profile = agent!.profile ? readProfile(agent!.profile, agent!.name) : defaultProfile(agent!.name.replace(/\s*\(.*\)$/, '').slice(0, 60) || 'Ava', '');
-  const compiled = (direction: CallDirection) => compileProfile(profile, direction, workspace.displayName);
+  const compiled = (direction: CallDirection) => compileProfile(profile, agent!.instructions, direction, workspace.displayName);
+  await enterControl(db);
+  let adapters: { vapi: boolean; livekit: 'workspace' | 'platform' | null };
+  try {
+    const livekit = await liveKitFor(db, tenant);
+    const { rows: [vapi] } = await db.query(`SELECT 1 FROM dashboard.telephony_connections
+      WHERE tenant_id = $1 AND provider = 'vapi' AND secret IS NOT NULL`, [tenant]);
+    adapters = { vapi: !!vapi, livekit: livekit?.source ?? null };
+  } finally {
+    await enterTenant(db, tenant);
+  }
+
   return {
-    direction: agent!.direction, profile, version: row.version as number, gatekeeper: settings.inboundAgentId === id, campaigns,
+    direction: agent!.direction, profile, adapters, version: row.version as number, gatekeeper: settings.inboundAgentId === id, campaigns,
     preview: { inbound: compiled('inbound'), outbound: compiled('outbound') }, defaults: voiceModels(profile.language),
     options: { tones, voicemail: voicemailModes, directions }, ready: !!secret(), backend: settings.backend,
+    vapiBridge: Boolean(settings.vapiBridgeUri && settings.vapiBridgeTrunk && settings.vapiBridgeNumber),
   };
 }
 
@@ -422,32 +447,53 @@ async function testableAgent(db: Client, tenant: string, id: string, direction: 
 
 // The simulator's voice mode: an admin talks to the agent from the browser, as a caller (inbound) or as the person
 // the agent rings (outbound). No campaign: the agent speaks from its own profile only.
-export async function startAgentTest(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+export async function startAgentTest(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string, forceLiveKit = false) {
   await context(db, tenant, actor.id, 'ai_manage');
   if (!secret()) reject(503, 'voice_not_configured');
   const direction = callDirection(body.direction);
   await enterTenant(db, tenant);
   await testableAgent(db, tenant, id, direction);
   const settings = await settingsRow(db, tenant);
-  return openBrowserSession(db, tenant, actor, { campaign: null, agent: id, direction }, 'voice.agent_test', correlation, settings);
+  return openBrowserSession(db, tenant, actor, { campaign: null, agent: id, direction }, 'voice.agent_test', correlation, forceLiveKit ? { ...settings, backend: 'livekit' } : settings);
 }
 
 // The simulator's text mode: the same compiled instructions, answered by the agent's own model (AI Layer) instead
 // of the voice pipeline. Cheap to run and needs no LiveKit. Usage counts toward the workspace's daily AI budget.
 const SIM_TURNS = 40;
-export async function simulateAgent(tenant: string, actor: Actor, id: string, body: Record<string, unknown>) {
+type SimulationStreamEvent = { type: 'text'; text: string } | { type: 'discard' };
+export async function simulateAgent(tenant: string, actor: Actor, id: string, body: Record<string, unknown>,
+  onStream?: (event: SimulationStreamEvent) => void) {
   const direction = callDirection(body.direction);
+  const campaignId = body.campaignId === undefined ? undefined : uuid(body.campaignId);
   const turns = (body.turns ?? []) as Turn[];
   if (!Array.isArray(turns) || turns.length > SIM_TURNS || !turns.every((turn) => turn && typeof turn === 'object' && (turn.role === 'user' || turn.role === 'assistant')
     && typeof turn.content === 'string' && turn.content.trim() && turn.content.length <= 2000)) reject(400, 'invalid_turns');
   const prepared = await transaction(async (db) => {
-    const workspace = await context(db, tenant, actor.id, 'ai_manage');
+    const workspace = await context(db, tenant, actor.id, campaignId ? 'campaign_manage' : 'ai_manage');
     await enterTenant(db, tenant);
+    let campaign: { name: string; setup: CampaignSetup } | undefined;
+    if (campaignId) {
+      await editable(db, tenant, actor, workspace.role, campaignId);
+      const { rows: [campaignRow] } = await db.query(`SELECT name, direction, agent_mode AS "agentMode", voice_agent_id AS "agentId"
+        FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2`, [tenant, campaignId]);
+      if (!campaignRow) reject(404, 'campaign_not_found');
+      if (campaignRow.agentMode === 'human') reject(409, 'campaign_has_no_ai');
+      const campaignDirection = callDirection(campaignRow.direction);
+      if (direction !== campaignDirection) reject(409, 'campaign_direction_mismatch');
+      const selected = campaignRow.agentId ? await voiceAgent(db, tenant, campaignRow.agentId) : undefined;
+      const usable = (candidate?: VoiceAgentRow) => candidate?.active && covers(candidate.direction, campaignDirection) ? candidate : undefined;
+      let effectiveAgent = usable(selected);
+      if (!effectiveAgent && campaignDirection === 'inbound') {
+        effectiveAgent = usable(await voiceAgent(db, tenant, (await settingsRow(db, tenant)).inboundAgentId));
+      }
+      if (effectiveAgent?.id !== id) reject(409, 'voice_agent_not_selected');
+      campaign = { name: campaignRow.name, setup: await readSetup(db, tenant, campaignId, new Map()) };
+    }
     const agent = await testableAgent(db, tenant, id, direction);
     const { rows: [row] } = await db.query('SELECT models FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2', [tenant, id]);
     const limits = await todayUsage(db, tenant);
     if (limits.used >= limits.cap) reject(429, 'ai_budget_exhausted');
-    const compiled = compileProfile(readProfile(agent.profile, agent.name), direction, workspace.displayName);
+    const compiled = compileProfile(readProfile(agent.profile, agent.name), agent.instructions, direction, workspace.displayName, campaign);
     const models = (row.models ?? []) as AgentModel[];
     await enterControl(db);
     let config: AssistantConfig | undefined;
@@ -457,7 +503,10 @@ export async function simulateAgent(tenant: string, actor: Actor, id: string, bo
   });
   const { compiled, config } = prepared;
   // The agent speaks first on every call; the opening line is the first turn.
-  if (!turns.length) return { reply: compiled.greeting, tokens: 0 };
+  if (!turns.length) {
+    onStream?.({ type: 'text', text: compiled.greeting });
+    return { reply: compiled.greeting, tokens: 0 };
+  }
   if (!config) reject(503, 'assistant_unavailable');
   const history = (turns as Turn[]).map((turn) => ({ role: turn.role, content: turn.content.trim() }));
   // Providers want the conversation to start with the other person, so the opening line moves into the prompt.
@@ -467,7 +516,10 @@ export async function simulateAgent(tenant: string, actor: Actor, id: string, bo
     stable: `${compiled.instructions}\n\nThis is a typed simulation of the phone call: reply exactly as you would speak, in plain sentences.`,
     person: `You opened the call by saying: "${compiled.greeting}"`,
   };
-  const chat = startChat(config!, prompt, [], history);
+  const activity = onStream ? createActivity((event) => {
+    if (event.type === 'text' || event.type === 'discard') onStream(event);
+  }) : undefined;
+  const chat = startChat(config!, prompt, [], history, activity);
   let step;
   try { step = await chat.next(true); } catch (error) {
     if (!(error instanceof ProviderError)) throw error;
@@ -497,12 +549,18 @@ export async function campaignVoice(db: Client, tenant: string, campaign: { id: 
   const settings = await settingsRow(db, tenant);
   const agents = (await agentList(db, tenant)).filter((agent) => covers(agent.direction, campaign.direction));
   const gatekeeper = campaign.direction === 'inbound' ? agents.find((agent) => agent.id === settings.inboundAgentId && agent.active) ?? null : null;
+  const selected = row?.id ? await voiceAgent(db, tenant, row.id) : undefined;
+  const effective = selected?.active && covers(selected.direction, campaign.direction)
+    ? selected
+    : gatekeeper ? await voiceAgent(db, tenant, gatekeeper.id) : undefined;
+  const talkProvider = effective ? readProfile(effective.profile, effective.name).talkProvider : 'workspace';
+  const simulationProvider = talkProvider === 'vapi' || (talkProvider === 'workspace' && settings.backend === 'vapi') ? 'vapi' : 'livekit';
   return {
     agentId: row?.id ?? null, gatekeeper: gatekeeper && { id: gatekeeper.id, name: gatekeeper.name, slug: gatekeeper.slug },
     options: agents.map(({ id, name, slug, active }) => ({ id, name, slug, active })),
     // `trunk`: a phone can be rung. On Vapi the campaign's (or the default) Vapi number places it, so no SIP trunk is needed.
     phoneTest: campaign.direction === 'outbound' && role === 'admin', trunk: settings.backend === 'vapi' || !!settings.outboundTrunk,
-    backend: settings.backend,
+    backend: settings.backend, simulationProvider,
   };
 }
 
@@ -602,7 +660,9 @@ export async function workerStart(body: Record<string, unknown>, scope: string |
     if (!agent && !info.campaign_id) reject(409, 'voice_agent_unavailable');
     const setup = info.campaign_id ? await readSetup(db, tenant, info.campaign_id, new Map()) : undefined;
     const campaign = setup ? { name: info.campaign_name as string, setup } : undefined;
-    const profile = agent ? readProfile(agent.profile, agent.name) : profileFromSetup(setup!);
+    const fallback = agent ? undefined : profileFromSetup(setup!);
+    const profile = agent ? readProfile(agent.profile, agent.name) : fallback!.profile;
+    const instructions = agent ? agent.instructions : fallback!.instructions;
     // The queue the call shows under: the campaign's, else the number's (a Gatekeeper call).
     const queue = (info.queue_id ?? numberQueue) as string | null;
     // A real or campaign test call shows on the floor as one of the workspace's AI agents: the campaign's own, else
@@ -619,11 +679,23 @@ export async function workerStart(body: Record<string, unknown>, scope: string |
     }
     await db.query(`UPDATE dashboard.voice_sessions SET status = 'active', started_at = now(), call_id = $3, agent_id = coalesce(agent_id, $4)
       WHERE tenant_id = $1 AND id = $2`, [tenant, session, call, agent?.id ?? null]);
+    // An agent linked to a Vapi assistant, in a workspace that set up the bridge: the assistant is dialed into this
+    // room instead (server/vapi-bridge.ts). The worker's answer below still goes back if the dial fails.
+    const settings = await settingsRow(db, tenant);
+    let bridge: BridgeCall | undefined;
+    if (agent && profile.talkProvider !== 'livekit' && settings.backend === 'livekit' && settings.vapiBridgeUri && settings.vapiBridgeTrunk && bridgeDialer) {
+      const { rowCount: linked } = await db.query(`SELECT 1 FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2 AND vapi_assistant_id IS NOT NULL`, [tenant, agent.id]);
+      if (linked) {
+        const { rows: [opened] } = await db.query(`UPDATE dashboard.voice_sessions SET brain = 'vapi', bridge_state = 'dialing' WHERE tenant_id = $1 AND id = $2 RETURNING room`, [tenant, session]);
+        bridge = { tenant, session, room: opened.room, maxSeconds: readProfile(agent.profile, agent.name).limits.maxCallMinutes * 60 };
+      }
+    }
     await enterControl(db);
     const { rows: [workspace] } = await db.query('SELECT display_name FROM dashboard.tenants WHERE id = $1', [tenant]);
     if (call) await publishFloor(db, tenant);
-    const compiled = compileProfile(profile, direction, workspace.display_name, campaign);
+    const compiled = compileProfile(profile, instructions, direction, workspace.display_name, campaign);
     return {
+      bridge,
       sessionId: session,
       sessionToken: signToken({ kind: 'session', tenant, session, exp: Date.now() + sessionTtl }),
       agent: {
@@ -707,8 +779,11 @@ export async function workerRequest(req: IncomingMessage, path: string, readBody
   if (req.method !== 'POST') return reject(404, 'route_not_found');
   if (path === '/api/voice/worker/ping') return workerPing(scope);
   if (path === '/api/voice/worker/sessions') {
-    const started = await workerStart(await readBody(), scope);
+    const { bridge, ...started } = await workerStart(await readBody(), scope);
     if (scope) await workerPing(scope);
+    // Handed to a Vapi assistant: the worker leaves the room without speaking and without ending the session, which
+    // Vapi's own reports finish. If the dial fails the session is back on the worker and it answers as usual.
+    if (bridge && bridgeDialer && await bridgeDialer(bridge)) return { sessionId: started.sessionId, handoff: 'vapi' };
     return started;
   }
   const events = /^\/api\/voice\/worker\/sessions\/([^/]+)\/events$/.exec(path);

@@ -1,9 +1,10 @@
 // A small Markdown subset for answers: paragraphs, lists, tables, bold and inline code.
 // Everything is escaped first, so the answer can never inject markup.
 const escape = (value: string) => value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-const inline = (value: string) => escape(value)
-  .replace(/`([^`]+)`/g, '<code>$1</code>')
-  .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+const inline = (value: string) => escape(value).replace(
+  /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/g,
+  (_, code, bold, italic) => code ? `<code>${code}</code>` : bold ? `<strong>${bold}</strong>` : `<em>${italic}</em>`,
+);
 export function render(markdown: string) {
   const out: string[] = [];
   const lines = markdown.replace(/\r/g, '').split('\n');
@@ -33,7 +34,9 @@ export function render(markdown: string) {
       index++;
     } else {
       const block: string[] = [];
-      while (index < lines.length && lines[index]!.trim() && !/^\s*([-*]|\d+[.)])\s+|^\s*\||^#{1,6}\s/.test(lines[index]!)) block.push(lines[index++]!);
+      do {
+        block.push(lines[index++]!);
+      } while (index < lines.length && lines[index]!.trim() && !/^\s*([-*]|\d+[.)])\s+|^\s*\||^#{1,6}\s/.test(lines[index]!));
       out.push(`<p>${block.map(inline).join('<br>')}</p>`);
     }
   }

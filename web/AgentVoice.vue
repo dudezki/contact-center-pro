@@ -33,6 +33,14 @@ const dirty = computed(() => !!view.value && (direction.value !== (view.value.di
 watch(dirty, (value) => emit('dirty', value));
 const takes = (call: 'inbound' | 'outbound') => direction.value === 'both' || direction.value === call;
 
+const activeProvider = computed(() => profile.value?.talkProvider === 'workspace' ? view.value?.backend : profile.value?.talkProvider);
+const talkProviders = computed<SelectOption[]>(() => [
+  { value: 'workspace', label: 'Workspace default' },
+  { value: 'livekit', label: 'LiveKit', detail: view.value?.adapters?.livekit === 'platform' ? 'Platform connection' : view.value?.adapters?.livekit ? 'Connected' : 'Connect in Telephony', disabled: !view.value?.adapters?.livekit },
+  { value: 'vapi', label: 'Vapi', detail: view.value?.adapters?.vapi ? 'Connected' : 'Connect in Telephony', disabled: !view.value?.adapters?.vapi },
+  { value: 'foundry', label: 'Microsoft Foundry Live Voice', detail: 'Adapter required', disabled: true },
+  { value: 'google', label: 'Google Live Voice', detail: 'Adapter required', disabled: true },
+]);
 const directionOptions: SelectOption[] = [
   { value: '', label: 'Off', detail: 'Does not take calls' },
   { value: 'inbound', label: 'Inbound', detail: 'Answers calls' },
@@ -64,12 +72,17 @@ onMounted(load);
 
 <template>
   <div class="block-head section-gap"><h2 id="agent-voice">Voice</h2><span>{{ view?.gatekeeper ? 'Inbound Agent (Gatekeeper) for this workspace' : 'phone calls, with a standard profile' }}</span></div>
+
   <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
   <p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading voice profile…</span><i></i></div>
-  <!-- On the Vapi backend the agent speaks through a Vapi assistant the workspace built; the profile below can still apply. -->
-  <AgentVapi v-if="view?.backend === 'vapi'" :tenant="tenant" :agent-id="agentId" :telephony-page="`/workspaces/${tenant}/integrations/telephony`"
-    @navigate="(url) => emit('navigate', url)" />
+
+  <div v-if="view && profile" class="setup">
+    <label>Voice integration<UiSelect v-model="profile.talkProvider" label="Voice integration" :options="talkProviders" :disabled="busy" /></label>
+    <a :href="`/workspaces/${tenant}/integrations/telephony`" @click.prevent="emit('navigate', `/workspaces/${tenant}/integrations/telephony`)">Manage voice integrations</a>
+  </div>
+  <AgentVapi v-if="view && activeProvider === 'vapi'" :tenant="tenant" :agent-id="agentId" :telephony-page="`/workspaces/${tenant}/integrations/telephony`"
+    @saved="emit('saved')" @navigate="(url) => emit('navigate', url)" />
 
   <form v-if="view && profile" class="setup agent-voice" aria-labelledby="agent-voice" @submit.prevent="save">
     <div class="setup-trio">
@@ -92,14 +105,6 @@ onMounted(load);
         <label>On voicemail<UiSelect v-model="profile.outbound.voicemail" label="On voicemail" :options="voicemailOptions" /></label>
         <label v-if="profile.outbound.voicemail === 'leave_message'">Voicemail message<textarea v-model="profile.outbound.voicemailMessage" rows="2" maxlength="600"></textarea></label>
       </div>
-      <label>Goal of the call<textarea v-model="profile.goal" rows="2" maxlength="600"></textarea></label>
-      <label>How to behave<textarea v-model="profile.instructions" class="tall" rows="4" maxlength="6000" placeholder="How the agent keeps the call moving, what it asks first, how it routes."></textarea></label>
-      <label>What it knows <span class="muted">the only facts it may state</span><textarea v-model="profile.knowledge" class="tall" rows="4" maxlength="8000" placeholder="Opening hours, services, policies, the departments it can route to."></textarea></label>
-      <div class="setup-pair">
-        <label>Guardrails<textarea v-model="profile.guardrails" rows="3" maxlength="3000" placeholder="Never take card numbers. Never promise refunds."></textarea></label>
-        <label>Hand off to a person when<textarea v-model="profile.handoff" rows="3" maxlength="1000" placeholder="The caller asks for a person, is upset, or wants to cancel."></textarea></label>
-      </div>
-      <label>Closing<input v-model="profile.closing" maxlength="600" placeholder="Confirm the next step and thank them."></label>
       <details class="agent-voice-models">
         <summary>Speech and model</summary>
         <p class="hint">LiveKit Inference names, such as deepgram/nova-3. Blank uses the deployment's default shown.</p>

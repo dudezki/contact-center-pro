@@ -4,7 +4,9 @@
 // inbound phone calls is the provider's own routing (a LiveKit dispatch rule, for example) pointed at the worker.
 //
 // LiveKit runs the agent from our voice profile in a LiveKit room. Vapi runs the workspace's own Vapi assistants
-// (server/vapi.ts, docs/19-vapi.md): phone calls only for now, so the browser grants below refuse it.
+// (server/vapi.ts, docs/20-vapi.md) on Vapi's own phone numbers, so the browser grants below refuse it. To use those
+// assistants in browser tests, the simulator and barge, a workspace stays on LiveKit and sets up the Vapi bridge: the
+// assistant is then dialed into the LiveKit room over SIP (server/vapi-bridge.ts).
 import { AccessToken, AgentDispatchClient, RoomAgentDispatch, RoomConfiguration, SipClient, TrackSource } from 'livekit-server-sdk';
 import { reject, type Client } from './db.ts';
 
@@ -13,7 +15,7 @@ export type BackendInfo = { key: string; label: string; supported: boolean; deta
 
 export const backends: BackendInfo[] = [
   { key: 'livekit', label: 'LiveKit', supported: true, detail: 'Browser tests, inbound phone numbers and outbound test calls through a SIP trunk.' },
-  { key: 'vapi', label: 'Vapi', supported: true, detail: 'Your own Vapi assistants: inbound numbers and outbound phone tests. Browser calls come later.' },
+  { key: 'vapi', label: 'Vapi', supported: true, detail: 'Your own Vapi assistants on Vapi phone numbers only. For browser tests and barge, stay on LiveKit and connect Vapi to it.' },
 ];
 export const supportedBackend = (key: string) => backends.some((item) => item.key === key && item.supported);
 
@@ -54,6 +56,11 @@ export async function backendAccess(db: Client, tenant: string, backend: string,
   if (!access) return reject(409, 'livekit_not_connected');
   return { ...access, agent: access.source === 'workspace' ? ownAgent || DEFAULT_WORKER_NAME : agentName };
 }
+
+// The LiveKit server API address for an access: its URL over HTTP(S). LIVEKIT_API_BASE_URL replaces it so checks can run
+// against tests/mock-anthropic.ts; it is set by the deployment, never by a workspace.
+export const liveKitApi = (access: LiveKitAccess) =>
+  (process.env.LIVEKIT_API_BASE_URL ?? access.url.replace(/^ws(s?):\/\//, 'http$1://')).replace(/\/$/, '');
 
 const dispatchMetadata = (voiceToken: string) => JSON.stringify({ voiceToken });
 

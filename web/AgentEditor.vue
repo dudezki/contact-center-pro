@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The AI Layer agent editor drawer, used by the AI Layer table (pencil, New agent) and an agent's profile page.
+// The AI Layer agent editor drawer, used by the AI Layer table for creation and list edits.
 // Admins only; the server checks `ai_manage` and the agent's version on every save.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from './Icon.vue';
@@ -85,7 +85,8 @@ onBeforeUnmount(() => emit('drawer', false));
           <label>Name<input v-model="form.name" required maxlength="60" autocomplete="off" placeholder="Campaign analyst"></label>
           <label>Purpose<input v-model="form.purpose" required maxlength="300" autocomplete="off" placeholder="What it is for, in one sentence">
             <span class="hint">The Command Center reads this to decide when to hand the agent a task.</span></label>
-          <label>Instructions<textarea v-model="form.instructions" rows="6" maxlength="8000" placeholder="How it should work and what its answers should look like"></textarea></label>
+          <label>General instructions<textarea v-model="form.instructions" rows="8" maxlength="40000" placeholder="Behavior, rules and response guidance for this agent"></textarea>
+            <span class="hint">The single provider-independent system instruction shared by every deployment. Provider-specific prompts do not override it.</span></label>
           <fieldset class="ai-fieldset">
             <legend>Data tools</legend>
             <label v-for="tool in view.catalog" :key="tool.name" class="check" :title="tool.description"><input v-model="form.tools" type="checkbox" :value="tool.name"> {{ tool.label }}</label>
@@ -97,7 +98,7 @@ onBeforeUnmount(() => emit('drawer', false));
             <span class="hint">{{ form.allowedRoles.length ? 'Only these roles.' : 'None ticked means every role.' }}</span>
           </fieldset>
           <fieldset class="ai-fieldset">
-            <legend>Models</legend>
+            <legend>Current language-model route</legend>
             <ol v-if="models.length" class="model-list">
               <li v-for="(item, index) in models" :key="index">
                 <UiSelect v-model="item.provider" :label="`Provider ${index + 1}`" :options="providerOptions" @change="item.model = ''; dirty = true" />
@@ -112,7 +113,8 @@ onBeforeUnmount(() => emit('drawer', false));
             </ol>
             <button v-if="view.providers.length && models.length < MAX_MODELS" class="ghost" type="button" @click="addModel"><Icon name="plus" />Add a model</button>
             <span class="hint">{{ !view.providers.length ? 'Set up a provider in Settings, Integrations to choose models here. Until then the agent uses the Command Center default.'
-              : models.length ? 'Tried in order: if one is down, rate limited or rejects its key, the next one takes the task.' : 'None listed means the Command Center default.' }}</span>
+              : models.length ? 'Legacy fallback order: if one is down, rate limited or rejects its key, the next one takes the task. Independent deployment records are not available yet.'
+                : 'None listed means the Command Center default. Independent deployment records are not available yet.' }}</span>
           </fieldset>
           <label class="check"><input v-model="form.canDelegate" type="checkbox"> Can hand tasks to other agents</label>
           <label class="check"><input v-model="form.active" type="checkbox"> Active</label>

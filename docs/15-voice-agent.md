@@ -6,8 +6,8 @@ Real calls to AI voice agents, inbound and outbound. Who speaks is an **AI Layer
 - **Inbound Agent (Gatekeeper).** *New Gatekeeper* at the top of the AI Layer list creates it in one click (shown while there is none): an AI Layer agent with an inbound voice profile, set as the workspace's default inbound agent. Any agent with an inbound voice can be made the Gatekeeper instead from the Voice box on its page (Make Gatekeeper, which replaces the current one). It answers every inbound campaign that has not picked its own voice agent, and numbers routed to a queue rather than a campaign.
 - **Outbound only inside campaigns.** An agent whose profile covers outbound is picked on an outbound campaign's Setup tab. There is no workspace-wide outbound agent and no voice dialing outside a campaign.
 - **Campaign context.** On a campaign's calls the agent speaks from its own profile, and the campaign's Setup tab (goal, script, questions, objections, customer profile, guardrails, hand-off) is added as context. A campaign with no voice agent and no Gatekeeper falls back to its Setup persona, converted to the same standard profile.
-- **Simulator.** An AI Layer agent's page (admins) has a *Voice* section with the profile editor and a simulator: **Type** (the agent's AI Layer model answers in character, no LiveKit needed, counts toward the daily AI budget) or **Talk** (a browser voice call to the agent alone). An agent that takes both directions can be simulated either way.
-- **Test calls.** A campaign's Setup tab has **Test call** (inbound) or **Test outbound call** in the browser, and for admins on outbound campaigns **Call my phone**, which rings a real phone through the workspace's SIP outbound trunk.
+- **Simulator.** An AI Layer agent's page (admins) has a *Voice* section with the profile editor and a shared right-side simulation drawer: **Type** (the agent's AI Layer model answers in character, no voice backend needed, counts toward the daily AI budget) or **Talk** (a browser voice call). The drawer identifies whether Talk uses LiveKit or Vapi and keeps Edit agent and Delete in its header. An agent that takes both directions can be simulated either way. Campaign Setup opens the same drawer for its selected agent or inbound Gatekeeper; Type and Talk both use the saved campaign context.
+- **Test calls.** When no AI Layer voice agent is selected, a campaign's Setup tab keeps **Test call** (inbound) or **Test outbound call** in the browser for its campaign persona. The linked-agent simulator's Talk mode uses that existing campaign call path. For admins on outbound campaigns **Call my phone** rings a real phone through the workspace's SIP outbound trunk.
 
 ## The voice profile (`cc.voice-agent/v1`)
 
@@ -20,16 +20,14 @@ One provider-neutral JSON document per agent (`ai_layer_agents.voice_profile`, v
 | `disclosure` | Said first on every call, for example that the caller is speaking with an AI. |
 | `inbound.greeting` | How it answers. |
 | `outbound.opening`, `outbound.voicemail`, `outbound.voicemailMessage` | How it opens a call it placed, and whether it hangs up or leaves a message on voicemail. Outbound calls always honour "don't call me again". |
-| `goal`, `instructions`, `knowledge` | What the call is for, how to behave, and the only facts it may state. |
-| `guardrails`, `handoff`, `closing` | What it never does, when to hand off to a person, how it ends. |
 | `limits.maxCallMinutes` | 1 to 30. The worker says goodbye and leaves at the limit. |
 | `models.stt`, `models.llm`, `models.tts`, `models.voice` | LiveKit Inference names. Blank uses the deployment's `VOICE_*` defaults. |
 
-`compileProfile` turns a profile, a direction and an optional campaign into the worker's `{ name, instructions, greeting, speaksFirst, maxCallSeconds, direction, models }`. Every backend adapter receives the same compiled result, so changing provider does not change the profile.
+Behavior is configured once in the AI Layer agent's shared **Instructions** field (up to 40,000 characters), not repeated in the Talk profile or provider setup. `compileProfile` combines those instructions with the voice controls, direction and optional campaign into the worker's `{ name, instructions, greeting, speaksFirst, maxCallSeconds, direction, models }`. Every backend adapter receives the same compiled result, so changing provider does not change the agent's instructions.
 
 ## Backends (`server/voice-backends.ts`)
 
-An adapter connects a person and the agent: a browser grant (room token with agent dispatch) and an outbound dial (`createSipParticipant` on the workspace's SIP outbound trunk, waiting for an answer, then an explicit agent dispatch). Inbound phone calls are routed by the provider itself (a LiveKit dispatch rule pointed at the worker). LiveKit is the only adapter; Vapi is listed as *coming soon* and cannot be chosen until its adapter exists. The worker API below does not change between backends.
+An adapter connects a person and the agent: a browser grant (room token with agent dispatch) and an outbound dial (`createSipParticipant` on the workspace's SIP outbound trunk, waiting for an answer, then an explicit agent dispatch). Inbound phone calls are routed by the provider itself (a LiveKit dispatch rule pointed at the worker). LiveKit and Vapi adapters are both implemented; Vapi is used through its SIP bridge and linked assistant. The worker API below does not change between backends.
 
 ## Bring your own LiveKit
 
@@ -109,3 +107,17 @@ This deployment reuses the LiveKit project of the CONNECT. demo (dudezki/contact
 - Voice agents have no tools yet: they cannot look anything up or change anything during a call. Voice-safe tools, testable in the simulator, are the next step.
 - Live campaign dialing (the pacing dialer) is still simulated; only the outbound test calls above reach a real phone.
 - Per-campaign model choice and BYOK speech keys (LiveKit plugins for OpenAI, Deepgram, ElevenLabs) are possible next steps.
+
+## Vapi assistants in LiveKit calls
+
+Keep LiveKit selected as the voice backend, connect Vapi under **Settings → Integrations → Telephony**, and choose **Connect Vapi bridge** in **Your own LiveKit**. On first save, the app generates a webhook secret if the field is blank. Connecting the bridge uses the saved secret to configure the Vapi SIP address and creates a LiveKit outbound trunk. Link an assistant from the AI Layer agent’s **Voice** page. Agents without a linked assistant use the LiveKit worker. A failed bridge dial also falls back to the worker.
+
+When the dashboard runs on localhost, set `VAPI_WEBHOOK_ORIGIN` to the public HTTPS origin that routes the Vapi webhook to this server. A remote LiveKit worker also needs a reachable app URL.
+
+Set **Takes calls** to **Inbound** or **Both** on the linked agent, then select **Make Gatekeeper**. An inbound campaign can use the workspace default Gatekeeper or select the agent explicitly under **Setup → Voice agent**. Use **Test call** to open the browser call.
+
+The assistant request must carry the signed SIP header for the current session. For a bridged call, the supervisor’s microphone starts muted while the server excludes its track from the assistant’s subscriptions. The customer can hear the supervisor when they hold **Speak**. Vapi end-of-call reports can supply the transcript and cost.
+
+## Chat and Talk setup
+
+An AI Layer agent has one **Instructions** field and one data-tool setup, shared across Chat, LiveKit, Vapi and linked campaign calls. Chat models and credentials are configured under Settings → Integrations → AI providers; voice backends and credentials are configured under Settings → Integrations → Telephony. A linked Vapi assistant contributes its model, tools and voice, while its provider prompt is replaced with the compiled AI Layer instruction. Direct Vapi browser tests join the assistant’s audio in the dashboard with the Vapi Web SDK. A short-lived, assistant-restricted Vapi token is used on the server to create the call.

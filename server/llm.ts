@@ -10,9 +10,17 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { HttpError } from './db.ts';
 import { createActivity, type Activity } from './activity.ts';
-import { isImage, type StoredFile } from './files.ts';
+import { isImage, type MediaType, type StoredFile } from './files.ts';
 import { endpointUrl, type AssistantConfig } from './integrations.ts';
 import { pathNumber } from './providers.ts';
+import {
+  AgentAdapterRegistry,
+  type AgentChatSession,
+  type AgentAdapter,
+  type AgentExecutionRequest,
+  type AgentToolResult,
+  capabilitiesForRequest,
+} from './agent-contract.ts';
 
 // `parameters` is a JSON schema for tools that take input (the AI Layer's delegate tool). Data tools take none.
 export type ToolSpec = { name: string; description: string; parameters?: Record<string, unknown> };
@@ -64,6 +72,23 @@ const questionText = (turn: Turn) => {
   return lines.join('\n\n');
 };
 const RESPONSE_BYTES = 2_000_000;
+
+function supportedMediaType(value: string): MediaType {
+  switch (value) {
+    case 'image/png':
+    case 'image/jpeg':
+    case 'image/webp':
+    case 'image/gif':
+    case 'application/pdf':
+    case 'text/plain':
+    case 'text/csv':
+    case 'text/markdown':
+    case 'application/json':
+      return value;
+    default:
+      throw new TypeError(`The chat adapter does not support attachment type "${value}"`);
+  }
+}
 
 // ---- Anthropic -------------------------------------------------------------------------------------------------
 
@@ -289,6 +314,66 @@ function compatChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], 
 
 export function startChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[], turns: Turn[], activity: Activity = createActivity()): Chat {
   return config.definition.format === 'anthropic-messages' ? anthropicChat(config, prompt, tools, turns, activity) : compatChat(config, prompt, tools, turns, activity);
+}
+
+function languageModelAdapter(config: AssistantConfig): AgentAdapter {
+  return {
+    key: 'language-model',
+    capabilities: ['text.input', 'text.output', 'tools', 'attachments'],
+    async open(request) {
+      if (request.deployment.modality !== 'chat' || request.input.modality !== 'chat') {
+        throw new TypeError('The language-model adapter only accepts chat requests');
+      }
+      const turns: Turn[] = request.messages.map((message) => {
+        if (message.role !== 'user' && message.role !== 'assistant') {
+          throw new TypeError(`The chat adapter does not support ${message.role} history messages`);
+        }
+        return { role: message.role, content: message.content };
+      });
+      turns.push({
+        role: 'user',
+        content: request.input.text,
+        ...(request.input.attachments?.length ? {
+          files: request.input.attachments.map((file): StoredFile => ({
+            id: file.id,
+            name: file.name,
+            type: supportedMediaType(file.mediaType),
+            size: file.data.byteLength,
+            data: Buffer.from(file.data),
+          })),
+        } : {}),
+      });
+      const prompt: Prompt = {
+        stable: request.instructions.system,
+        person: Object.entries(request.instructions.templates)
+          .map(([name, content]) => name === 'person' ? content : `${name}:\n${content}`)
+          .join('\n\n'),
+      };
+      const tools: ToolSpec[] = request.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        ...(tool.inputSchema ? { parameters: tool.inputSchema } : {}),
+      }));
+      const chat = startChat(config, prompt, tools, turns);
+      return {
+        modality: 'chat',
+        next: (final) => chat.next(final),
+        results: (outcomes: AgentToolResult[]) => chat.results(outcomes),
+        get usage() {
+          return { inputTokens: chat.usage.input, outputTokens: chat.usage.output };
+        },
+      };
+    },
+  };
+}
+
+export async function startAgentChat(config: AssistantConfig, request: AgentExecutionRequest): Promise<AgentChatSession> {
+  const registry = new AgentAdapterRegistry();
+  registry.register(languageModelAdapter(config));
+  const adapter = registry.resolve(request.deployment.adapterKey, capabilitiesForRequest(request));
+  const session = await adapter.open(request);
+  if (session.modality !== 'chat') throw new TypeError('The selected adapter did not open a chat session');
+  return session;
 }
 
 // A connection test: one short request with no tools and no workspace data.

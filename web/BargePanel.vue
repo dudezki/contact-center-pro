@@ -44,6 +44,8 @@ const speaking = ref(false);
 let room: Room | undefined;
 let joining = false;
 let wanted = false;
+let isolateMic = false;
+let isolatedTrack: string | undefined;
 let mic = Promise.resolve();
 
 async function joinAudio() {
@@ -53,7 +55,7 @@ async function joinAudio() {
   try {
     const [{ Room, RoomEvent, Track }, grant] = await Promise.all([
       import('livekit-client'),
-      api<{ url: string; token: string }>(`/api/tenants/${props.tenant}/calls/${props.callId}/barge-audio`, 'POST', {}, controller.signal),
+      api<{ url: string; token: string; isolateMic: boolean }>(`/api/tenants/${props.tenant}/calls/${props.callId}/barge-audio`, 'POST', {}, controller.signal),
     ]);
     if (controller.signal.aborted) return;
     const joined = new Room();
@@ -66,6 +68,8 @@ async function joinAudio() {
     joined.on(RoomEvent.TrackUnsubscribed, (track) => { track.detach().forEach((element) => element.remove()); });
     joined.on(RoomEvent.AudioPlaybackStatusChanged, () => { if (room === joined) audio.value = joined.canPlaybackAudio ? 'listening' : 'blocked'; });
     joined.on(RoomEvent.Disconnected, () => { if (room === joined) { room = undefined; release(); audio.value = 'off'; } });
+    isolateMic = grant.isolateMic;
+    isolatedTrack = undefined;
     room = joined;
     await joined.connect(grant.url, grant.token, { autoSubscribe: true });
     await joined.startAudio().catch(() => {});
@@ -94,20 +98,43 @@ function leaveAudio() {
 // The microphone follows `wanted`, one change at a time, so a quick press and release always ends switched off.
 function syncMic() {
   mic = mic.then(async () => {
-    const local = room?.localParticipant;
-    if (!local || local.isMicrophoneEnabled === wanted) return;
-    await local.setMicrophoneEnabled(wanted);
+    const activeRoom = room;
+    const local = activeRoom?.localParticipant;
+    if (!local) return;
+    if (wanted && isolateMic) {
+      const { createLocalAudioTrack, Track } = await import('livekit-client');
+      if (!wanted || room !== activeRoom) return;
+      let publication = local.getTrackPublication(Track.Source.Microphone);
+      if (!publication) {
+        const track = await createLocalAudioTrack();
+        try {
+          await track.mute();
+          if (!wanted || room !== activeRoom) { track.stop(); return; }
+          publication = await local.publishTrack(track, { source: Track.Source.Microphone });
+        } catch (error) {
+          track.stop();
+          throw error;
+        }
+      }
+      if (isolatedTrack !== publication.trackSid) {
+        const result = await api<{ isolated: boolean }>(`/api/tenants/${props.tenant}/calls/${props.callId}/barge-track`,
+          'POST', { trackSid: publication.trackSid }, controller.signal);
+        if (result.isolated) isolatedTrack = publication.trackSid;
+      }
+      if (room !== activeRoom) return;
+    }
+    if (local.isMicrophoneEnabled !== wanted) await local.setMicrophoneEnabled(wanted);
+    if (room === activeRoom) speaking.value = wanted;
   }).catch((reason) => {
     wanted = false;
     speaking.value = false;
-    problem.value = (reason as Error)?.name === 'NotAllowedError' ? 'Allow microphone access to speak on the call.' : 'Could not turn on the microphone.';
+    problem.value = (reason as Error)?.name === 'NotAllowedError' ? 'Allow microphone access to speak on the call.' : reason instanceof ApiError ? reason.message : 'Could not turn on the microphone.';
   });
 }
 function hold() {
   if (audio.value !== 'listening' || wanted) return;
   problem.value = '';
   wanted = true;
-  speaking.value = true;
   syncMic();
 }
 function release() {

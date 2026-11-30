@@ -1704,9 +1704,9 @@ onBeforeUnmount(() => {
           </section>
 
           <section class="panel" v-else-if="campaignTab === 'setup'">
-            <CampaignSetup :tenant="current.id" :campaign="detail.campaign.id" :setup="detail.setup" :can-edit="detail.canEdit" :agent-mode="detail.campaign.agentMode" :ai-agent="detail.campaign.aiAgent"
+            <CampaignSetup :tenant="current.id" :campaign="detail.campaign.id" :campaign-name="detail.campaign.name" :setup="detail.setup" :can-edit="detail.canEdit" :agent-mode="detail.campaign.agentMode" :ai-agent="detail.campaign.aiAgent"
               :direction="detail.campaign.direction" :busy="busy" :voice="detail.voice" @dirty="(value) => dirty = value" @save="saveSetup"
-              @voice="(value) => { if (detail) detail.voice = value; }" @navigate="navigate" />
+              @voice="(value) => { if (detail) detail.voice = value; }" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
           </section>
 
           <section class="panel" v-else-if="campaignTab === 'contacts'">
@@ -1899,7 +1899,7 @@ onBeforeUnmount(() => {
           </dl>
         </template>
 
-        <AgentPage v-else-if="profile && section === 'agents'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
+        <AgentPage v-else-if="profile && section === 'agents'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" @dirty="(value) => dirty = value" />
         <AiLayer v-else-if="section === 'agents'" :tenant="current.id" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <Finance v-else-if="section === 'points' || section === 'quotes' || section === 'rules'" :tenant="current.id" :page="section" :item="itemId" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <Integrations v-else-if="section === 'integrations'" :tenant="current.id" :tab="integrationTab" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />

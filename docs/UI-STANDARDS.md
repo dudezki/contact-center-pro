@@ -79,6 +79,8 @@ Technical limits that shape all of this (strict CSP, no native `<select>`, colou
 - **One list of agents.** The AI Layer (`/workspaces/<id>/agents`) is a single table of every agent, whatever its
   type: data and chat agents and voice agents are rows in the same list (voice agents carry a call chip). There are
   no separate pages or tabs per type.
+- **One multimodal conversation surface.** Agent simulation has one transcript and one pinned input: send typed text
+  or use the microphone for a live voice session. Do not add separate Chat/Voice tabs.
 - **Type-specific profiles.** Each agent opens on the shared `/agents/<slug>` profile layout, and the sections in it
   depend on its type: a voice agent gets the Voice section (voice, language, turn-taking, greeting,
   Gatekeeper/inbound role, the simulator); a data or chat agent keeps its tools sections.

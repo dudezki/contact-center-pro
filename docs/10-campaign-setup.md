@@ -18,6 +18,15 @@ Each campaign page has a **Setup** tab (Overview · Setup · Contacts · Team) t
 
 The setup carries a `version`. A save sends the version it was edited from; if someone saved in between, the server answers `409 setup_changed` and the edit stays in the form so nothing is lost silently. Each save is audited as `campaign.setup`.
 
+## Simulating the linked voice agent
+
+When an active AI Layer voice agent is selected (or the inbound campaign uses the workspace Gatekeeper), its manager can open **Simulate in campaign** from the AI persona section. The shared drawer offers:
+
+- **Type**, which runs the agent's AI Layer model with the campaign's saved script, qualifying questions, objections, closing, guardrails, hand-off rules and ideal customer profile.
+- **Talk**, which starts a browser voice call through the agent's configured LiveKit or Vapi path and uses the same saved campaign context.
+
+The drawer labels the provider used for Talk. Unsaved Setup changes block both modes until saved; the agent-profile simulator likewise blocks on unsaved voice-profile changes. The server checks campaign ownership, AI mode, direction and that the agent is the one actually selected for the campaign (including the inbound Gatekeeper fallback).
+
 ## Demo data
 
 The seed gives *Plan renewal reminders* a full script, persona (Ava) and ICP, and *Billing hotline* a script. Databases seeded before this change (for example the hosted demo) start with empty setups that managers fill in.

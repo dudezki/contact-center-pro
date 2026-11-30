@@ -233,6 +233,18 @@ try {
   await historyButton.click();
   const historyPop = manager.getByRole('dialog', { name: 'Company history' });
   await historyPop.getByText('Quick edit check').waitFor();
+  const lightShadow = await historyPop.evaluate((popover) => getComputedStyle(popover).boxShadow);
+  assert.notEqual(lightShadow, 'none');
+  const darkShadow = await historyPop.evaluate((popover) => {
+    const root = document.documentElement;
+    const saved = root.getAttribute('data-theme');
+    root.setAttribute('data-theme', 'dark');
+    const shadow = getComputedStyle(popover).boxShadow;
+    if (saved === null) root.removeAttribute('data-theme'); else root.setAttribute('data-theme', saved);
+    return shadow;
+  });
+  assert.notEqual(darkShadow, 'none');
+  assert.notEqual(darkShadow, lightShadow);
   const after = await nextRow.boundingBox();
   if (before && after && Math.abs(before.y - after.y) > 1) throw new Error('Opening a field history moved the rows below it');
   await manager.keyboard.press('Escape');
@@ -302,7 +314,7 @@ try {
   await models.getByRole('heading', { name: 'By workspace' }).waitFor();
   await modelsContext.close();
 
-  // AI Layer: admins edit agents in a drawer; an agent-role member sees only the agents and tools they may use.
+  // AI Layer: table edits use a drawer; profile fields are directly editable without switching views.
   const aiContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   const ai = await aiContext.newPage();
   ai.on('pageerror', (error) => failures.push(error.message));
@@ -310,7 +322,7 @@ try {
   await ai.getByRole('heading', { name: 'Command Center' }).waitFor();
   await ai.getByRole('link', { name: 'AI Layer' }).click();
   await ai.getByRole('button', { name: 'Edit QA reviewer' }).click();
-  await ai.getByLabel('Instructions').waitFor();
+  await ai.getByRole('textbox', { name: 'General instructions' }).waitFor();
   // Models come from Settings, Integrations; none are saved on a fresh database, so the agent uses the default.
   await ai.getByText('Set up a provider in Settings, Integrations to choose models here.').waitFor();
   assert.equal(await ai.getByRole('checkbox', { name: 'Quality', exact: true }).first().isChecked(), true);
@@ -319,45 +331,136 @@ try {
   // Voice agents are rows in the one list: no separate Voice agents block, and the Gatekeeper is made from the top.
   await ai.getByRole('button', { name: 'New Gatekeeper' }).waitFor();
   assert.equal(await ai.getByRole('heading', { name: 'Voice agents' }).count(), 0);
-  // The magnifier opens the agent's profile by slug; its Edit button opens the same drawer.
+  // The magnifier opens the agent's profile by slug; its canonical setup fields are editable in place.
   await ai.getByRole('link', { name: 'Open Campaign analyst' }).click();
-  await ai.getByRole('heading', { name: 'Campaign analyst', level: 1 }).waitFor();
+  await ai.getByLabel('Agent name').waitFor();
+  assert.equal(await ai.getByLabel('Agent name').inputValue(), 'Campaign analyst');
   assert.match(ai.url(), /\/agents\/campaign-analyst$/);
+  await ai.getByRole('tab', { name: 'Assistant' }).waitFor();
+  await ai.getByRole('button', { name: /Chat Adapter/ }).click();
+  const chatAdapter = ai.getByRole('dialog', { name: 'Chat Adapter' });
+  await chatAdapter.getByRole('heading', { name: 'Model route' }).waitFor();
+  await chatAdapter.getByRole('link', { name: 'Connect a model in Settings, Integrations' }).waitFor();
+  await ai.keyboard.press('Escape');
+  await chatAdapter.waitFor({ state: 'hidden' });
+  await ai.getByRole('button', { name: /Voice Adapter/ }).click();
+  const voiceAdapter = ai.getByRole('dialog', { name: 'Voice Adapter' });
+  await voiceAdapter.getByRole('combobox', { name: 'Voice integration' }).click();
+  await voiceAdapter.getByRole('option', { name: /Vapi/ }).waitFor();
+  await ai.keyboard.press('Escape');
+  await voiceAdapter.getByRole('button', { name: 'Close adapter settings' }).click();
+  await ai.getByRole('heading', { name: 'System prompt' }).waitFor();
+  await ai.getByRole('heading', { name: 'Knowledge and memory' }).waitFor();
+  const configOrder = await ai.locator('.assistant-adapters, .agent-system-prompt, .agent-core')
+    .evaluateAll((nodes) => nodes.map((node) => node.className));
+  assert.deepEqual(configOrder, ['assistant-adapters', 'agent-system-prompt', 'agent-core']);
+  for (const duplicate of ['Chat', 'Talk', 'Deployments']) {
+    assert.equal(await ai.getByRole('tab', { name: duplicate, exact: true }).count(), 0, `${duplicate} must not be a profile tab`);
+  }
   await ai.getByText('You can use it in the Command Center, edit it and delete it.').waitFor();
-  // Laid out like a contact: details left, activity log center (setup in tabs for admins), connections right.
-  await ai.getByRole('heading', { name: 'About' }).waitFor();
+  // The canonical agent definition is the default profile view; activity and usage are separate from modalities.
+  await ai.getByRole('heading', { name: 'Agent identity' }).waitFor();
   await ai.getByRole('heading', { name: 'Data tools' }).waitFor();
-  await ai.getByRole('tab', { name: /^Instructions/ }).click();
-  await ai.getByText('Change it with Edit agent.').waitFor();
-  await ai.getByRole('tab', { name: /^Usage/ }).click();
-  await ai.getByRole('tab', { name: /^Activity/ }).click();
-  // Simulate opens a floating window like the docked chats; with voice off it points to the Voice tab and minimizes.
+  await ai.getByRole('tab', { name: /^Traffic/ }).click();
+  await ai.getByRole('tab', { name: /^Logs/ }).click();
+  // Simulate opens one chat-style drawer; typing is available even when voice is not configured.
   await ai.getByRole('button', { name: 'Simulate' }).click();
-  const sim = ai.getByRole('region', { name: 'Agent simulator' });
-  await sim.getByText('Voice is off for this agent').waitFor();
+  const sim = ai.getByRole('dialog', { name: /LiveKit simulation/ });
+  await sim.getByText('Voice is off for this agent.').waitFor();
+  assert.equal(await sim.getByRole('tab').count(), 0, 'simulation should not split chat and voice into tabs');
+  await sim.getByLabel('Your reply').waitFor();
+  assert.equal(await sim.getByRole('button', { name: 'Set up voice to talk' }).isDisabled(), true);
+  assert.equal(await sim.getByRole('button', { name: 'Edit agent' }).count(), 0, 'simulation should not open a separate agent editor');
   if (shots) { await ai.waitForTimeout(400); await ai.screenshot({ path: shots + '/agent-simulator.png' }); }
-  await sim.getByRole('button', { name: 'Set up voice' }).click();
+  await sim.getByRole('button', { name: 'Set up voice', exact: true }).click();
   await ai.getByLabel('Introduces itself as').waitFor();
-  await sim.getByRole('button', { name: 'Expand the simulator' }).click();
-  await sim.getByRole('button', { name: 'Close the simulator' }).click();
+  await sim.waitFor({ state: 'hidden' });
   assert.equal(await sim.count(), 0);
-  await ai.getByRole('tab', { name: /^Activity/ }).click();
-  if (shots) { await ai.waitForTimeout(400); await ai.screenshot({ path: shots + '/agent-profile.png' }); }
-  // On a phone the simulator fills the screen, like a chat.
-  await ai.setViewportSize({ width: 390, height: 844 });
+  await ai.getByRole('combobox', { name: 'Takes calls' }).click();
+  await ai.getByRole('option', { name: /Inbound/ }).click();
+  await ai.getByRole('button', { name: 'Save voice profile' }).click();
+  await ai.getByText('Voice profile saved. New calls and simulations use it.').waitFor();
+  await voiceAdapter.getByRole('button', { name: 'Close adapter settings' }).click();
+  await ai.getByRole('tab', { name: /^Logs/ }).click();
   await ai.getByRole('button', { name: 'Simulate' }).click();
-  const simBox = await ai.locator('.sim-window').boundingBox();
+  const unifiedSim = ai.getByRole('dialog', { name: /LiveKit simulation/ });
+  assert.equal(await unifiedSim.getByRole('tab').count(), 0, 'chat and voice share one conversation surface');
+  await unifiedSim.getByRole('button', { name: 'Talk to agent' }).waitFor();
+  const compose = unifiedSim.getByLabel('Your reply');
+  await unifiedSim.locator('.sim-compose textarea:not(:disabled)').waitFor();
+  const composeBox = await unifiedSim.locator('.side-panel-foot').boundingBox();
+  const panelBox = await unifiedSim.boundingBox();
+  assert.ok(composeBox && panelBox && composeBox.y + composeBox.height >= panelBox.y + panelBox.height - 8,
+    'the unified composer should stay pinned to the bottom of the simulator');
+  if (shots) { await ai.waitForTimeout(300); await ai.screenshot({ path: shots + '/agent-simulator-unified.png' }); }
+  await compose.fill('When are you open?');
+  await unifiedSim.locator('.sim-compose button[type="submit"]:not(:disabled)').waitFor();
+  await unifiedSim.getByRole('button', { name: 'Send' }).click();
+  const transcript = unifiedSim.getByRole('list', { name: 'Conversation transcript' });
+  await transcript.locator('li').nth(0).waitFor();
+  const writingBubble = transcript.locator('li.sim-writing .chat-bubble');
+  await writingBubble.waitFor();
+  const firstPart = await writingBubble.innerText();
+  await ai.waitForTimeout(45);
+  assert.ok((await writingBubble.innerText()).length > firstPart.length, 'the reply should grow while streaming');
+  await transcript.locator('li').nth(1).waitFor();
+  await writingBubble.waitFor({ state: 'hidden' });
+  const callerBubble = await transcript.locator('li').nth(0).boundingBox();
+  const agentBubble = await transcript.locator('li').nth(1).boundingBox();
+  assert.ok(agentBubble && callerBubble && callerBubble.x > agentBubble.x, 'agent bubbles should be left and caller bubbles right');
+  if (shots) { await ai.waitForTimeout(300); await ai.screenshot({ path: shots + '/agent-simulator-response.png' }); }
+  await unifiedSim.getByRole('button', { name: 'Close panel' }).click();
+  await unifiedSim.waitFor({ state: 'hidden' });
+  if (shots) { await ai.waitForTimeout(400); await ai.screenshot({ path: shots + '/agent-profile.png' }); }
+  // On a phone the simulation drawer fills the screen.
+  await ai.setViewportSize({ width: 390, height: 844 });
+  await ai.getByRole('tab', { name: 'Assistant' }).click();
+  await ai.locator('.agent-system-prompt').waitFor();
+  assert.ok(await ai.evaluate(() => document.documentElement.scrollWidth <= 390),
+    'the in-place assistant profile should not scroll horizontally on a phone');
+  if (shots) { await ai.waitForTimeout(300); await ai.screenshot({ path: shots + '/agent-profile-phone.png' }); }
+  await ai.getByRole('button', { name: 'Simulate' }).click();
+  const simBox = await ai.locator('.side-panel').boundingBox();
   assert.ok(simBox && simBox.width >= 389 && simBox.height >= 700, 'simulator should fill a phone screen');
   if (shots) { await ai.waitForTimeout(300); await ai.screenshot({ path: shots + '/agent-simulator-phone.png' }); }
   await ai.keyboard.press('Escape');
-  await ai.keyboard.press('Escape');
+  await sim.waitFor({ state: 'hidden' });
   assert.equal(await sim.count(), 0);
   await ai.setViewportSize({ width: 1440, height: 900 });
-  await ai.getByRole('button', { name: 'Edit agent' }).click();
-  await ai.getByLabel('Instructions').waitFor();
-  await ai.keyboard.press('Escape');
+  await ai.getByRole('tab', { name: 'Assistant' }).click();
+  const instructions = ai.getByRole('textbox', { name: 'System prompt' });
+  await instructions.waitFor();
+  await ai.getByRole('button', { name: 'Save changes' }).waitFor();
+  assert.equal(await ai.getByRole('button', { name: 'Edit agent' }).count(), 0, 'the profile should not have a separate edit action');
+  assert.equal(await ai.getByRole('dialog').count(), 0, 'profile fields should not open a modal');
+  assert.equal(await ai.locator('.panel-backdrop').count(), 0, 'profile editing should not add a drawer backdrop');
+  assert.equal(await ai.locator('.shell').getAttribute('inert'), null, 'profile fields should leave the page shell active');
+  if (shots) { await ai.waitForTimeout(300); await ai.screenshot({ path: shots + '/agent-profile-editable.png' }); }
+  const originalInstructions = await instructions.inputValue();
+  await instructions.fill('Browser-check inline instructions.');
+  await ai.getByRole('button', { name: 'Save changes' }).click();
+  await ai.waitForFunction(() => {
+    const button = document.querySelector('button[form="agent-config-form"][type="submit"]');
+    return button instanceof HTMLButtonElement && button.disabled && button.textContent?.trim() === 'Save changes';
+  });
+  assert.equal(await instructions.inputValue(), 'Browser-check inline instructions.');
+  await instructions.fill(originalInstructions);
+  await ai.getByRole('button', { name: 'Save changes' }).click();
+  await ai.waitForFunction(() => {
+    const button = document.querySelector('button[form="agent-config-form"][type="submit"]');
+    return button instanceof HTMLButtonElement && button.disabled && button.textContent?.trim() === 'Save changes';
+  });
+  await ai.getByRole('textbox', { name: 'System prompt' }).fill('Unsaved browser-check text');
+  const discardPrompt = ai.waitForEvent('dialog');
+  const discardClick = ai.getByRole('button', { name: 'Discard', exact: true }).click();
+  const discardDialog = await discardPrompt;
+  assert.match(discardDialog.message(), /Discard unsaved agent changes/);
+  await discardDialog.accept();
+  await discardClick;
+  assert.equal(await instructions.inputValue(), originalInstructions);
   await ai.reload();
-  await ai.getByRole('heading', { name: 'Campaign analyst', level: 1 }).waitFor();
+  await ai.getByLabel('Agent name').waitFor();
+  assert.equal(await ai.getByLabel('Agent name').inputValue(), 'Campaign analyst');
   await aiContext.close();
   const aiPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', isMobile: true, hasTouch: true });
   const aiAgent = await aiPhone.newPage();
@@ -374,7 +477,7 @@ try {
   assert.equal(await aiAgent.getByRole('button', { name: 'Edit agent' }).count(), 0);
   assert.equal(await aiAgent.getByRole('button', { name: 'Delete' }).count(), 0);
   await aiAgent.getByText('You can use it in the Command Center.').waitFor();
-  assert.equal(await aiAgent.getByRole('tab', { name: /^Instructions/ }).count(), 0);
+  assert.equal(await aiAgent.getByRole('tab', { name: /^Chat$/ }).count(), 0);
   assert.equal(await aiAgent.getByRole('button', { name: 'Simulate' }).count(), 0);
   await aiAgent.getByRole('heading', { name: 'Reads for you' }).waitFor();
   assert.ok(await aiAgent.evaluate(() => document.documentElement.scrollWidth <= 390));

@@ -31,13 +31,13 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 
 - Vue 3 + Vite + Tailwind (`web/`), no Pinia: state lives in components and `web/api.ts`. No native `<select>`: use `web/UiSelect.vue`.
 - Node 24 TypeScript API run directly by node (`server/*.ts`, no build step on the server). `server/app.ts` is the router; `server/vercel.ts` wraps it for Vercel.
-- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **027** (024 Finance, contact field changes and evaluation clips; 025 HR and call samples; 026 persons and HR profile, Vapi). Open PRs #43 and #44 add none. Shared prefixes are fine; never renumber a pushed one.
+- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **030** (027 configures the Vapi SIP bridge; 028 adds temporary persona fields; 029 consolidates behavior into one shared AI Layer instruction and removes Vapi prompt modes). Open PRs #43 and #44 add none. Shared prefixes are fine; never renumber a pushed one.
 - Voice worker: `agent/` (LiveKit Agents for Node, its own package and Dockerfile).
 
 ## Architecture
 
 - **Tenant isolation everywhere.** Requests run in a transaction as `dashboard_tenant` with the workspace set; RLS scopes every row. Admin-only and cross-tenant lookups switch to `dashboard_control` (`enterControl`) or use `SECURITY DEFINER` functions. The web login is `dashboard_runtime`, which has no privileges of its own. Never return provider credentials to the browser; secrets are AES-256-GCM encrypted with `INTEGRATIONS_SECRET` (server/secrets.ts).
-- **Vendor-agnostic adapters.** A new provider is one registry entry plus one adapter:
+- **Vendor-agnostic adapters.** AI Layer owns agent purpose, one shared Instructions field, data tools and model selection. Settings → Integrations owns platform and AI-provider configuration. A new provider is one registry entry plus one adapter:
   - Model providers: declarative JSON definitions with versions (`server/providers.ts`, docs/14). Workspace LLM keys: `server/integrations.ts`, `server/llm.ts`.
   - Telephony providers (Twilio, Telnyx, Vonage, Vapi, ACS, LiveKit, Sandbox): `server/telephony-providers.ts`, `server/telephony.ts`, docs/16-telephony.md. Call routing, audio and carrier dialing are still simulated.
   - Voice backends: `server/voice-backends.ts` (LiveKit; Vapi for phone calls, `server/vapi.ts`). Agents are configured only in the provider-neutral `cc.voice-agent/v1` profile (`server/voice-profile.ts`); the UI and core never use provider fields.
@@ -50,7 +50,7 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 - **HR basics** (`server/hr.ts`, `web/Hr.vue`, docs/19-hr.md): directory, onboarding and signing, team signing, weekly schedules; `hr` role, demo sign-in `ns-hr`.
 - **People model.** `dashboard.persons` (026) is the central record for a human who works here; `users.person_id` and `hr_employees.person_id` point at it, and `/api/me` returns `firstName` from it. `dashboard.people` is CRM contacts. Profile pages (`web/HrProfile.vue`) use the contact profile layout.
 - **Field history.** Append-only `contact_field_changes` (024) and `hr_field_changes` (026), one row per changed field, shown on the profile page beside enrichment history.
-- **Vapi** (Codex, `server/vapi.ts`, migration 026_vapi): an AI Layer agent can link a workspace's own Vapi assistant and apply our profile as none, append or replace; Vapi calls become voice sessions with the provider call id and cost. `docs/19-vapi.md` is referenced in code comments but does not exist yet.
+- **Vapi** (`server/vapi.ts`, migration 026_vapi): an AI Layer agent can link a workspace's own Vapi assistant. The shared AI Layer instruction and Talk greeting override its provider prompt and first message; its model, tools and voice remain configured in Vapi. Calls become voice sessions with the provider call id and cost (`docs/19-vapi.md`).
 - **Global dialer** with a credit ledger (append-only), caller IDs, international rules: `server/dialer.ts`, docs/17.
 
 ## Environment variables
@@ -66,6 +66,7 @@ Local: written by `npm run local` (see docs/18). Others, all optional unless not
 | `ANTHROPIC_API_KEY` (+ `*_BASE_URL`, `ALLOW_PRIVATE_LLM_ENDPOINTS`) | Platform default for the Command Center. |
 | `ABLY_API_KEY` | Live updates. |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_CSP_ORIGINS` | Platform LiveKit project. |
+| `VAPI_WEBHOOK_ORIGIN` | Public HTTPS callback origin for the Vapi SIP bridge when the dashboard itself uses localhost. |
 | `VOICE_AGENT_SECRET`, `VOICE_AGENT_NAME`, `VOICE_AGENT_IMAGE`, `VOICE_*_MODEL`, `VOICE_TTS_VOICE` | Voice worker. Production uses `VOICE_AGENT_NAME=connect-agent` (the shared agent in the contact-center-demo LiveKit project). |
 
 Never commit real values. If one is committed, rotate it.
@@ -81,12 +82,11 @@ Vercel project `contact-center-pro` (team lucky-john-faderons-projects) builds e
 3. **The "/audience" question** on agent pages is still open: it was unclear whether Lucky meant the agents URL path, `/ai-layer`, or a per-agent "who may use it" setting.
 4. **Newer screens were not checked in a real browser against production** (voice settings, BYO LiveKit guide, agent simulator window). They pass the local Chrome check only.
 5. **Agent types (Lucky, 2026-11-30), not built yet.** Each agent type gets its own profile on the shared `/agents/<slug>` layout: voice agents a native Voice section (voice, language, turn-taking and interruption, greeting, Gatekeeper/inbound role, outbound only in campaigns, simulator) from `cc.voice-agent/v1`; data/chat agents keep their tools sections. Today the type is implied by the saved voice direction; there is no explicit type field yet.
-6. **Write docs/19-vapi.md** (Vapi backend, assistant linking, override modes, webhooks); `server/vapi.ts` and migration 026_vapi point at it.
-7. **Leftovers from #40:** server tests for contact field history, a local browser check of the contact page, and the duplicate Calling control on the contact page.
-8. **Run the full check after merging #43 and #44.** `check-local.sh` was not run for #38, and the cloud threads may not have run it for every other PR (see each PR body).
-9. HR and Finance have no plan module yet (any Enterprise workspace with the role sees them). Both are demo-basic; Lucky will extend them later.
-10. Live carrier dialing, inbound call routing and audio are still simulated (Telephony, dialer, campaigns).
-11. No real identity provider; sign-in is synthetic.
+6. **Leftovers from #40:** server tests for contact field history, a local browser check of the contact page, and the duplicate Calling control on the contact page.
+7. **Run the full check after merging #43 and #44.** `check-local.sh` was not run for #38, and the cloud threads may not have run it for every other PR (see each PR body).
+8. HR and Finance have no plan module yet (any Enterprise workspace with the role sees them). Both are demo-basic; Lucky will extend them later.
+9. Live carrier dialing, inbound call routing and audio are still simulated (Telephony, dialer, campaigns).
+10. No real identity provider; sign-in is synthetic.
 
 ## Conventions
 
