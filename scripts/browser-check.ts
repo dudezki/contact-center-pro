@@ -216,7 +216,8 @@ try {
   await manager.getByLabel('Add a note').fill('Browser check note');
   await manager.getByRole('button', { name: 'Save note' }).click();
   await manager.locator('.timeline > li').first().getByText('Browser check note').waitFor();
-  await manager.getByRole('button', { name: 'Edit' }).click();
+  // Exact: each record property now has its own "Edit <field>" button beside the drawer's "Edit".
+  await manager.getByRole('button', { name: 'Edit', exact: true }).click();
   const editDrawer = manager.getByRole('dialog', { name: contactName ?? '' });
   await editDrawer.getByLabel('Company').fill('Quick edit check');
   await editDrawer.getByRole('button', { name: 'Save changes' }).click();
