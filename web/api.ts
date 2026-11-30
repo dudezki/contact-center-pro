@@ -143,6 +143,8 @@ export type AiAgent = {
   id: string; slug: string; name: string; purpose: string; instructions?: string; tools: string[]; allowedRoles: string[];
   canDelegate: boolean; models: AgentModel[]; active: boolean; version: number; updatedAt: string;
   yourTools: string[]; usage?: { runs: number; tokens: number };
+  // Phone calls: the saved voice direction (null when voice is off) and whether it is the workspace Gatekeeper.
+  voice: { direction: 'inbound' | 'outbound' | 'both' | null; gatekeeper: boolean };
 };
 export type AiLayerView = {
   canManage: boolean;
@@ -154,6 +156,7 @@ export type AiLayerView = {
   // Last 30 days, admins only.
   usage: { byModel: ModelUsage[]; byPerson: { id: string; name: string | null; questions: number; tokens: number }[] } | null;
   agents: AiAgent[];
+  hasGatekeeper: boolean;
 };
 // One agent hand-off inside a Command Center answer: a sub-thread of the chat.
 export type Handoff = {

@@ -301,6 +301,9 @@ try {
   assert.equal(await ai.getByRole('checkbox', { name: 'Quality', exact: true }).first().isChecked(), true);
   await ai.keyboard.press('Escape');
   await ai.getByRole('button', { name: 'New agent' }).waitFor();
+  // Voice agents are rows in the one list: no separate Voice agents block, and the Gatekeeper is made from the top.
+  await ai.getByRole('button', { name: 'New Gatekeeper' }).waitFor();
+  assert.equal(await ai.getByRole('heading', { name: 'Voice agents' }).count(), 0);
   // The magnifier opens the agent's profile by slug; its Edit button opens the same drawer.
   await ai.getByRole('link', { name: 'Open Campaign analyst' }).click();
   await ai.getByRole('heading', { name: 'Campaign analyst', level: 1 }).waitFor();
