@@ -61,7 +61,7 @@ async function callPhone() {
         speaks from its own voice profile, with this campaign’s script and customer profile as context. The persona fields below are not used.
       </template>
       <template v-else-if="direction === 'outbound'">Outbound calls use this campaign’s persona below, or an AI Layer agent with an outbound voice profile.</template>
-      <template v-else>The persona below answers. Set up a Gatekeeper in AI Layer → Voice agents, or pick an AI Layer agent.</template>
+      <template v-else>The persona below answers. Make an AI Layer agent the Gatekeeper on its page, or pick one here.</template>
     </p>
     <p v-if="problem" class="hint warn" role="alert">{{ problem }}</p>
     <p v-if="voice.backend === 'vapi'" class="hint">Calls run on your Vapi assistants. Browser test calls through Vapi are not available yet{{ voice.phoneTest ? ': use Call my phone below.' : '.' }}</p>
@@ -75,7 +75,7 @@ async function callPhone() {
       <button class="ghost small" type="button" :disabled="!voice.trunk || dialing || !phone.trim()" @click="callPhone">{{ dialing ? 'Ringing…' : 'Call me' }}</button>
       <p class="hint">{{ voice.backend === 'vapi' ? 'Vapi rings your phone from this campaign’s Vapi number (or the workspace default) with the agent’s linked assistant. Admins only, ten a day. Do-not-call numbers are refused.'
         : voice.trunk ? 'Rings your phone through the workspace’s SIP outbound trunk. Admins only, ten a day. Do-not-call numbers are refused.'
-        : 'Add a SIP outbound trunk in AI Layer → Voice agents to ring a real phone.' }}</p>
+        : 'Add a SIP outbound trunk in Settings → Integrations → Telephony to ring a real phone.' }}</p>
       <p v-if="dialed" class="hint" role="status">{{ dialed }}</p>
     </div>
   </div>

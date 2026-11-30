@@ -5,8 +5,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import AgentEditor from './AgentEditor.vue';
-import VoiceGatekeeper from './VoiceGatekeeper.vue';
-import { api, ApiError, type AiAgent, type AiLayerView } from './api';
+import { api, ApiError, type AiAgent, type AiLayerView, type VoiceSettingsView } from './api';
 
 const props = defineProps<{ tenant: string }>();
 const emit = defineEmits<{ drawer: [open: boolean]; navigate: [url: string] }>();
@@ -53,6 +52,19 @@ async function deleted(name: string) {
   await load();
 }
 
+// ---- Voice: agents that take phone calls are ordinary rows; the Gatekeeper is one of them ----
+const voiceLabel = (agent: AiAgent) => agent.voice.gatekeeper ? 'Gatekeeper'
+  : ({ inbound: 'Takes calls', outbound: 'Makes calls', both: 'Takes and makes calls' } as Record<string, string>)[agent.voice.direction ?? ''] ?? '';
+const voiceTip = (agent: AiAgent) => agent.voice.gatekeeper ? 'Answers inbound calls by default' : 'Voice agent';
+// One click: an agent with the standard inbound voice profile, set as the workspace's default inbound agent.
+async function newGatekeeper() {
+  busy.value = true; problem.value = ''; notice.value = '';
+  try {
+    const result = await api<VoiceSettingsView & { created: { slug: string } }>(`/api/tenants/${props.tenant}/voice/gatekeeper`, 'POST');
+    emit('navigate', `/workspaces/${props.tenant}/agents/${result.created.slug}`);
+  } catch (reason) { problem.value = describe(reason); busy.value = false; }
+}
+
 // ---- Daily token cap ----
 const cap = ref(0);
 watch(view, (value) => { if (value) cap.value = value.limits.dailyTokenCap; });
@@ -77,7 +89,9 @@ onBeforeUnmount(() => controller.abort());
   <template v-if="view">
     <div class="block-head"><h2 id="agents-title"><Icon name="ai" class="head-icon" />Agents</h2>
       <span>{{ view.agents.filter((agent) => agent.active).length }} active</span>
-      <button v-if="view.canManage" class="primary small head-action" type="button" @click="edit()"><Icon name="plus" />New agent</button></div>
+      <span v-if="view.canManage" class="head-action">
+        <button v-if="!view.hasGatekeeper" class="ghost small" type="button" :disabled="busy" data-tip="An agent that answers inbound calls by default" @click="newGatekeeper"><Icon name="calls" />New Gatekeeper</button>
+        <button class="primary small" type="button" @click="edit()"><Icon name="plus" />New agent</button></span></div>
     <p v-if="!view.agents.length" class="empty">{{ view.canManage ? 'No agents yet. Create one, and the Command Center can hand it tasks that fit its purpose.' : 'There are no agents you can use yet. A workspace admin can set them up.' }}</p>
     <div v-else class="table-wrap bleed"><table v-cards class="inbox ai-agents" aria-labelledby="agents-title">
       <thead><tr>
@@ -90,7 +104,8 @@ onBeforeUnmount(() => controller.abort());
         <th scope="col" class="view-col"><span class="sr-only">Actions</span></th>
       </tr></thead>
       <tbody><tr v-for="agent in view.agents" :key="agent.id">
-        <td><a class="subject row-link" :href="profileUrl(agent)" @click.prevent="emit('navigate', profileUrl(agent))">{{ agent.name }}</a><span class="meta"><span>{{ agent.purpose }}</span></span></td>
+        <td><a class="subject row-link" :href="profileUrl(agent)" @click.prevent="emit('navigate', profileUrl(agent))">{{ agent.name }}</a>
+          <span v-if="voiceLabel(agent)" class="voice-chip" :class="{ gatekeeper: agent.voice.gatekeeper }" :data-tip="voiceTip(agent)"><Icon name="calls" />{{ voiceLabel(agent) }}</span><span class="meta"><span>{{ agent.purpose }}</span></span></td>
         <td><span class="tool-list">{{ (view.canManage ? agent.tools : agent.yourTools).map(toolLabel).join(', ') || 'None' }}</span>
           <span v-if="agent.canDelegate" class="meta"><span>Can hand tasks to other agents</span></span></td>
         <td class="hide-sm">{{ agent.allowedRoles.length ? agent.allowedRoles.map(roleLabel).join(', ') : 'Everyone' }}</td>
@@ -103,9 +118,8 @@ onBeforeUnmount(() => controller.abort());
         </span></td>
       </tr></tbody>
     </table></div>
-    <p class="hint section-note">An agent never has access of its own. It reads only what the person asking could open in the dashboard, and only through the tools it is given here.</p>
-
-    <VoiceGatekeeper v-if="view.canManage" :tenant="tenant" @navigate="(url) => emit('navigate', url)" @changed="load" />
+    <p class="hint section-note">An agent never has access of its own. It reads only what the person asking could open in the dashboard, and only through the tools it is given here.
+      <template v-if="view.canManage">Give an agent a voice on its page; the Gatekeeper answers inbound calls by default.</template></p>
 
     <template v-if="view.canManage && view.limits.usedToday !== null">
       <div class="block-head section-gap"><h2 id="usage-title"><Icon name="analytics" class="head-icon" />Usage today</h2><span>Command Center and agents, all providers</span></div>

@@ -75,6 +75,11 @@ export async function listAgents(db: Client, tenant: string, actor: Actor, catal
       GROUP BY user_id ORDER BY sum(input_tokens + output_tokens) DESC LIMIT 100`, [tenant])).rows
       .map((row) => ({ id: row.id as string, name: (members.find((item) => item.id === row.id)?.subject as string | undefined) ?? null,
         questions: (row.questions as number | null) ?? 0, tokens: Number(row.tokens) })) : [];
+  // Which agents take phone calls, and which one is the workspace Gatekeeper (default inbound agent), so the list
+  // shows voice agents as ordinary rows rather than a separate block.
+  const { rows: voiceRows } = await db.query(`SELECT a.id, a.voice_direction AS direction, s.inbound_agent_id = a.id AS gatekeeper
+      FROM dashboard.ai_layer_agents a LEFT JOIN dashboard.voice_settings s ON s.tenant_id = a.tenant_id WHERE a.tenant_id=$1`, [tenant]);
+  const voiceOf = new Map(voiceRows.map((row) => [row.id as string, { direction: (row.direction as string | null) ?? null, gatekeeper: !!row.gatekeeper }]));
   const limits = await todayUsage(db, tenant);
   return {
     canManage: manage,
@@ -91,7 +96,9 @@ export async function listAgents(db: Client, tenant: string, actor: Actor, catal
       // What the agent can read when this person asks: its tools intersected with this person's.
       yourTools: agent.tools.filter((name) => mine.has(name)),
       usage: manage ? byAgent.get(agent.id) ?? { runs: 0, tokens: 0 } : undefined,
+      voice: voiceOf.get(agent.id) ?? { direction: null, gatekeeper: false },
     })),
+    hasGatekeeper: voiceRows.some((row) => row.gatekeeper),
   };
 }
 

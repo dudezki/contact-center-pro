@@ -1617,6 +1617,11 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
   assert.equal(voice.direction, 'inbound');
   assert.equal(voice.gatekeeper, true);
   assert.equal(voice.profile.schema, 'cc.voice-agent/v1');
+  // The AI Layer list shows voice agents as ordinary rows, marking the Gatekeeper.
+  const layer = (await call(N + '/ai-agents', admin)).data;
+  assert.equal(layer.hasGatekeeper, true);
+  assert.deepEqual(layer.agents.find((agent: { id: string }) => agent.id === gatekeeper).voice, { direction: 'inbound', gatekeeper: true });
+  assert.ok(layer.agents.filter((agent: { voice: { gatekeeper: boolean } }) => agent.voice.gatekeeper).length === 1);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, manager)).status, 403);
   assert.ok([403, 404].includes((await call(`/tenants/${beacon.id}/ai-agents/${gatekeeper}/voice`, beaconAdmin)).status), 'another workspace cannot read it');
 

@@ -33,6 +33,11 @@ at `/workspaces/:id/agents/:slug` (the AI Layer itself is `/workspaces/:id/agent
 links redirect there). The profile shows purpose, what the agent reads for the viewer, who can use it, which agents
 it hands tasks to, and for admins its models, instructions, voice profile, simulator, last change and usage by day.
 
+It is one list of agents. Voice agents are ordinary rows with a call chip ("Takes calls", "Makes calls", or a tinted
+"Gatekeeper" for the workspace's default inbound agent); there is no separate voice block. Admins get *New agent*
+at the top, plus *New Gatekeeper* while the workspace has none. Any agent with an inbound voice can be made the
+Gatekeeper, or stop being it, from the Voice box on its profile (`PUT /voice/settings { inboundAgentId }`).
+
 The profile's controls follow the viewer's privilege, from the `access` the server returns with it:
 
 | Viewer | Sees | Controls |

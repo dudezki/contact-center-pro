@@ -69,6 +69,20 @@ async function remove() {
     emit('navigate', page());
   } catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
 }
+// Gatekeeper: the workspace's default inbound agent, set or cleared from the agent itself (admins, server checks).
+const gatekeeperBusy = ref(false);
+async function setGatekeeper(on: boolean) {
+  if (!data.value) return;
+  gatekeeperBusy.value = true; problem.value = ''; notice.value = '';
+  try {
+    await api(`/api/tenants/${props.tenant}/voice/settings`, 'PUT', { inboundAgentId: on ? data.value.agent.id : null });
+    notice.value = on ? `${data.value.agent.name} is now the Gatekeeper.` : `${data.value.agent.name} is no longer the Gatekeeper.`;
+    await load();
+  } catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  finally { gatekeeperBusy.value = false; }
+}
+const takesInbound = computed(() => ['inbound', 'both'].includes(data.value?.connections.voice.direction ?? ''));
+
 // One line on what this person can do here, from the server's access answer.
 function accessLabel(access: Profile['access']) {
   const can = [access.use && 'use it in the Command Center', access.edit && 'edit it', access.delete && 'delete it'].filter(Boolean);
@@ -227,12 +241,18 @@ onBeforeUnmount(() => controller.abort());
           </ul>
           <p v-else class="related-empty">No data tools. It reasons over the task it is given.</p>
         </section>
-        <section v-if="data.connections.voice.direction || data.connections.voice.gatekeeper" aria-labelledby="agent-voice">
+        <section v-if="data.connections.voice.direction || data.connections.voice.gatekeeper || data.canManage" aria-labelledby="agent-voice">
           <h2 id="agent-voice" class="record-label">Voice</h2>
-          <ul class="related-list">
+          <ul v-if="data.connections.voice.direction || data.connections.voice.gatekeeper" class="related-list">
             <li><div><strong>{{ data.connections.voice.gatekeeper ? 'Workspace Gatekeeper' : 'Voice agent' }}</strong>
               <span class="meta"><span>{{ directionLabels[data.connections.voice.direction ?? ''] ?? 'Voice off' }}</span><span v-if="data.connections.voice.backend">{{ data.connections.voice.backend === 'livekit' ? 'LiveKit' : data.connections.voice.backend }}</span></span></div></li>
           </ul>
+          <p v-else class="related-empty">Voice is off. <button class="ghost small" type="button" @click="tab = 'voice'">Set up voice</button></p>
+          <template v-if="data.canManage && (takesInbound || data.connections.voice.gatekeeper)">
+            <p class="related-empty">{{ data.connections.voice.gatekeeper ? 'Answers inbound calls for campaigns without their own voice agent, and numbers routed to a queue.' : 'Make it the Gatekeeper to answer inbound calls by default, in place of any current one.' }}</p>
+            <button class="ghost small" type="button" :disabled="gatekeeperBusy" @click="setGatekeeper(!data.connections.voice.gatekeeper)">
+              <Icon name="calls" />{{ data.connections.voice.gatekeeper ? 'Stop being the Gatekeeper' : 'Make Gatekeeper' }}</button>
+          </template>
         </section>
         <section v-if="data.canManage" aria-labelledby="agent-campaigns">
           <div class="record-label-row"><h2 id="agent-campaigns" class="record-label">Campaigns</h2><span>{{ data.connections.campaigns.length }}</span></div>

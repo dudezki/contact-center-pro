@@ -1911,3 +1911,9 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 /* HR profile (web/HrProfile.vue): the onboarding checklist in the About column. */
 .onboarding-steps li { padding-block: 4px; }
 .onboarding-steps .check { font-weight: 500; }
+
+/* AI Layer list (web/AiLayer.vue): voice agents are ordinary rows with a small chip; the Gatekeeper's is tinted. */
+.voice-chip { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: var(--sunk); color: var(--muted); font-size: 11.5px; font-weight: 600; vertical-align: 1px; white-space: nowrap; }
+.voice-chip .icon { width: 12px; height: 12px; }
+.voice-chip.gatekeeper { background: var(--violet-soft); color: var(--violet); }
+.record-related section > .ghost.small { justify-self: start; margin-top: 4px; }
