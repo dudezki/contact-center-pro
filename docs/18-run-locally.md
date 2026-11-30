@@ -25,6 +25,7 @@ Open http://127.0.0.1:4173. The seeded sign-ins are written to `.local/demo-acco
 - `DATABASE_URL`: the `dashboard_runtime` login with a random password (`LOCAL_RUNTIME_PASSWORD` keeps it stable across reruns).
 - `HOST=127.0.0.1`, `PORT=4173`, `APP_ORIGIN`, `DEMO_AUTH=1`, `DEMO_SIMULATION=1`.
 - `INTEGRATIONS_SECRET`, `VOICE_AGENT_SECRET`: random values.
+- `DEMO_AUTH_PUBLIC=1` and a random `DEMO_PASSWORD`: every demo account is set to this one password on each setup run, and the sign-in picker fills it in, as on the hosted demo. Anyone who can open the page can sign in as any account, admins included, so keep the app on loopback. Set `DEMO_AUTH_PUBLIC=0` in `.env` to keep the seeded per-account passwords instead (an earlier setup run may have already replaced them; `npm run local:reset` reseeds).
 
 The owner login (`cc_owner`, password in `docker-compose.yml`) is local only and bound to loopback. Setup refuses a `LOCAL_DATABASE_ADMIN_URL` that is not on localhost.
 

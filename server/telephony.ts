@@ -263,8 +263,15 @@ const ok = (body = '{"ok":true}'): WebhookResponse => ({ status: 200, contentTyp
 // One webhook request from a provider. `url` is the full URL the provider called (Twilio signs it).
 // Unknown tokens get 404 and leave no trace. A known token with a bad signature is logged as rejected (with no
 // body details) for the workspace's admins and gets 401.
+// A provider whose webhooks also drive calls registers here (Vapi: server/vapi.ts). It runs after the event is logged,
+// outside that transaction, and its answer (if any) is the webhook's response, for example the assistant to use.
+type CallHandler = (tenant: string, payload: Record<string, unknown>, creds: Credentials) => Promise<WebhookResponse | undefined>;
+const callHandlers = new Map<TelephonyProvider, CallHandler>();
+export function useCallHandler(name: TelephonyProvider, handler: CallHandler) { callHandlers.set(name, handler); }
+
 export async function receiveWebhook(token: string, url: string, headers: Record<string, string | undefined>, raw: Buffer): Promise<WebhookResponse> {
-  return transaction(async (db) => {
+  let follow: { tenant: string; name: TelephonyProvider; payload: Record<string, unknown>; creds: Credentials } | undefined;
+  const response = await transaction(async (db): Promise<WebhookResponse> => {
     const { rows: [target] } = await db.query('SELECT tenant_id, provider FROM dashboard.telephony_webhook_target($1)', [tokenHash(token)]);
     if (!target || !isTelephonyProvider(target.provider)) return { status: 404, contentType: 'application/json; charset=utf-8', body: '{"code":"route_not_found"}' };
     const tenant = target.tenant_id as string;
@@ -277,8 +284,11 @@ export async function receiveWebhook(token: string, url: string, headers: Record
       return { status: 401, contentType: 'application/json; charset=utf-8', body: '{"code":"invalid_signature"}' };
     }
     for (const event of verdict.events.slice(0, 10)) await record(db, tenant, name, event, null);
+    if (verdict.payload && callHandlers.has(name)) follow = { tenant, name, payload: verdict.payload, creds: creds! };
     return verdict.reply ? { status: 200, ...verdict.reply } : ok();
   });
+  if (!follow) return response;
+  return await callHandlers.get(follow.name)!(follow.tenant, follow.payload, follow.creds) ?? response;
 }
 
 async function record(db: Client, tenant: string, name: string, event: CallEvent | null, reason: string | null) {

@@ -3,7 +3,9 @@ set -euo pipefail
 umask 077
 root="$(mktemp -d /tmp/contact-center-check.XXXXXX)"
 export PGHOST="$root" PGPORT=55473
-export CHECK_URL=http://127.0.0.1:4173
+# CHECK_PORT runs the check beside a local copy already on 4173 (npm run local).
+export PORT="${CHECK_PORT:-4173}"
+export CHECK_URL="http://127.0.0.1:$PORT"
 app=''
 mock=''
 cleanup() {
@@ -26,6 +28,7 @@ psql -X -d contact_center -f db/tests/integration_isolation.sql
 psql -X -d contact_center -f db/tests/notification_isolation.sql
 psql -X -d contact_center -f db/tests/telephony_isolation.sql
 psql -X -d contact_center -f db/tests/dialer_isolation.sql
+psql -X -d contact_center -f db/tests/clip_isolation.sql
 psql -X -d contact_center -f db/tests/voice_isolation.sql
 PGDATABASE=contact_center node scripts/seed.ts > "$root/credentials.json"
 export TEST_CREDENTIALS="$root/credentials.json"
@@ -34,13 +37,13 @@ node tests/mock-anthropic.ts &
 mock=$!
 export MOCK_ANTHROPIC_URL=http://127.0.0.1:4181
 # Live updates publish to the same stand-in's Ably endpoints (the browser check cannot reach Ably and keeps polling).
-# Workspace providers (Settings, Integrations) and Apollo enrichment talk to the same stand-in: OpenAI and Google AI
+# Workspace providers (Settings, Integrations), Apollo enrichment and Vapi talk to the same stand-in: OpenAI and Google AI
 # through their base URLs, Ollama through a loopback address, which ALLOW_PRIVATE_LLM_ENDPOINTS permits for this check only.
 # The voice agent check acts as the worker (agent/) with a check-only secret and a placeholder LiveKit project.
 export VOICE_AGENT_SECRET=check-only-voice-agent-secret-0123456789 LIVEKIT_URL=wss://check.livekit.cloud
 PGUSER=dashboard_runtime PGDATABASE=contact_center DEMO_AUTH=1 LIVEKIT_API_KEY=APIcheck LIVEKIT_API_SECRET=check-only-livekit-secret-0123456789 ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL=$MOCK_ANTHROPIC_URL \
   OPENAI_BASE_URL=$MOCK_ANTHROPIC_URL/v1 GOOGLE_AI_BASE_URL=$MOCK_ANTHROPIC_URL/v1 ALLOW_PRIVATE_LLM_ENDPOINTS=1 \
-  APOLLO_BASE_URL=$MOCK_ANTHROPIC_URL INTEGRATIONS_SECRET=check-only-integrations-secret \
+  APOLLO_BASE_URL=$MOCK_ANTHROPIC_URL VAPI_BASE_URL=$MOCK_ANTHROPIC_URL/vapi INTEGRATIONS_SECRET=check-only-integrations-secret \
   ABLY_API_KEY=appid.keyid:check-secret ABLY_REST_URL=$MOCK_ANTHROPIC_URL/ably node server/index.ts > "$root/app.log" 2>&1 &
 app=$!
 for (( attempt=0; attempt<70; attempt++ )); do

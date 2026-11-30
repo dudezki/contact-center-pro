@@ -12,7 +12,8 @@ await db.connect();
 try {
   await db.query('CREATE TABLE IF NOT EXISTS public.cc_schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
   const applied = new Set((await db.query('SELECT name FROM public.cc_schema_migrations')).rows.map((row) => row.name));
-  for (const name of (await readdir('db/migrations')).filter((file) => file.endsWith('.sql')).sort()) {
+  for (const name of (await readdir('db/migrations')).filter((file) => file.endsWith('.sql') && !file.startsWith('.')).sort()) {
+    // Dotfiles are skipped: macOS writes ._name.sql metadata files beside each file on non-APFS volumes.
     if (applied.has(name)) continue;
     // Each file is applied with its tracking row in one transaction, so the files' own BEGIN/COMMIT lines
     // and psql meta-commands such as \set are left out; the transaction stops on the first error instead.

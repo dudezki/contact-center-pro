@@ -207,7 +207,7 @@ onBeforeUnmount(() => controller.abort());
         </template>
 
         <AgentVoice v-else-if="tab === 'voice'" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :agent-name="data.agent.name"
-          @saved="voiceRevision++" @dirty="(value) => voiceDirty = value" />
+          @saved="voiceRevision++" @dirty="(value) => voiceDirty = value" @navigate="(url) => emit('navigate', url)" />
 
         <template v-else-if="tab === 'usage'">
           <p v-if="!data.daily.length" class="empty">The Command Center hasn't handed this agent a task in the last 30 days.</p>

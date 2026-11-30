@@ -3,12 +3,13 @@
 // takes calls in. The simulator that tries the saved profile is pinned in the profile's header (AgentSimulator.vue).
 // The server validates the profile and checks the version on save (server/voice.ts, server/voice-profile.ts).
 import { computed, onMounted, ref, watch } from 'vue';
+import AgentVapi from './AgentVapi.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type AgentVoiceView, type VoiceDirection, type VoiceProfile } from './api';
 
 const props = defineProps<{ tenant: string; agentId: string; agentName: string }>();
 // saved: the simulator reloads the profile it uses. dirty: it warns that unsaved edits are not simulated yet.
-const emit = defineEmits<{ saved: []; dirty: [value: boolean] }>();
+const emit = defineEmits<{ saved: []; dirty: [value: boolean]; navigate: [url: string] }>();
 
 const base = `/api/tenants/${props.tenant}/ai-agents/${props.agentId}/voice`;
 const view = ref<AgentVoiceView>();
@@ -66,6 +67,9 @@ onMounted(load);
   <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
   <p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading voice profile…</span><i></i></div>
+  <!-- On the Vapi backend the agent speaks through a Vapi assistant the workspace built; the profile below can still apply. -->
+  <AgentVapi v-if="view?.backend === 'vapi'" :tenant="tenant" :agent-id="agentId" :telephony-page="`/workspaces/${tenant}/integrations/telephony`"
+    @navigate="(url) => emit('navigate', url)" />
 
   <form v-if="view && profile" class="setup agent-voice" aria-labelledby="agent-voice" @submit.prevent="save">
     <div class="setup-trio">

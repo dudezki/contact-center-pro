@@ -1,3 +1,4 @@
+import type { CallSampleKey } from './callSamples';
 export type Identity = { id: string; subject: string; platform: string[] };
 export type Workspace = { id: string; displayName: string; role: string; available: boolean };
 export type Context = Workspace & { plan: string; modules: string[]; planModules: string[]; permissions: string[]; seats: number };
@@ -20,12 +21,14 @@ export type BargeView = {
 };
 export type Scores = { greeting: number; accuracy: number; compliance: number; empathy: number; resolution: number };
 export type Evaluation = Scores & { id: string; conversationId: string; subject: string; queue: string; channel: string;
-  agentId: string; agent: string; reviewer: string; score: number; notes: string; createdAt: string };
+  agentId: string; agent: string; reviewer: string; score: number; notes: string; createdAt: string ;
+  clips?: { id: string; label: string; startMs: number; endMs: number }[] };
 export type QualityEvidence = {
-  recording: 'late_fee_demo' | null;
+  recording: CallSampleKey | null;
   transcript: { speaker: 'caller' | 'agent'; text: string; at: string }[];
 };
-export type Reviewable = { id: string; subject: string; queue: string; channel: string; agentId: string; agent: string; handleSeconds: number | null; openedAt: string };
+export type Reviewable = { id: string; subject: string; queue: string; channel: string; agentId: string; agent: string; handleSeconds: number | null; openedAt: string;
+  hasRecording: boolean; hasTranscript: boolean };
 export type Campaign = {
   id: string; slug: string; name: string; direction: 'inbound' | 'outbound'; status: 'draft' | 'active' | 'paused' | 'completed';
   agentMode: 'ai' | 'human' | 'blended'; number: string | null; pacing: number | null; queueId: string; queue: string;
@@ -47,7 +50,7 @@ export type CampaignDetail = {
 // the campaign's own Setup persona.
 export type CampaignVoice = {
   agentId: string | null; gatekeeper: { id: string; name: string; slug: string } | null;
-  options: { id: string; name: string; slug: string; active: boolean }[]; phoneTest: boolean; trunk: boolean;
+  options: { id: string; name: string; slug: string; active: boolean }[]; phoneTest: boolean; trunk: boolean; backend: string;
 };
 export type VoiceDirection = 'inbound' | 'outbound' | 'both';
 // The standard voice agent profile, cc.voice-agent/v1 (server/voice-profile.ts).
@@ -257,6 +260,17 @@ const messages: Record<string,string> = {
   too_many_test_calls: 'You already have two test calls open. Hang up one first.',
   too_many_phone_tests: 'You have used today’s ten phone test calls. Try again tomorrow or use the browser test.',
   voice_backend_unsupported: 'That voice backend has no adapter yet. Use LiveKit for now.',
+  vapi_not_connected: 'Connect Vapi first: Settings → Integrations → Telephony, Vapi row (private API key and webhook secret).',
+  vapi_auth_failed: 'Vapi refused the private API key. Check it in Settings → Integrations → Telephony.',
+  vapi_unreachable: 'Vapi did not answer. Try again in a moment.',
+  vapi_failed: 'Vapi could not do that. Check the assistant and number in your Vapi dashboard, then try again.',
+  vapi_assistant_not_found: 'That assistant is not in your Vapi account any more. Pick another one.',
+  invalid_vapi_assistant: 'Pick an assistant from the list.',
+  invalid_vapi_override: 'Pick how the voice profile applies.',
+  invalid_vapi_number: 'Pick one of your synced Vapi numbers.',
+  vapi_assistant_missing: 'This campaign’s voice agent has no linked Vapi assistant. Link one on its AI Layer page (Voice).',
+  vapi_number_missing: 'No Vapi number to call from. Assign one to this campaign, or pick a default in Telephony → Voice calls.',
+  vapi_browser_unavailable: 'Browser calls through Vapi are not available yet. Use “Call my phone” on an outbound campaign to try a Vapi assistant.',
   invalid_voice_backend: 'Choose one of the listed voice backends.',
   invalid_outbound_trunk: 'Enter the SIP outbound trunk ID from LiveKit (for example ST_abc123).',
   invalid_voice_agent: 'Choose one of this workspace’s AI Layer agents.',
@@ -292,6 +306,7 @@ const messages: Record<string,string> = {
   invalid_scores: 'Score every criterion from 1 to 5.',
   invalid_state: 'Choose a valid status.',
   call_not_live: 'That call has already ended.',
+  call_has_no_audio: 'This is a simulated call, so there is no audio to join.',
   already_barged: 'Another manager has already joined this call.',
   not_barged: 'You are not on this call.',
   call_not_found: 'That call is no longer on the floor.',

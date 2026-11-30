@@ -2,6 +2,7 @@
 // the SPA as static files, and the API as one Node.js function bundled with its dependencies.
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { build } from 'vite';
+import { styleSrc } from '../server/csp.ts';
 
 const output = '.vercel/output';
 const fn = `${output}/functions/api.func`;
@@ -46,10 +47,10 @@ const liveKit = ['wss://*.livekit.cloud', 'https://*.livekit.cloud',
 const security = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKit}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
+  'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src ${styleSrc}; media-src 'self' blob:; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKit}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   'Strict-Transport-Security': 'max-age=63072000',
 };
-const spa = '^/(?:platform(?:/(?:workspaces|subscriptions|grants|models|usage))?|workspaces/[0-9a-fA-F-]{36}(?:/[a-z]+(?:/[a-zA-Z0-9-]{1,100})?)?)?$';
+const spa = '^/(?:platform(?:/(?:workspaces|subscriptions|grants|models|usage))?|workspaces/[0-9a-fA-F-]{36}(?:/[a-z]+(?:-[a-z]+)*(?:/[a-zA-Z0-9-]{1,100})?)?)?$';
 await mkdir(output, { recursive: true });
 await writeFile(`${output}/config.json`, JSON.stringify({
   version: 3,

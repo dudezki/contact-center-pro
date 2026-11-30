@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import pg from 'pg';
+import { passwordHash } from '../server/auth.ts';
 
 const admin = process.env.LOCAL_DATABASE_ADMIN_URL ?? 'postgresql://cc_owner:local-only-owner-password@127.0.0.1:55432/contact_center';
 const host = new URL(admin);
@@ -26,7 +27,12 @@ const defaults: [string, string][] = [
   // Voice agents: the app signs worker tokens with this. Add LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET
   // (or connect LiveKit in Telephony) to make real test calls.
   ['VOICE_AGENT_SECRET', fresh(36)],
+  // Shared demo password: every demo account uses it and the sign-in picker fills it in (as on the hosted demo).
+  // Anyone who can open the page can then sign in as any account. Set DEMO_AUTH_PUBLIC=0 to keep the seeded
+  // per-account passwords instead.
+  ['DEMO_AUTH_PUBLIC', '1'], ['DEMO_PASSWORD', fresh(12)],
 ];
+const setting = (key: string) => env.get(key) ?? defaults.find(([name]) => name === key)?.[1];
 const added = defaults.filter(([key]) => !env.has(key));
 if (added.length) {
   const text = [...lines.filter((line, index) => line || index < lines.length - 1), ...(lines.length ? [''] : []),
@@ -63,5 +69,27 @@ if (count === 0) {
   console.log('Seeded the demo. Sign-ins are in .local/demo-accounts.json (keep it private).');
 } else {
   console.log('Demo data already present; left as it is. Sign-ins are in .local/demo-accounts.json.');
+}
+
+// Shared demo password (DEMO_AUTH_PUBLIC=1): apply it to every demo account, as scripts/vercel-db.ts does on Vercel,
+// and keep .local/demo-accounts.json in step with it.
+const shared = setting('DEMO_AUTH_PUBLIC') === '1' ? setting('DEMO_PASSWORD') : undefined;
+if (shared) {
+  const owner = new pg.Client({ connectionString: admin });
+  await owner.connect();
+  try {
+    const { rows } = await owner.query('SELECT user_id FROM dashboard.demo_credentials');
+    for (const { user_id } of rows) {
+      const salt = randomBytes(16).toString('hex');
+      await owner.query('UPDATE dashboard.demo_credentials SET salt=$2, password_hash=$3 WHERE user_id=$1', [user_id, salt, await passwordHash(shared, salt)]);
+    }
+    console.log(`All ${rows.length} demo accounts share DEMO_PASSWORD; the sign-in picker fills it in.`);
+  } finally {
+    await owner.end();
+  }
+  if (existsSync('.local/demo-accounts.json')) {
+    const accounts = JSON.parse(readFileSync('.local/demo-accounts.json', 'utf8')) as { password?: string }[];
+    writeFileSync('.local/demo-accounts.json', JSON.stringify(accounts.map((account) => ({ ...account, password: shared })), null, 2) + '\n', { mode: 0o600 });
+  }
 }
 console.log('Ready. Run: npm run build && npm start, then open http://127.0.0.1:4173');

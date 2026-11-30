@@ -16,11 +16,11 @@ import type { IncomingMessage } from 'node:http';
 import { audit, enterControl, enterTenant, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
 import { editable, readSetup, type CampaignSetup } from './campaigns.ts';
-import { publishBarges, publishFloor } from './callcenter.ts';
+import { bargeView, publishBarges, publishFloor } from './callcenter.ts';
 import { agentEvent, MAX_AGENTS, todayUsage, type AgentModel } from './agents.ts';
 import { agentProvider, assistantConfig, type AssistantConfig } from './integrations.ts';
 import { ProviderError, startChat, type Turn } from './llm.ts';
-import { agentName, backendAccess, backends, browserGrant, DEFAULT_WORKER_NAME, dialOut, liveKitFor, supportedBackend, workerImage } from './voice-backends.ts';
+import { agentName, backendAccess, backends, bargeGrant, browserGrant, DEFAULT_WORKER_NAME, dialOut, liveKitFor, supportedBackend, workerImage } from './voice-backends.ts';
 import { compileProfile, covers, defaultProfile, directions, parseProfile, readProfile, tones, voicemailModes,
   type CallDirection, type VoiceDirection, type VoiceProfile } from './voice-profile.ts';
 
@@ -125,25 +125,26 @@ export function profileFromSetup(setup: CampaignSetup): VoiceProfile {
 // ---- Who takes a call -------------------------------------------------------------------------------------------
 type VoiceAgentRow = { id: string; name: string; slug: string; direction: VoiceDirection | null; profile: unknown; active: boolean };
 
-async function voiceAgent(db: Client, tenant: string, id: string | null | undefined): Promise<VoiceAgentRow | undefined> {
+export async function voiceAgent(db: Client, tenant: string, id: string | null | undefined): Promise<VoiceAgentRow | undefined> {
   if (!id) return undefined;
   const { rows: [row] } = await db.query(`SELECT id, name, slug, voice_direction AS direction, voice_profile AS profile, active
     FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2`, [tenant, id]);
   return row;
 }
 
-async function settingsRow(db: Client, tenant: string) {
+export async function settingsRow(db: Client, tenant: string) {
   const { rows: [row] } = await db.query(`SELECT backend, inbound_agent_id AS "inboundAgentId", outbound_trunk AS "outboundTrunk",
-      agent_name AS "agentName", worker_secret_hint AS "workerHint", worker_seen_at AS "workerSeenAt"
+      agent_name AS "agentName", worker_secret_hint AS "workerHint", worker_seen_at AS "workerSeenAt", vapi_number_id AS "vapiNumberId"
     FROM dashboard.voice_settings WHERE tenant_id = $1`, [tenant]);
-  return (row ?? { backend: 'livekit', inboundAgentId: null, outboundTrunk: null, agentName: null, workerHint: null, workerSeenAt: null }) as {
-    backend: string; inboundAgentId: string | null; outboundTrunk: string | null; agentName: string | null; workerHint: string | null; workerSeenAt: string | null };
+  return (row ?? { backend: 'livekit', inboundAgentId: null, outboundTrunk: null, agentName: null, workerHint: null, workerSeenAt: null, vapiNumberId: null }) as {
+    backend: string; inboundAgentId: string | null; outboundTrunk: string | null; agentName: string | null; workerHint: string | null; workerSeenAt: string | null;
+    vapiNumberId: string | null };
 }
 
 // The agent for a call: the one the session names (an AI Layer test), else the campaign's own, else the
 // Gatekeeper for inbound calls. Outbound calls never fall back to a workspace default: they belong to a campaign.
 // Undefined means the campaign's Setup persona speaks. Only an active agent whose profile covers the direction counts.
-async function resolveAgent(db: Client, tenant: string, direction: CallDirection, sessionAgent: string | null, campaignAgent: string | null) {
+export async function resolveAgent(db: Client, tenant: string, direction: CallDirection, sessionAgent: string | null, campaignAgent: string | null) {
   const usable = (row?: VoiceAgentRow) => row && row.active && covers(row.direction, direction) ? row : undefined;
   const own = usable(await voiceAgent(db, tenant, sessionAgent ?? campaignAgent));
   if (own || sessionAgent || direction === 'outbound') return own;
@@ -192,10 +193,41 @@ export async function startTestCall(db: Client, tenant: string, actor: Actor, id
   return openBrowserSession(db, tenant, actor, { campaign: id, agent: null, direction: campaign.direction }, 'voice.test_call', correlation, settings);
 }
 
+// ---- Barge audio ------------------------------------------------------------------------------------------------
+// The manager who barged into a live voice-agent call gets a room token to hear it and to talk while they hold
+// Speak in the barge panel. bargeView repeats the barge checks (reporting line or ownership, and that this person
+// is the one on the call). Simulated calls have no room, so they have no audio (409 call_has_no_audio).
+export async function bargeAudio(db: Client, tenant: string, actor: Actor, id: string, correlation: string) {
+  const view = await bargeView(db, tenant, actor, id);
+  if (!view.call.live) reject(409, 'call_not_live');
+  if (!view.call.voice) reject(409, 'call_has_no_audio');
+  await enterTenant(db, tenant);
+  const settings = await settingsRow(db, tenant);
+  const { rows: [session] } = await db.query(`SELECT id, room FROM dashboard.voice_sessions
+    WHERE tenant_id = $1 AND call_id = $2 AND status = 'active' ORDER BY created_at DESC LIMIT 1`, [tenant, id]);
+  if (!session) reject(409, 'call_has_no_audio');
+  await enterControl(db);
+  const access = await backendAccess(db, tenant, settings.backend, settings.agentName);
+  await audit(db, actor.id, tenant, 'call.barge.audio', correlation, id);
+  return bargeGrant(access, session.room, `barge-${actor.id}`, actor.subject);
+}
+
 // ---- Outbound test call to a phone ------------------------------------------------------------------------------
 // An admin has an outbound campaign's agent ring their own phone through the workspace's SIP outbound trunk. The
 // session is created in one transaction, the phone rings outside it, and a failure ends the session.
 const e164 = /^\+[1-9]\d{7,14}$/;
+
+// Rules every "Call my phone" test follows, on any backend. Runs as the tenant role.
+export async function phoneTestLimits(db: Client, tenant: string, actor: Actor, number: string) {
+  // The same do-not-call rule as the dialer: a number marked do-not-call in the CRM is never rung.
+  const { rowCount: blocked } = await db.query(`SELECT 1 FROM dashboard.people WHERE tenant_id = $1 AND do_not_call
+    AND regexp_replace(phone, '\\D', '', 'g') = $2`, [tenant, number.slice(1)]);
+  if (blocked) reject(409, 'number_do_not_call');
+  await checkOpenTests(db, tenant, actor.id);
+  const { rows: [{ today }] } = await db.query(`SELECT count(*)::int AS today FROM dashboard.voice_sessions
+    WHERE tenant_id = $1 AND started_by = $2 AND channel = 'phone_out' AND created_at > now() - interval '1 day'`, [tenant, actor.id]);
+  if (today >= 10) reject(429, 'too_many_phone_tests');
+}
 
 export async function startPhoneTest(tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
   const number = typeof body.phone === 'string' ? body.phone.replace(/[\s().-]/g, '') : '';
@@ -213,14 +245,7 @@ export async function startPhoneTest(tenant: string, actor: Actor, id: string, b
     const { rows: [campaign] } = await db.query('SELECT agent_mode, direction, voice_agent_id FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
     if (campaign.direction !== 'outbound') reject(409, 'campaign_not_outbound');
     if (campaign.agent_mode === 'human') reject(409, 'campaign_has_no_ai');
-    // The same do-not-call rule as the dialer: a number marked do-not-call in the CRM is never rung.
-    const { rowCount: blocked } = await db.query(`SELECT 1 FROM dashboard.people WHERE tenant_id = $1 AND do_not_call
-      AND regexp_replace(phone, '\\D', '', 'g') = $2`, [tenant, number.slice(1)]);
-    if (blocked) reject(409, 'number_do_not_call');
-    await checkOpenTests(db, tenant, actor.id);
-    const { rows: [{ today }] } = await db.query(`SELECT count(*)::int AS today FROM dashboard.voice_sessions
-      WHERE tenant_id = $1 AND started_by = $2 AND channel = 'phone_out' AND created_at > now() - interval '1 day'`, [tenant, actor.id]);
-    if (today >= 10) reject(429, 'too_many_phone_tests');
+    await phoneTestLimits(db, tenant, actor, number);
     const agent = await resolveAgent(db, tenant, 'outbound', null, campaign.voice_agent_id);
     const minutes = agent ? readProfile(agent.profile, agent.name).limits.maxCallMinutes : 10;
     const { rows: [session] } = await db.query(`INSERT INTO dashboard.voice_sessions (tenant_id, campaign_id, direction, channel, room, started_by, caller)
@@ -475,7 +500,9 @@ export async function campaignVoice(db: Client, tenant: string, campaign: { id: 
   return {
     agentId: row?.id ?? null, gatekeeper: gatekeeper && { id: gatekeeper.id, name: gatekeeper.name, slug: gatekeeper.slug },
     options: agents.map(({ id, name, slug, active }) => ({ id, name, slug, active })),
-    phoneTest: campaign.direction === 'outbound' && role === 'admin', trunk: !!settings.outboundTrunk,
+    // `trunk`: a phone can be rung. On Vapi the campaign's (or the default) Vapi number places it, so no SIP trunk is needed.
+    phoneTest: campaign.direction === 'outbound' && role === 'admin', trunk: settings.backend === 'vapi' || !!settings.outboundTrunk,
+    backend: settings.backend,
   };
 }
 
@@ -507,7 +534,7 @@ const text = (value: unknown, max: number, code: string) => {
   if (typeof value !== 'string' || !value.trim() || value.length > max) return reject(400, code);
   return value.trim();
 };
-const maskNumber = (value: string) => {
+export const maskNumber = (value: string) => {
   const digits = value.replace(/\D/g, '');
   return digits.length >= 4 ? `•••-•••-${digits.slice(-4)}` : 'Unknown caller';
 };

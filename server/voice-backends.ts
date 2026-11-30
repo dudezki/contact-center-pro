@@ -3,9 +3,9 @@
 // agent on the same call with a given provider: a browser test, and an outbound test call to a phone. Answering
 // inbound phone calls is the provider's own routing (a LiveKit dispatch rule, for example) pointed at the worker.
 //
-// LiveKit is the one adapter today. Vapi is listed so a workspace can see where it will plug in, but it cannot be
-// chosen until its adapter exists.
-import { AccessToken, AgentDispatchClient, RoomAgentDispatch, RoomConfiguration, SipClient } from 'livekit-server-sdk';
+// LiveKit runs the agent from our voice profile in a LiveKit room. Vapi runs the workspace's own Vapi assistants
+// (server/vapi.ts, docs/19-vapi.md): phone calls only for now, so the browser grants below refuse it.
+import { AccessToken, AgentDispatchClient, RoomAgentDispatch, RoomConfiguration, SipClient, TrackSource } from 'livekit-server-sdk';
 import { reject, type Client } from './db.ts';
 
 export type BrowserGrant = { url: string; token: string };
@@ -13,7 +13,7 @@ export type BackendInfo = { key: string; label: string; supported: boolean; deta
 
 export const backends: BackendInfo[] = [
   { key: 'livekit', label: 'LiveKit', supported: true, detail: 'Browser tests, inbound phone numbers and outbound test calls through a SIP trunk.' },
-  { key: 'vapi', label: 'Vapi', supported: false, detail: 'Adapter not built yet. The voice profile is ready for it.' },
+  { key: 'vapi', label: 'Vapi', supported: true, detail: 'Your own Vapi assistants: inbound numbers and outbound phone tests. Browser calls come later.' },
 ];
 export const supportedBackend = (key: string) => backends.some((item) => item.key === key && item.supported);
 
@@ -48,6 +48,8 @@ export async function liveKitFor(db: Client, tenant: string): Promise<(LiveKitAc
 // control role. `ownAgent` is the agent name saved in the workspace's voice settings, used with its own project.
 export async function backendAccess(db: Client, tenant: string, backend: string, ownAgent: string | null): Promise<VoiceAccess> {
   if (!supportedBackend(backend)) reject(409, 'voice_backend_unsupported');
+  // Everything that needs this (browser test calls, the simulator's Talk mode, barge audio) runs in a LiveKit room.
+  if (backend === 'vapi') reject(409, 'vapi_browser_unavailable');
   const access = await liveKitFor(db, tenant);
   if (!access) return reject(409, 'livekit_not_connected');
   return { ...access, agent: access.source === 'workspace' ? ownAgent || DEFAULT_WORKER_NAME : agentName };
@@ -60,6 +62,15 @@ export async function browserGrant(access: VoiceAccess, room: string, identity: 
   const token = new AccessToken(access.apiKey, access.apiSecret, { identity, name, ttl: '15m' });
   token.addGrant({ roomJoin: true, room, canPublish: true, canSubscribe: true, canPublishData: true });
   token.roomConfig = new RoomConfiguration({ agents: [new RoomAgentDispatch({ agentName: access.agent, metadata: dispatchMetadata(voiceToken) })] });
+  return { url: access.url, token: await token.toJwt() };
+}
+
+// A manager who barged into a live voice call: hears the room and may publish a microphone (hold to talk in the
+// barge panel), nothing else. No agent is dispatched and no data channel is granted. The agent session stays linked
+// to the caller who joined first (agent/src/main.ts), so the customer hears the manager and the AI agent does not.
+export async function bargeGrant(access: VoiceAccess, room: string, identity: string, name: string): Promise<BrowserGrant> {
+  const token = new AccessToken(access.apiKey, access.apiSecret, { identity, name, ttl: '10m' });
+  token.addGrant({ roomJoin: true, room, canSubscribe: true, canPublish: true, canPublishSources: [TrackSource.MICROPHONE], canPublishData: false });
   return { url: access.url, token: await token.toJwt() };
 }
 

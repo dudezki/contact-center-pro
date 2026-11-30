@@ -17,8 +17,8 @@ The sidebar lists only the pages in `sections`, which come from the `context` en
 
 | Level | Sidebar |
 | --- | --- |
-| Agent | Command Center, Overview, Conversations, Campaigns (their own), Operations: Call dashboard, Quality |
-| Quality analyst | Command Center, Overview, Conversations, Operations: Call dashboard, Quality |
+| Agent | Command Center, Overview, Conversations, Campaigns (their own), Operations: Call dashboard, Call records (their own calls), Quality |
+| Quality analyst | Command Center, Overview, Conversations, Operations: Call dashboard, Call records, Quality |
 | Supervisor | Adds Analytics, Exports, CRM (read only) |
 | Manager | Adds CRM editing, Team performance |
 | Tenant admin | Everything in the plan, Members, the Settings group and the plan card |

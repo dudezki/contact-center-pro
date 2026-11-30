@@ -42,8 +42,10 @@ async function callPhone() {
   if (dialing.value || !phone.value.trim() || !props.voice.trunk) return;
   dialing.value = true; problem.value = ''; dialed.value = '';
   try {
-    await api(`/api/tenants/${props.tenant}/campaigns/${props.campaign}/phone-test`, 'POST', { phone: phone.value });
-    dialed.value = 'Answered. The agent is joining the call. The transcript shows on the Call dashboard while it runs.';
+    const result = await api<{ status: string }>(`/api/tenants/${props.tenant}/campaigns/${props.campaign}/phone-test`, 'POST', { phone: phone.value });
+    dialed.value = result.status === 'ringing'
+      ? 'Vapi is calling your phone now with the linked assistant. The call and its transcript show on the Call dashboard and in Call records.'
+      : 'Answered. The agent is joining the call. The transcript shows on the Call dashboard while it runs.';
   } catch (reason) { problem.value = describe(reason); } finally { dialing.value = false; }
 }
 </script>
@@ -62,7 +64,8 @@ async function callPhone() {
       <template v-else>The persona below answers. Set up a Gatekeeper in AI Layer → Voice agents, or pick an AI Layer agent.</template>
     </p>
     <p v-if="problem" class="hint warn" role="alert">{{ problem }}</p>
-    <TestCall :endpoint="`/api/tenants/${tenant}/campaigns/${campaign}/test-call`" :unsaved="unsaved" :agent="speaking?.name ?? persona"
+    <p v-if="voice.backend === 'vapi'" class="hint">Calls run on your Vapi assistants. Browser test calls through Vapi are not available yet{{ voice.phoneTest ? ': use Call my phone below.' : '.' }}</p>
+    <TestCall v-else :endpoint="`/api/tenants/${tenant}/campaigns/${campaign}/test-call`" :unsaved="unsaved" :agent="speaking?.name ?? persona"
       :title="direction === 'outbound' ? 'Test outbound call' : 'Test call'"
       :intro="direction === 'outbound' ? `${speaking?.name ?? persona} calls you in the browser and opens the call, as it would with a contact.` : ''" />
     <div v-if="voice.phoneTest" class="phone-test">
@@ -70,7 +73,8 @@ async function callPhone() {
         <input v-model="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="+1 555 010 2030" :disabled="!voice.trunk || dialing" @keydown.enter.prevent="callPhone">
       </label>
       <button class="ghost small" type="button" :disabled="!voice.trunk || dialing || !phone.trim()" @click="callPhone">{{ dialing ? 'Ringing…' : 'Call me' }}</button>
-      <p class="hint">{{ voice.trunk ? 'Rings your phone through the workspace’s SIP outbound trunk. Admins only, ten a day. Do-not-call numbers are refused.'
+      <p class="hint">{{ voice.backend === 'vapi' ? 'Vapi rings your phone from this campaign’s Vapi number (or the workspace default) with the agent’s linked assistant. Admins only, ten a day. Do-not-call numbers are refused.'
+        : voice.trunk ? 'Rings your phone through the workspace’s SIP outbound trunk. Admins only, ten a day. Do-not-call numbers are refused.'
         : 'Add a SIP outbound trunk in AI Layer → Voice agents to ring a real phone.' }}</p>
       <p v-if="dialed" class="hint" role="status">{{ dialed }}</p>
     </div>

@@ -19,14 +19,18 @@ import { ask, assistantStatus, deleteChat, listChats, readChat, tools as dataToo
 import { agentProfile, createAgent, deleteAgent, listAgents, saveAiSettings, updateAgent } from './agents.ts';
 import { createActivity, type ActivityEvent } from './activity.ts';
 import { deleteFile, serveFile, uploadFile } from './files.ts';
+import { EVALUATION_BODY_BYTES, serveClip } from './clips.ts';
+import { styleSrc } from './csp.ts';
+import { callRecords, exportCallRecords } from './records.ts';
+import { agentVapi, phoneTest, saveAgentVapi, saveVapiNumber, vapiStatus } from './vapi.ts';
 import { chooseAssistant, draftConfig, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { listProviders, platformUsage, providerVersions, rollbackProvider, saveProvider, setProviderActive } from './providers.ts';
 import { probe, ProviderError } from './llm.ts';
 import { addCredit, dialer, dialerAdmin, hangUp, saveDialerAccount, saveDialerSettings, startCall } from './dialer.ts';
 import { assignNumber, receiveWebhook, removeTelephony, sandboxEvent, saveTelephony, syncNumbers, telephony, testTelephony } from './telephony.ts';
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
-import { agentVoice, createGatekeeper, revokeWorkerSecret, rotateWorkerSecret, saveAgentVoice, saveVoiceSettings, setCampaignVoiceAgent, simulateAgent, startAgentTest, startPhoneTest,
-  startTestCall, voiceSettings, workerRequest } from './voice.ts';
+import { agentVoice, createGatekeeper, revokeWorkerSecret, rotateWorkerSecret, saveAgentVoice, saveVoiceSettings, setCampaignVoiceAgent, simulateAgent, startAgentTest,
+  bargeAudio, startTestCall, voiceSettings, workerRequest } from './voice.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
@@ -86,7 +90,9 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     || /^\/api\/tenants\/[^/]+\/enrichment\/runs\/[^/]+\/apply$/.test(path)
     || /^\/api\/tenants\/[^/]+\/ai-agents(?:\/[^/]+)?(?:\/voice(?:\/simulate)?)?$/.test(path)
     || /^\/api\/tenants\/[^/]+\/dialer\/settings$/.test(path);
-  const body = write ? await input(req, large ? 98_304 : 16_384) : {};
+  // A scorecard carries its audio clips (server/clips.ts).
+  const scorecard = method === 'POST' && /^\/api\/tenants\/[^/]+\/quality$/.test(path);
+  const body = write ? await input(req, scorecard ? EVALUATION_BODY_BYTES : large ? 98_304 : 16_384) : {};
   if (method === 'POST' && path === '/api/sign-in') {
     const now = Date.now();
     for (const [key, value] of sessions) if (value.expires <= now) sessions.delete(key);
@@ -183,7 +189,23 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   if (voiceCall && method === 'POST') {
     const actor = await transaction((db) => authenticate(db, session));
     const [, id, campaign, agent] = voiceCall;
-    const run = campaign ? startPhoneTest(uuid(id), actor, uuid(campaign), body, correlation) : simulateAgent(uuid(id), actor, uuid(agent), body);
+    // On the Vapi backend the phone test goes through Vapi (server/vapi.ts), otherwise through LiveKit.
+    const run = campaign ? phoneTest(uuid(id), actor, uuid(campaign), body, correlation) : simulateAgent(uuid(id), actor, uuid(agent), body);
+    return run.catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
+  }
+
+  // An AI Layer agent's linked Vapi assistant: listing and checking assistants calls Vapi, so no transaction waits on it.
+  const agentVapiPath = /^\/api\/tenants\/([^/]+)\/ai-agents\/([^/]+)\/voice\/vapi$/.exec(path);
+  if (agentVapiPath && (method === 'GET' || method === 'PUT')) {
+    const actor = await transaction((db) => authenticate(db, session));
+    const [, id, agent] = agentVapiPath;
+    const run = method === 'GET' ? agentVapi(uuid(id), actor, uuid(agent)) : saveAgentVapi(uuid(id), actor, uuid(agent), body, correlation);
     return run.catch(async (error) => {
       if (error instanceof HttpError && [403, 404].includes(error.status)) {
         await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
@@ -308,9 +330,11 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'DELETE' && key && !child) return removeTelephony(db, tenant, actor, key, correlation, origin);
     }
 
-    const voicePath = /^\/api\/tenants\/([^/]+)\/voice\/(settings|gatekeeper|worker-secret)$/.exec(path);
+    const voicePath = /^\/api\/tenants\/([^/]+)\/voice\/(settings|gatekeeper|worker-secret|vapi)$/.exec(path);
     if (voicePath) {
       const tenant = uuid(voicePath[1]);
+      if (voicePath[2] === 'vapi' && method === 'GET') return vapiStatus(db, tenant, actor);
+      if (voicePath[2] === 'vapi' && method === 'PUT') return saveVapiNumber(db, tenant, actor, body, correlation);
       if (voicePath[2] === 'settings' && method === 'GET') return voiceSettings(db, tenant, actor);
       if (voicePath[2] === 'settings' && method === 'PUT') return saveVoiceSettings(db, tenant, actor, body, correlation);
       if (voicePath[2] === 'gatekeeper' && method === 'POST') return createGatekeeper(db, tenant, actor, correlation);
@@ -325,10 +349,12 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (testing && method === 'POST') return startAgentTest(db, uuid(id), actor, uuid(agent), body, correlation);
     }
 
+    const clipPath = /^\/api\/tenants\/([^/]+)\/quality\/clips\/([^/]+)$/.exec(path);
+    if (clipPath && method === 'GET') return serveClip(db, res, uuid(clipPath[1]), actor, uuid(clipPath[2]));
     const evidencePath = /^\/api\/tenants\/([^/]+)\/quality\/([^/]+)\/evidence$/.exec(path);
     if (evidencePath && method === 'GET') return qualityEvidence(db, uuid(evidencePath[1]), actor, uuid(evidencePath[2]));
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup|test-call|voice-agent))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|barge-audio|leads|team|contacts|notes|setup|test-call|voice-agent))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -357,6 +383,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'GET' && child && suffix === 'download') return download(db, tenant, actor, uuid(child), correlation);
       }
       if (module === 'calls' && child && suffix === 'barge' && method === 'GET') return bargeView(db, tenant, actor, uuid(child));
+      if (module === 'calls' && child && suffix === 'barge-audio' && method === 'POST') return bargeAudio(db, tenant, actor, uuid(child), correlation);
       if (module === 'calls' && child && suffix === 'barge' && (method === 'POST' || method === 'DELETE')) {
         return barge(db, tenant, actor, uuid(child), method === 'POST', correlation);
       }
@@ -395,6 +422,11 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'GET' && !child) return campaigns(db, tenant, actor);
         if (method === 'POST' && !child) return createCampaign(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateCampaign(db, tenant, actor, uuid(child), body, correlation);
+      }
+      if (module === 'call-records' && method === 'GET' && !suffix) {
+        const query = new URL(req.url ?? '/', origin).searchParams;
+        if (!child) return callRecords(db, tenant, actor, query);
+        if (child === 'export') return exportCallRecords(db, res, tenant, actor, query, correlation);
       }
       if (module === 'quality' && !child) {
         if (method === 'GET') return quality(db, tenant, actor);
@@ -522,7 +554,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKitOrigins}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
+  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src ${styleSrc}; media-src 'self' blob:; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKitOrigins}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
   try {
     const path = new URL(req.url ?? '/', origin).pathname;
     if (path === '/api/demo-password' && req.method === 'GET') {
@@ -577,7 +609,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
     }
     if (req.method !== 'GET') reject(404, 'route_not_found');
     const asset = /^\/assets\/[\w.-]+\.(css|js|mp3)$/.exec(path);
-    const route = path === '/' || /^\/platform(?:\/(?:workspaces|subscriptions|grants|models|usage))?$/.test(path) || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
+    const route = path === '/' || /^\/platform(?:\/(?:workspaces|subscriptions|grants|models|usage))?$/.test(path) || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:-[a-z]+)*(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
     if (!asset && !route) reject(404, 'route_not_found');
     const data = await readFile(resolve('dist', asset ? path.slice(1) : 'index.html')).catch(() => reject(404, 'page_not_found'));
     res.writeHead(200, { 'Content-Type': staticTypes[asset?.[1] ?? 'html']! });

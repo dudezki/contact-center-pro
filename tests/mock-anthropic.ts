@@ -13,6 +13,7 @@ type Block = { type: string; name?: string; content?: string; tool_use_id?: stri
 const log: unknown[] = [];
 const apolloLog: unknown[] = [];
 const ablyLog: unknown[] = [];
+const vapiLog: unknown[] = [];
 const port = Number(process.env.MOCK_ANTHROPIC_PORT ?? 4181);
 // Optional pause between streamed events, for screenshots of an answer in progress.
 const pause = Number(process.env.MOCK_STREAM_DELAY_MS ?? 0);
@@ -31,6 +32,26 @@ createServer(async (req, res) => {
     ablyLog.push({ url: req.url, body: JSON.parse(Buffer.concat(chunks).toString()) });
     return send(201, req.url === '/ably/messages' ? { successCount: 1, failureCount: 0, results: [] } : {});
   }
+  // A stand-in for Vapi's API (server/vapi.ts, the Vapi telephony adapter): one number, one assistant with a prompt and a
+  // tool, and call creation. Only the check's key works. GET /vapi-log returns the calls it was asked to place.
+  if (req.url?.startsWith('/vapi/')) {
+    if (req.headers.authorization !== 'Bearer vapi-check-key-0123456789') return send(401, { message: 'Invalid Key.' });
+    const assistant = { id: 'asst_check_1', name: 'Check concierge', firstMessage: 'Hi, this is Check.', updatedAt: '2026-11-01T00:00:00Z',
+      model: { provider: 'openai', model: 'gpt-4o', temperature: 0.3, toolIds: ['tool_lookup_order'], messages: [{ role: 'system', content: 'You are Check, the concierge built in Vapi.' }] },
+      voice: { provider: '11labs', voiceId: 'check-voice' } };
+    if (req.method === 'GET' && req.url.startsWith('/vapi/phone-number')) return send(200, [{ id: 'pn_check_1', number: '+15550100777', name: 'Check line', provider: 'vapi' }]);
+    if (req.method === 'GET' && req.url.startsWith('/vapi/assistant?')) return send(200, [assistant, { id: 'asst_check_2', name: 'Second', model: { provider: 'openai', model: 'gpt-4o-mini' } }]);
+    if (req.method === 'GET' && req.url === '/vapi/assistant/asst_check_1') return send(200, assistant);
+    if (req.method === 'GET' && req.url.startsWith('/vapi/assistant/')) return send(404, { message: 'Not found' });
+    if (req.method === 'POST' && req.url === '/vapi/call') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      vapiLog.push(JSON.parse(Buffer.concat(chunks).toString()));
+      return send(201, { id: 'call_check_out_' + vapiLog.length, status: 'queued', type: 'outboundPhoneCall' });
+    }
+    return send(404, { message: 'Not found' });
+  }
+  if (req.method === 'GET' && req.url === '/vapi-log') return send(200, vapiLog);
   // A stand-in for Apollo's People bulk match, for live-mode enrichment. Any person with a company matches.
   if (req.method === 'POST' && req.url?.startsWith('/api/v1/people/bulk_match')) {
     if (req.headers['x-api-key'] !== 'apollo-test-key') return send(401, { error: 'Invalid access credentials.' });

@@ -22,6 +22,24 @@ const shownSecret = ref('');
 const copied = ref('');
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 
+// Vapi readiness (server/vapi.ts vapiStatus): what the workspace has set up for its own Vapi assistants.
+type VapiStatus = { connected: boolean; connection: string | null; numbers: { id: string; e164: string; label: string | null; campaign: string | null }[];
+  defaultNumberId: string | null; linkedAgents: number; webhookSeenAt: string | null; selected: boolean };
+const vapi = ref<VapiStatus>();
+const vapiNumber = ref('');
+async function loadVapi() {
+  try { vapi.value = await api<VapiStatus>(`${base}/vapi`); vapiNumber.value = vapi.value.defaultNumberId ?? ''; } catch (reason) { problem.value = describe(reason); }
+}
+async function saveVapiNumber() {
+  busy.value = true; problem.value = ''; notice.value = '';
+  try { vapi.value = await api<VapiStatus>(`${base}/vapi`, 'PUT', { numberId: vapiNumber.value || null }); notice.value = 'Default Vapi number saved.'; }
+  catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+}
+const vapiNumberOptions = computed<SelectOption[]>(() => [{ value: '', label: 'None', detail: 'Campaigns use their own Vapi number' },
+  ...(vapi.value?.numbers ?? []).map((item) => ({ value: item.id, label: item.e164, detail: item.campaign ? `Assigned to ${item.campaign}` : item.label ?? undefined }))]);
+const onVapi = computed(() => form.value.backend === 'vapi');
+const numbersPage = computed(() => `/workspaces/${props.tenant}/integrations/numbers`);
+
 const saved = (next: VoiceSettingsView) => ({ backend: next.backend, outboundTrunk: next.outboundTrunk ?? '', agentName: next.worker.agentName ?? '' });
 function show(next: VoiceSettingsView) {
   view.value = next;
@@ -40,8 +58,9 @@ async function run(action: () => Promise<VoiceSettingsView>, done: string) {
   busy.value = true; problem.value = ''; notice.value = '';
   try { const next = await action(); show(next); notice.value = done; return next; } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
 }
-const save = () => run(() => api<VoiceSettingsView>(`${base}/settings`, 'PUT', { backend: form.value.backend,
-  outboundTrunk: form.value.outboundTrunk.trim() || null, agentName: form.value.agentName.trim() || null }), 'Voice settings saved.');
+const save = () => run(async () => { const next = await saveSettings(); if (next.backend === 'vapi') await loadVapi(); return next; }, 'Voice settings saved.');
+const saveSettings = () => api<VoiceSettingsView>(`${base}/settings`, 'PUT', { backend: form.value.backend,
+  outboundTrunk: form.value.outboundTrunk.trim() || null, agentName: form.value.agentName.trim() || null });
 async function generate() {
   if (view.value?.worker.credential && !window.confirm('Generate a new credential? The worker using the current one stops answering until you update its secret.')) return;
   const next = await run(() => api<VoiceSettingsView & { secret: string }>(`${base}/worker-secret`, 'POST'), 'Credential generated. Copy it now: it is not shown again.');
@@ -68,7 +87,7 @@ const deployCommand = computed(() => [
 async function copy(text: string, what: string) {
   try { await navigator.clipboard.writeText(text); copied.value = what; setTimeout(() => { if (copied.value === what) copied.value = ''; }, 2000); } catch { copied.value = ''; }
 }
-onMounted(load);
+onMounted(() => { void load(); void loadVapi(); });
 </script>
 
 <template>
@@ -79,19 +98,58 @@ onMounted(load);
     <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading voice settings…</span><i></i></div>
     <form v-if="view" class="voice-settings-form" @submit.prevent="save">
       <label>Voice backend<UiSelect v-model="form.backend" label="Voice backend" :options="backendOptions" :disabled="busy" /></label>
-      <label>SIP outbound trunk <span class="muted">(optional)</span><input v-model="form.outboundTrunk" maxlength="80" placeholder="ST_abc123" :disabled="busy" spellcheck="false"></label>
+      <label v-if="!onVapi">SIP outbound trunk <span class="muted">(optional)</span><input v-model="form.outboundTrunk" maxlength="80" placeholder="ST_abc123" :disabled="busy" spellcheck="false"></label>
       <div class="voice-settings-actions">
         <button class="primary small" type="submit" :disabled="busy || !dirty">Save</button>
       </div>
     </form>
     <ul v-if="view" class="hint voice-settings-notes">
       <li>The agents that take calls, the Gatekeeper and their simulators are in the <a class="row-link" :href="aiPage" @click.prevent="emit('navigate', aiPage)">AI Layer</a>.</li>
-      <li>The SIP outbound trunk is only for an outbound campaign's "Call my phone" test.</li>
-      <li v-if="!view.ready">Voice calls are not enabled on this deployment yet (VOICE_AGENT_SECRET is missing).</li>
-      <li v-if="!view.liveKit">No LiveKit project yet: connect your own above (LiveKit row), or ask the platform team to enable theirs.</li>
+      <template v-if="!onVapi">
+        <li>The SIP outbound trunk is only for an outbound campaign's "Call my phone" test.</li>
+        <li v-if="!view.ready">Voice calls are not enabled on this deployment yet (VOICE_AGENT_SECRET is missing).</li>
+        <li v-if="!view.liveKit">No LiveKit project yet: connect your own above (LiveKit row), or ask the platform team to enable theirs.</li>
+      </template>
+      <li v-else>Vapi runs your own assistants on phone calls. Browser test calls and barge audio need LiveKit for now.</li>
     </ul>
 
-    <section v-if="view" class="byo-livekit" aria-labelledby="byo-title">
+    <section v-if="view && onVapi" class="byo-livekit" aria-labelledby="vapi-title">
+      <div class="block-head"><h3 id="vapi-title">Your Vapi assistants</h3><span>{{ vapi?.selected ? 'calls run on Vapi' : 'save Vapi as the backend to use it' }}</span></div>
+      <ol v-if="vapi" class="byo-steps">
+        <li :class="{ done: vapi.connected }">
+          <p class="byo-step-title">Connect your Vapi account</p>
+          <p class="hint">{{ vapi.connected ? 'Connected.' : vapi.connection === 'failed' ? 'The last connection test failed. Check the private API key in the Vapi row above.'
+            : 'Fill in the Vapi row above: your private API key, and a webhook secret of your choice (16 or more characters). Then test it.' }}</p>
+        </li>
+        <li :class="{ done: vapi.numbers.length > 0 }">
+          <p class="byo-step-title">Sync your Vapi phone numbers</p>
+          <p class="hint">{{ vapi.numbers.length ? `${vapi.numbers.length} synced.` : 'Sync them from the Vapi row, then route each one to a campaign or queue in' }}
+            <a v-if="!vapi.numbers.length" class="row-link" :href="numbersPage" @click.prevent="emit('navigate', numbersPage)">Phone numbers</a></p>
+        </li>
+        <li :class="{ done: !!vapi.webhookSeenAt }">
+          <p class="byo-step-title">Point Vapi at this workspace</p>
+          <p class="hint">In Vapi, set this workspace's webhook URL (copy it from the Vapi row above) as the Server URL on your assistants or phone numbers,
+            with a Bearer Token credential that sends the webhook secret in the <span class="mono">X-Vapi-Secret</span> header (no Bearer prefix).
+            Leave a number's assistant empty to let this app choose it per campaign.
+            {{ vapi.webhookSeenAt ? `Last event received ${ago(vapi.webhookSeenAt)}.` : 'No event received yet.' }}</p>
+        </li>
+        <li :class="{ done: vapi.linkedAgents > 0 }">
+          <p class="byo-step-title">Link assistants to AI Layer agents</p>
+          <p class="hint">{{ vapi.linkedAgents ? `${vapi.linkedAgents} ${vapi.linkedAgents === 1 ? 'agent is' : 'agents are'} linked.` : 'On an agent’s page, Voice, pick its Vapi assistant.' }}
+            Pick those agents on campaigns and as the Gatekeeper, as usual, in the <a class="row-link" :href="aiPage" @click.prevent="emit('navigate', aiPage)">AI Layer</a>.</p>
+        </li>
+        <li :class="{ done: !!vapi.defaultNumberId }">
+          <p class="byo-step-title">Default number for outbound calls</p>
+          <form class="byo-name" @submit.prevent="saveVapiNumber">
+            <UiSelect v-model="vapiNumber" label="Default Vapi number" :options="vapiNumberOptions" :disabled="busy || !vapi.numbers.length" />
+            <button class="ghost small" type="submit" :disabled="busy || vapiNumber === (vapi.defaultNumberId ?? '')">Save</button>
+          </form>
+          <p class="hint">Used by an outbound campaign that has no Vapi number of its own.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section v-if="view && !onVapi" class="byo-livekit" aria-labelledby="byo-title">
       <div class="block-head"><h3 id="byo-title">Your own LiveKit</h3><span>{{ own ? `calls run in your project, answered by ${view.agentName}` : view.liveKit ? 'calls run in the platform’s LiveKit project' : 'not set up' }}</span></div>
       <ol class="byo-steps">
         <li :class="{ done: own }">

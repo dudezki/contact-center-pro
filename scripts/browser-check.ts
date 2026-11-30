@@ -485,9 +485,59 @@ try {
     await phoneSettings.screenshot({ path: process.env.CHECK_SHOTS + '/integrations-phone.png' });
   }
   await settingsPhone.close();
+
+  // Quality drawer: Recording, Transcript and Scoring tabs. The waveform (wavesurfer.js) draws under the strict CSP,
+  // zooms, and a stretch marked at the playhead is cut and attached to the scorecard.
+  const qualityDesk = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const reviewer = await qualityDesk.newPage();
+  const blocked: string[] = [];
+  reviewer.on('pageerror', (error) => failures.push(error.message));
+  reviewer.on('console', (message) => { if (/Content.Security.Policy|Refused to/i.test(message.text())) blocked.push(message.text()); });
+  await login(reviewer, 'ns-quality');
+  await reviewer.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await reviewer.getByRole('link', { name: 'Quality', exact: true }).click();
+  await reviewer.getByRole('button', { name: 'Score Order spotlights for delivery' }).click();
+  const scoreDrawer = reviewer.getByRole('dialog', { name: 'Order spotlights for delivery' });
+  const reviewTabs = scoreDrawer.getByRole('tablist', { name: 'Review' });
+  assert.deepEqual(await reviewTabs.getByRole('tab').allTextContents(), ['Recording', 'Transcript', 'Scoring']);
+  await scoreDrawer.locator('.quality-wave canvas').first().waitFor({ timeout: 15_000 });
+  const zoomSlider = scoreDrawer.getByLabel('Zoom the waveform');
+  await zoomSlider.evaluate((input: HTMLInputElement) => { input.value = '120'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await scoreDrawer.getByRole('button', { name: 'Set start' }).click();
+  await scoreDrawer.getByText(/^Selection/).waitFor();
+  await scoreDrawer.getByRole('button', { name: 'Attach to scorecard' }).click();
+  await reviewTabs.getByRole('tab', { name: /Scoring/ }).click();
+  await scoreDrawer.getByRole('heading', { name: /Clips\s+1 of 3/ }).waitFor();
+  await scoreDrawer.getByLabel('Label').fill('Greeting');
+  for (const area of ['Greeting', 'Accuracy', 'Compliance', 'Empathy', 'Resolution']) {
+    await scoreDrawer.getByRole('group', { name: area }).getByText('4', { exact: true }).click();
+  }
+  // Saving is covered by tests/dashboard.test.ts, which needs this call still unscored.
+  assert.equal(await scoreDrawer.getByRole('button', { name: 'Save scorecard' }).isEnabled(), true);
+  assert.equal(await scoreDrawer.locator('.quality-clips audio').count(), 1);
+  assert.deepEqual(blocked, [], 'the Quality drawer runs under the CSP');
+  await qualityDesk.close();
+
+  // Operations → Call records: the CDR table with totals; filters live in the address and survive a reload.
+  const recordsDesk = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const recordsPage = await recordsDesk.newPage();
+  recordsPage.on('pageerror', (error) => failures.push(error.message));
+  await login(recordsPage, 'ns-manager');
+  await recordsPage.getByRole('heading', { name: 'Command Center' }).waitFor();
+  await recordsPage.getByRole('link', { name: 'Call records', exact: true }).click();
+  await recordsPage.getByRole('heading', { name: 'Call records', level: 1 }).waitFor();
+  assert.match(recordsPage.url(), /\/call-records$/);
+  await recordsPage.locator('.records-table tbody tr').first().waitFor();
+  await recordsPage.getByRole('group', { name: 'Period' }).getByRole('button', { name: '30 days' }).click();
+  await recordsPage.waitForURL(/\/call-records\?range=30d$/);
+  await recordsPage.reload();
+  await recordsPage.getByRole('heading', { name: 'Call records', level: 1 }).waitFor();
+  assert.equal(await recordsPage.getByRole('group', { name: 'Period' }).getByRole('button', { name: '30 days' }).getAttribute('aria-pressed'), 'true');
+  await recordsPage.getByRole('link', { name: 'Export CSV' }).waitFor();
+  await recordsDesk.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the AI Layer page by role, chat list and chat windows on desktop and phone, Integrations tabs, and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the AI Layer page by role, chat list and chat windows on desktop and phone, Integrations tabs, Quality drawer waveform clips, and sign-out.');
 } finally {
   await browser.close();
 }

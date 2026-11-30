@@ -2,6 +2,7 @@
 // Every handler authorizes through policy.context first, reads the roster with the control role
 // (user names live outside tenant scope), then switches to the tenant role for tenant-owned rows.
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
+import { clipsFor, parseClips, storeClips } from './clips.ts';
 import { context, uuid } from './policy.ts';
 import { transcript } from './transcript.ts';
 import { emit } from './outbox.ts';
@@ -265,8 +266,14 @@ export async function quality(db: Client, tenant: string, actor: Actor) {
     JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
     WHERE e.tenant_id = $1 AND ($2::uuid IS NULL OR e.agent_id = $2)
     ORDER BY e.created_at DESC LIMIT 100`, [tenant, workspace.role === 'agent' ? actor.id : null]);
+  // Evidence tells a reviewer what they can review before opening a call: a recording, and a transcript (sample
+  // recordings ship with theirs, web/callSamples.ts; voice-agent calls have the worker's).
   const pending = evaluator ? (await db.query(`SELECT c.id, c.subject, q.name AS queue, c.channel,
-      c.assigned_user_id AS "agentId", c.handle_seconds AS "handleSeconds", c.opened_at AS "openedAt"
+      c.assigned_user_id AS "agentId", c.handle_seconds AS "handleSeconds", c.opened_at AS "openedAt",
+      EXISTS (SELECT 1 FROM dashboard.call_recordings r WHERE (r.tenant_id, r.call_id) = (c.tenant_id, c.call_id)) AS "hasRecording",
+      EXISTS (SELECT 1 FROM dashboard.call_recordings r WHERE (r.tenant_id, r.call_id) = (c.tenant_id, c.call_id))
+        OR EXISTS (SELECT 1 FROM dashboard.voice_sessions v JOIN dashboard.voice_transcript_lines l ON (l.tenant_id, l.session_id) = (v.tenant_id, v.id)
+          WHERE v.tenant_id = c.tenant_id AND v.call_id = c.call_id AND v.status = 'ended') AS "hasTranscript"
     FROM dashboard.conversations c
     JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
     LEFT JOIN dashboard.evaluations e ON (e.tenant_id, e.conversation_id) = (c.tenant_id, c.id)
@@ -278,7 +285,8 @@ export async function quality(db: Client, tenant: string, actor: Actor) {
     agent: people.get(row.agentId as string) ?? 'Former member',
     ...(row.reviewerId ? { reviewer: people.get(row.reviewerId as string) ?? 'Former member' } : {})
   });
-  return { evaluations: evaluations.map(named), pending: pending.map(named) };
+  const clips = await clipsFor(db, tenant, evaluations.map((row) => row.id as string));
+  return { evaluations: evaluations.map((row) => ({ ...named(row), clips: clips.get(row.id) ?? [] })), pending: pending.map(named) };
 }
 
 // Review evidence is resolved from the exact call linked to the conversation.
@@ -310,6 +318,7 @@ export async function evaluate(db: Client, tenant: string, actor: Actor, body: R
   }
   const notes = body.notes ?? '';
   if (typeof notes !== 'string' || notes.length > 1000) reject(400, 'invalid_input');
+  const clips = parseClips(body.clips);
   await enterTenant(db, tenant);
   const { rows: [target] } = await db.query(`SELECT status, assigned_user_id FROM dashboard.conversations
     WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenant, conversation]);
@@ -322,6 +331,7 @@ export async function evaluate(db: Client, tenant: string, actor: Actor, body: R
     ON CONFLICT (tenant_id, conversation_id) DO NOTHING RETURNING id`,
     [tenant, conversation, target.assigned_user_id, actor.id, ...values, (notes as string).trim()]);
   if (!created) reject(409, 'already_evaluated');
+  await storeClips(db, tenant, created.id, clips);
   await enterControl(db);
   await audit(db, actor.id, tenant, 'quality.evaluate', correlation, created.id);
   const score = values.reduce<number>((sum, value) => sum + (value as number), 0) * 4;

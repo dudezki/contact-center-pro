@@ -29,7 +29,8 @@ export type CallEvent = {
 };
 export type WebhookRequest = { url: string; headers: Record<string, string | undefined>; raw: Buffer; token: string; now?: number };
 export type Reply = { contentType: string; body: string };
-export type Verdict = { ok: false; reason: string } | { ok: true; events: CallEvent[]; reply?: Reply };
+// `payload` is the parsed body, for a provider whose webhooks also drive calls (Vapi, server/vapi.ts).
+export type Verdict = { ok: false; reason: string } | { ok: true; events: CallEvent[]; reply?: Reply; payload?: Record<string, unknown> };
 export type Http = (url: string, init: RequestInit) => Promise<Response>;
 
 // What went wrong when the server called a provider: shown to the admin as a plain sentence.
@@ -255,14 +256,17 @@ const twilio: Adapter = {
   },
 };
 
+// Vapi's API. VAPI_BASE_URL points the check script at its local stand-in (tests/mock-anthropic.ts).
+export const vapiBase = () => (process.env.VAPI_BASE_URL ?? 'https://api.vapi.ai').replace(/\/$/, '');
+
 const vapi: Adapter = {
   async test(creds, http) {
-    await call(http, 'https://api.vapi.ai/phone-number?limit=1', { headers: { authorization: `Bearer ${creds.apiKey}` } });
+    await call(http, `${vapiBase()}/phone-number?limit=1`, { headers: { authorization: `Bearer ${creds.apiKey}` } });
   },
   async numbers(creds, http) {
     let data: unknown;
     try {
-      const response = await http('https://api.vapi.ai/phone-number?limit=100', { headers: { authorization: `Bearer ${creds.apiKey}` } });
+      const response = await http(`${vapiBase()}/phone-number?limit=100`, { headers: { authorization: `Bearer ${creds.apiKey}` } });
       if (response.status === 401 || response.status === 403) throw new TelephonyProblem('auth');
       if (!response.ok) throw new TelephonyProblem('failed');
       data = await response.json();
@@ -281,7 +285,7 @@ const vapi: Adapter = {
     const line = text(record(message.phoneNumber ?? callInfo.phoneNumber).number, 60);
     return { ok: true, events: [{ type: text(message.type, 80) ?? 'vapi.webhook', callRef: text(callInfo.id),
       direction: callInfo.type ? (inbound ? 'inbound' : 'outbound') : null,
-      from: inbound ? customer : line, to: inbound ? line : customer, status: text(message.status ?? callInfo.status, 40) }] };
+      from: inbound ? customer : line, to: inbound ? line : customer, status: text(message.status ?? callInfo.status, 40) }], payload: message };
   },
 };
 

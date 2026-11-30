@@ -45,6 +45,7 @@ const clock = (seconds: number | null | undefined) => {
 };
 const between = (from: string | null, to: string | null) => from ? ((to ? Date.parse(to) : now.value + offset) - Date.parse(from)) / 1000 : null;
 const stamp = (value: string | null) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '–';
+const clipClock = (ms: number) => { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const pct = (part: number, whole: number) => whole ? Math.round(part / whole * 100) : null;
 const band = (score: number | null) => score === null ? '' : score >= 85 ? 'is-closed' : score >= 70 ? 'is-pending' : 'is-open';
 const criteria = ['greeting', 'accuracy', 'compliance', 'empathy', 'resolution'] as const;
@@ -256,6 +257,17 @@ onBeforeUnmount(() => { controller.abort(); stopFloor(); window.clearInterval(po
       </ul>
       <blockquote v-if="scorecard.notes" class="side-note">“{{ scorecard.notes }}”</blockquote>
       <p class="meta">Scored by {{ scorecard.reviewer ?? 'Former member' }} · {{ stamp(scorecard.createdAt) }}</p>
+    </section>
+    <!-- Clips the reviewer cut from the recording (server/clips.ts) -->
+    <section v-if="target.kind === 'evaluation' && evaluation?.clips?.length" class="side-section" aria-labelledby="clips-title">
+      <h3 id="clips-title">Clips</h3>
+      <ul class="scorecard-clips">
+        <li v-for="(clip, index) in evaluation.clips" :key="clip.id">
+          <p class="quality-clip-head"><span>{{ clip.label || 'Clip ' + (index + 1) }}</span><span class="mono muted">{{ clipClock(clip.startMs) }} – {{ clipClock(clip.endMs) }}</span>
+            <a class="text-button" :href="`/api/tenants/${tenant}/quality/clips/${clip.id}`" download>Download</a></p>
+          <audio :src="`/api/tenants/${tenant}/quality/clips/${clip.id}`" controls preload="none" :aria-label="clip.label || 'Clip ' + (index + 1)"></audio>
+        </li>
+      </ul>
     </section>
 
     <template v-if="(target.kind === 'evaluation' && permissions.includes('conversations')) || (target.kind === 'agent' && agentDetail?.slug)" #footer>

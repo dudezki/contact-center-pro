@@ -10,6 +10,8 @@ import { assistant, resetAssistant } from './assistant';
 import BargePanel from './BargePanel.vue';
 import QuickDetails, { type QuickTarget } from './QuickDetails.vue';
 import QualityReview from './QualityReview.vue';
+import CallRecords from './CallRecords.vue';
+import { base64, type Clip } from './clips';
 import QuickEdit, { type EditTarget } from './QuickEdit.vue';
 import ContactPage from './ContactPage.vue';
 import EnrichPanel from './EnrichPanel.vue';
@@ -129,8 +131,9 @@ const bootstrapForm = ref({ tenant: '', invitee: '' });
 const invitationToken = ref('');
 const bootstrapId = ref('');
 // The CRM module opens three pages; every other module is one page.
-const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'] };
-const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members', 'general', 'integrations'];
+// The Call dashboard module also opens Call records (the CDR).
+const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'], calls: ['calls', 'call-records'] };
+const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'members', 'general', 'integrations'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 const sections = computed(() => [
   // The AI Layer is on every plan: everyone sees the agents they may use, and admins set them up.
@@ -276,7 +279,7 @@ async function route(moveFocus = false) {
   const moved = /^(\/workspaces\/[a-f\d-]{36})\/ai(\/[a-z\d-]{1,100})?$/i.exec(location.pathname);
   if (moved) history.replaceState(history.state, '', `${moved[1]}/agents${moved[2] ?? ''}${location.search}`);
   const routePath = location.pathname;
-  const match = /^\/workspaces\/([a-f\d-]{36})(?:\/([a-z]+)(?:\/([a-z\d-]{1,100}))?)?$/i.exec(routePath);
+  const match = /^\/workspaces\/([a-f\d-]{36})(?:\/([a-z]+(?:-[a-z]+)*)(?:\/([a-z\d-]{1,100}))?)?$/i.exec(routePath);
   // Moving between pages of the open workspace keeps the shell (sidebar and top bar) mounted; only the
   // content area changes. The workspace context is still re-read, so plan and role changes apply.
   const soft = previous === 'workspace' && !!current.value && match?.[1]?.toLowerCase() === current.value.id && !location.search;
@@ -664,14 +667,19 @@ function closeScoring() {
   }
 }
 
-async function submitScore(scores: Scores, notes: string) {
+async function submitScore(scores: Scores, notes: string, clips: Clip[]) {
   const item = scoring.value;
   const controller = pending.value;
   if (!item) return;
   scoreProblem.value = '';
   await run(async () => {
     try {
-      await api(path('quality'), 'POST', { conversationId: item.id, scores, notes });
+      // Clips are cut in the browser (web/clips.ts) and saved with the scorecard in one request.
+      const attached = await Promise.all(clips.map(async (clip) => ({
+        label: clip.label, startMs: Math.round(clip.start * 1000), endMs: Math.round(clip.start * 1000) + Math.round((clip.end - clip.start) * 1000),
+        data: await base64(clip.blob),
+      })));
+      await api(path('quality'), 'POST', { conversationId: item.id, scores, notes, clips: attached });
     } catch (reason) {
       if (controller !== pending.value) return;
       if (reason instanceof ApiError && reason.status === 401) showError(reason);
@@ -942,7 +950,7 @@ async function recheckAccess() {
 const filter = ref<'all'|'open'|'pending'|'closed'>('all');
 const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'performance'];
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
-const sectionLabels: Record<string, string> = { command: 'Command Center', agents: 'AI Layer', calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM' };
+const sectionLabels: Record<string, string> = { command: 'Command Center', agents: 'AI Layer', calls: 'Call dashboard', 'call-records': 'Call records', performance: 'Team performance', crm: 'CRM' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
 const moduleNames: Record<string, string> = { calls: 'Call dashboard', crm: 'CRM', performance: 'Team performance', exports: 'Reports' };
 const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer'];
@@ -1041,6 +1049,7 @@ function ago(value: string) {
   const hours = Math.round(minutes / 60);
   return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
 }
+const channelIcons: Record<string, string> = { voice: 'calls', chat: 'conversations', email: 'mail' };
 const stamp = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : '';
 const platformLabels: Record<string, string> = {
   provisioner: 'Tenant Provisioner', subscription_admin: 'Subscription Administrator', platform_admin: 'Platform Administrator'
@@ -1060,7 +1069,7 @@ const syncNarrow = () => { narrow.value = narrowQuery.matches; if (!narrow.value
 // Settings is the tenant admin's group; its pages join `items` once they exist, and it stays hidden until then.
 const navGroups = [
   { key: 'crm', label: 'CRM', icon: 'crm', items: ['contacts', 'prospecting', 'leads'] },
-  { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'quality', 'performance'] },
+  { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'call-records', 'quality', 'performance'] },
   { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations'] }
 ];
 // Campaigns sit on their own between CRM and Operations, because a campaign spans both.
@@ -1244,6 +1253,7 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'general'" class="subtitle">The workspace name and what its plan includes.</p>
             <p v-else-if="section === 'agents'" class="subtitle">{{ current.permissions.includes('ai_manage') ? 'Agents the Command Center can hand tasks to. They read only what the person asking may see.' : 'Agents the Command Center can hand your questions to. They read only what you can see.' }}</p>
             <p v-else-if="section === 'integrations'" class="subtitle">{{ integrationSubtitle }}</p>
+            <p v-else-if="section === 'call-records'" class="subtitle">{{ current.role === 'agent' ? 'A record of every call you handled.' : 'A record of every call: who, when, how long, how it ended and what it cost.' }}</p>
             <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. ' + (live.status === 'live' ? 'Updates live.' : 'Refreshes every 5 seconds.') }}</p>
             <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
             <p v-else-if="section === 'contacts'" class="subtitle">{{ people.length }} people · {{ people.filter((item) => item.doNotCall).length }} do not call</p>
@@ -1379,6 +1389,7 @@ onBeforeUnmount(() => {
           <p v-else-if="!error" class="empty">No reports yet. Request one to get a CSV of conversation totals by status.</p>
         </template>
 
+        <CallRecords v-else-if="section === 'call-records'" :key="current.id" :tenant="current.id" />
         <template v-else-if="section === 'calls' && floor && floorStats">
           <div v-if="floor.me" class="my-status">
             <div>
@@ -1464,12 +1475,27 @@ onBeforeUnmount(() => {
 
           <section v-if="current.permissions.includes('evaluate')" class="block" aria-labelledby="to-score">
             <div class="block-head"><h2 id="to-score">Ready to score</h2><span>{{ reviewables.length }} closed {{ reviewables.length === 1 ? 'conversation' : 'conversations' }}</span></div>
-            <ul v-if="reviewables.length" class="rows">
-              <li v-for="item in reviewables" :key="item.id">
-                <span class="row-main"><span><strong>{{ item.subject }}</strong><span class="meta"><span>{{ item.agent }}</span><span>{{ item.queue }}</span><span>{{ title(item.channel) }}</span><span v-if="item.handleSeconds" class="mono">{{ clock(item.handleSeconds) }}</span></span></span></span>
-                <button class="ghost small" type="button" :aria-label="'Score ' + item.subject" @click="startScoring(item)">Score</button>
-              </li>
-            </ul>
+            <div v-if="reviewables.length" class="table-wrap bleed"><table v-cards class="inbox review-queue">
+              <thead><tr>
+                <th scope="col">Conversation</th><th scope="col">Agent</th><th scope="col" class="hide-sm">Queue</th><th scope="col">Channel</th>
+                <th scope="col" class="hide-sm">Opened</th><th scope="col" class="numeric">Handle time</th><th scope="col">Evidence</th>
+                <th scope="col" class="view-col"><span class="sr-only">Score</span></th>
+              </tr></thead>
+              <tbody><tr v-for="item in reviewables" :key="item.id">
+                <td><span class="subject">{{ item.subject }}</span><span class="meta"><span class="mono">#{{ item.id.slice(0, 8) }}</span><span class="show-sm">{{ item.queue }}</span></span></td>
+                <td><span class="side-agent"><span class="kind kind-human" role="img" aria-label="Human agent" data-tip="Human agent"><Icon name="human" /></span>{{ item.agent }}</span></td>
+                <td class="hide-sm"><span class="queue-tag">{{ item.queue }}</span></td>
+                <td><span class="review-channel"><Icon :name="channelIcons[item.channel] ?? 'conversations'" />{{ title(item.channel) }}</span></td>
+                <td class="hide-sm muted"><time :datetime="item.openedAt" :title="stamp(item.openedAt)">{{ ago(item.openedAt) }}</time></td>
+                <td class="numeric"><span class="mono">{{ item.handleSeconds ? clock(item.handleSeconds) : '–' }}</span></td>
+                <td><span class="evidence-tags">
+                  <span v-if="item.hasRecording" class="status evidence-on" data-tip="Listen, cut clips and attach them in the drawer">Recording</span>
+                  <span v-if="item.hasTranscript" class="status evidence-on">Transcript</span>
+                  <span v-if="!item.hasRecording && !item.hasTranscript" class="muted" data-tip="Score from the conversation details">None</span>
+                </span></td>
+                <td class="view-col"><button class="ghost small" type="button" :aria-label="'Score ' + item.subject" @click="startScoring(item)">Score</button></td>
+              </tr></tbody>
+            </table></div>
             <p v-else class="empty">Every closed conversation has a scorecard.</p>
           </section>
 

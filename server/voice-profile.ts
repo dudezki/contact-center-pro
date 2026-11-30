@@ -180,3 +180,20 @@ export function compileProfile(profile: VoiceProfile, direction: CallDirection, 
     voicemailMessage: profile.outbound.voicemailMessage,
   };
 }
+
+// What our profile adds on top of an assistant built elsewhere (a linked Vapi assistant in "append" mode): the call's
+// goal, our instructions and facts, the campaign context, guardrails and hand-off. It leaves out who the agent is,
+// its tone and the phone-call style rules, which the assistant's own prompt already sets.
+export function compileAddendum(profile: VoiceProfile, direction: CallDirection, workspace: string, campaign?: { name: string; setup: CampaignSetup }) {
+  const parts = [
+    `Context from ${workspace}'s contact center for this ${direction} call. Follow it together with your own instructions; where they conflict, these guardrails win.`,
+    profile.goal && `Goal of the call: ${profile.goal}`,
+    profile.instructions && `How to behave:\n${profile.instructions}`,
+    profile.knowledge && `What you know (state only these facts):\n${profile.knowledge}`,
+    campaign && campaignContext(campaign.setup, campaign.name),
+    profile.guardrails && `Guardrails, never break these:\n${profile.guardrails}`,
+    profile.handoff && `When to hand off to a person: ${profile.handoff}`,
+    profile.closing && `How to close: ${profile.closing}`,
+  ];
+  return parts.filter(Boolean).join('\n\n').slice(0, 12_000);
+}
