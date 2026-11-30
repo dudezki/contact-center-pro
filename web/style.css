@@ -1185,20 +1185,16 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .record-props dt { font-size: 12px; color: var(--muted); }
 .record-props dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
 /* Editable basic details (web/ContactField.vue): actions show on hover or focus, and always on touch screens. */
-/* The actions float over the end of the value on a fade to the panel colour, so showing them never changes the
-   row's width, height or wrapping. On touch screens they stay visible and take their own space instead. */
-.prop-line { position: relative; }
-.prop-value { display: block; min-width: 0; overflow-wrap: anywhere; }
+/* The field actions sit on top of the value, on a background that fades in from the left, so showing them never
+   wraps the value or changes the row's height. Touch screens (no hover) keep them in the flow instead. */
+.prop-line { position: relative; display: flex; align-items: flex-start; gap: 6px; }
+.prop-value { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .prop-value.muted { color: var(--muted); font-weight: 500; }
-.prop-actions { position: absolute; top: -3px; right: 0; display: inline-flex; gap: 2px; padding-left: 28px;
-  background: linear-gradient(to right, transparent, var(--prop-fade, var(--surface)) 24px);
-  opacity: 0; pointer-events: none; transition: opacity .12s; }
+.prop { --prop-bg: var(--surface); }
+.prop-actions { position: absolute; top: -3px; right: 0; z-index: 1; display: inline-flex; gap: 2px; padding-left: 22px;
+  background: linear-gradient(to right, transparent, var(--prop-bg) 20px); opacity: 0; pointer-events: none; transition: opacity .12s; }
 .prop:hover .prop-actions, .prop:focus-within .prop-actions, .prop-open .prop-actions { opacity: 1; pointer-events: auto; }
-@media (hover: none) {
-  .prop-line { display: flex; align-items: flex-start; gap: 6px; }
-  .prop-value { flex: 1; }
-  .prop-actions { position: static; flex: none; padding: 0; background: none; opacity: 1; pointer-events: auto; }
-}
+@media (hover: none) { .prop-actions { position: static; flex: none; padding-left: 0; background: none; opacity: 1; pointer-events: auto; } }
 .prop-action { position: relative; display: inline-grid; place-items: center; width: 24px; height: 24px; min-height: 24px; padding: 0;
   border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); }
 .prop-action:hover, .prop-action[aria-expanded="true"] { background: var(--sunk); border-color: var(--line); color: var(--ink); }
@@ -1855,20 +1851,34 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 @media (max-width: 720px) { .finance-bar > .ui-select { width: 100%; } }
 .finance-rules input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; }
 
-/* HR schedule (web/Hr.vue): one row per person, one cell per day, shifts as small chips. */
+/* HR schedule (web/Hr.vue): one row per person, one cell per day, shifts as small chips. Cells have a fixed
+   width and the hover controls (add, remove) sit on top of the cell or chip with a fading background, so hovering
+   never wraps text or changes a row's height or a column's width. */
 .schedule-table th.today { color: var(--signal); }
-.schedule-table td.shift-cell { vertical-align: top; min-width: 96px; }
-.shift-cell { position: relative; }
-.shift-kind { display: inline-flex; align-items: center; gap: 4px; margin: 2px 4px 2px 0; padding: 2px 6px; border-radius: 5px; font-size: 12px; white-space: nowrap; color: var(--pine); background: var(--pine-soft); }
-.shift-kind.kind-training { color: var(--amber); background: var(--amber-soft); }
-.shift-kind.kind-leave { color: var(--muted); background: var(--slate-soft); }
-.add-shift { display: inline-grid; place-items: center; width: 22px; height: 22px; border: 1px dashed var(--line); border-radius: 5px; background: none; color: var(--muted); cursor: pointer; opacity: .55; }
-.add-shift:hover, .add-shift:focus-visible { opacity: 1; color: var(--signal); border-color: var(--signal); }
+.schedule-table td.shift-cell { position: relative; vertical-align: top; width: 118px; min-width: 118px; max-width: 118px; }
+.shift-cell { --cell-bg: var(--surface); }
+.inbox tbody tr:hover .shift-cell { --cell-bg: var(--sunk); }
+.shift-kind { position: relative; display: inline-flex; align-items: center; max-width: 100%; margin: 2px 0; padding: 2px 6px; border-radius: 5px; font-size: 12px; white-space: nowrap; overflow: hidden; color: var(--pine); background: var(--pine-soft); --chip-bg: var(--pine-soft); }
+.shift-kind + .shift-kind { margin-left: 0; }
+.shift-kind.kind-training { color: var(--amber); background: var(--amber-soft); --chip-bg: var(--amber-soft); }
+.shift-kind.kind-leave { color: var(--muted); background: var(--slate-soft); --chip-bg: var(--slate-soft); }
+.shift-kind .chip-remove { position: absolute; inset: 0 0 0 auto; width: 26px; height: auto; padding-left: 6px; border-radius: 0 5px 5px 0; color: inherit;
+  background: linear-gradient(to right, transparent, var(--chip-bg) 45%); opacity: 0; transition: opacity .12s; }
+.shift-kind:hover .chip-remove, .shift-kind .chip-remove:focus-visible { opacity: 1; }
+.add-shift { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 22px; height: 22px; border: 1px dashed var(--line-strong); border-radius: 5px;
+  color: var(--muted); cursor: pointer; background: var(--cell-bg); box-shadow: -14px 0 10px -2px var(--cell-bg); opacity: 0; transition: opacity .12s; }
+.shift-cell:hover .add-shift, .add-shift:focus-visible { opacity: 1; }
+.add-shift:hover, .add-shift:focus-visible { color: var(--signal); border-color: var(--signal); }
 .add-shift .icon { width: 14px; height: 14px; }
-/* A day that already has a shift shows its add button on hover or keyboard focus, so rows stay one chip tall. */
-@media (hover: hover) {
-  .shift-cell:has(.shift-kind) .add-shift { display: none; }
-  .shift-cell:hover .add-shift, .shift-cell:focus-within .add-shift { display: inline-grid; }
+/* An empty day shows its add button faintly so there is something to aim at. */
+.shift-cell:not(:has(.shift-kind)) .add-shift { position: static; opacity: .45; box-shadow: none; }
+.shift-cell:not(:has(.shift-kind)):hover .add-shift { opacity: 1; }
+/* Touch screens have no hover: keep the controls visible. */
+@media (hover: none) {
+  .add-shift, .shift-kind .chip-remove { opacity: 1; }
+}
+@media (max-width: 900px) {
+  .schedule-table td.shift-cell { width: auto; min-width: 0; max-width: none; }
 }
 /* HR profile (web/HrProfile.vue): the onboarding checklist in the About column. */
 .onboarding-steps li { padding-block: 4px; }
