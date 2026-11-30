@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One basic detail on a contact page (a dt/dd pair). People who may change the contact (the server's crm_manage
-// permission, sent as canManage) get three actions on it: edit in place, clear (after a confirm) and the field's
-// change history. The actions appear on hover or keyboard focus, and stay visible on touch screens. The server
+// permission, sent as canManage) get three actions on it: edit, clear (after a confirm) and the field's change
+// history, each in the same anchored popover. The actions appear on hover or keyboard focus, and stay visible on touch screens. The server
 // checks the permission and validates every value again; this component only offers what it would accept.
 // Other profile pages reuse it (the HR employee profile, web/HrProfile.vue) by passing their own patchUrl and
 // historyUrl; the history endpoint answers { changes } in the same shape.
@@ -35,15 +35,15 @@ const emit = defineEmits<{ saved: [field: FieldDef['field'], value: unknown] }>(
 const patchTo = () => props.patchUrl ?? `/api/tenants/${props.tenant}/contacts/${props.personId}`;
 const historyFrom = () => props.historyUrl ?? `/api/tenants/${props.tenant}/contacts/${props.personId}/history`;
 
-// Edit and clear open in a popover anchored to the field (a bottom sheet on phones), so nothing underneath moves.
-// It is a small modal dialog: focus stays inside, Enter saves, Escape or a click outside cancels, and focus goes
-// back to the button that opened it.
+// Edit, clear and history open in a popover anchored to the field (a bottom sheet on phones), so nothing underneath
+// moves. It is a small modal dialog: focus stays inside, Enter saves, Escape or a click outside closes it, and focus
+// goes back to the button that opened it.
 const uid = useId();
-const mode = ref<'edit' | 'clear' | null>(null);
+type Mode = 'edit' | 'clear' | 'history';
+const mode = ref<Mode | null>(null);
 const value = ref('');
 const busy = ref(false);
 const problem = ref('');
-const historyOpen = ref(false);
 const history = ref<ContactFieldChange[]>();
 const historyProblem = ref('');
 const root = ref<HTMLElement>();
@@ -51,6 +51,7 @@ const pop = ref<HTMLElement>();
 const input = ref<HTMLInputElement>();
 const editButton = ref<HTMLButtonElement>();
 const clearButton = ref<HTMLButtonElement>();
+const historyButton = ref<HTMLButtonElement>();
 const place = ref<Record<string, string>>({});
 const shown = (raw: string | null) => raw === null ? 'empty' : props.def.format ? props.def.format(raw) : raw;
 const width = 320;
@@ -72,8 +73,9 @@ function listen(on: boolean) {
   method('scroll', reposition, true); method('resize', reposition);
   (on ? document.addEventListener : document.removeEventListener).call(document, 'pointerdown', outside, true);
 }
-function openPop(next: 'edit' | 'clear') {
+function openPop(next: Mode) {
   problem.value = '';
+  if (next === 'history') { history.value = undefined; void loadHistory(); }
   value.value = props.def.raw ?? '';
   mode.value = next;
   reposition(); listen(true);
@@ -82,12 +84,13 @@ function openPop(next: 'edit' | 'clear') {
     if (next === 'edit') {
       if (input.value) { input.value.focus(); input.value.select(); }
       else pop.value?.querySelector<HTMLElement>('.ui-select')?.focus();
-    } else pop.value?.querySelector<HTMLElement>('.danger-fill')?.focus();
+    } else if (next === 'clear') pop.value?.querySelector<HTMLElement>('.danger-fill')?.focus();
+    else pop.value?.querySelector<HTMLElement>('.field-pop-close')?.focus();
   });
 }
 function closePop() {
   if (!mode.value) return;
-  const back = mode.value === 'clear' ? clearButton.value ?? editButton.value : editButton.value;
+  const back = mode.value === 'history' ? historyButton.value : mode.value === 'clear' ? clearButton.value ?? editButton.value : editButton.value;
   mode.value = null; problem.value = ''; listen(false);
   void nextTick(() => back?.focus());
 }
@@ -116,7 +119,6 @@ async function send(next: unknown) {
     await api(patchTo(), 'PATCH', { [props.def.key]: payload });
     busy.value = false;
     closePop();
-    if (historyOpen.value) void loadHistory();
     emit('saved', props.def.field, payload);
   } catch (reason) {
     problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Nothing was changed.';
@@ -135,19 +137,18 @@ async function loadHistory() {
   historyProblem.value = '';
   try {
     const { changes } = await api<{ changes: ContactFieldChange[] }>(historyFrom());
+    // A late answer for a popover already closed (or reopened in another mode) is dropped.
+    if (mode.value !== 'history') return;
     history.value = changes.filter((change) => change.field === props.def.field);
+    void nextTick(reposition);
   } catch (reason) {
     historyProblem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
   }
 }
-function toggleHistory() {
-  historyOpen.value = !historyOpen.value;
-  if (historyOpen.value) void loadHistory();
-}
 </script>
 
 <template>
-  <div ref="root" class="prop" :class="{ 'prop-open': mode || historyOpen }">
+  <div ref="root" class="prop" :class="{ 'prop-open': mode }">
     <dt>{{ def.label }}</dt>
     <dd>
       <div class="prop-line">
@@ -158,21 +159,9 @@ function toggleHistory() {
             aria-haspopup="dialog" :aria-expanded="mode === 'edit'" @click="mode === 'edit' ? closePop() : openPop('edit')"><Icon name="edit" /></button>
           <button v-if="def.clearable && def.raw !== null" ref="clearButton" type="button" class="prop-action" :aria-label="'Clear ' + def.label.toLowerCase()" data-tip="Clear"
             aria-haspopup="dialog" :aria-expanded="mode === 'clear'" @click="mode === 'clear' ? closePop() : openPop('clear')"><Icon name="close" /></button>
-          <button type="button" class="prop-action" :aria-label="'Change history of ' + def.label.toLowerCase()" data-tip="History"
-            :aria-expanded="historyOpen" @click="toggleHistory"><Icon name="history" /></button>
+          <button ref="historyButton" type="button" class="prop-action" :aria-label="'Change history of ' + def.label.toLowerCase()" data-tip="History"
+            aria-haspopup="dialog" :aria-expanded="mode === 'history'" @click="mode === 'history' ? closePop() : openPop('history')"><Icon name="history" /></button>
         </span>
-      </div>
-      <div v-if="historyOpen" class="prop-history">
-        <p v-if="historyProblem" class="alert prop-problem" role="alert">{{ historyProblem }} <button class="ghost small" type="button" @click="loadHistory">Retry</button></p>
-        <p v-else-if="!history" class="hint" role="status">Loading history…</p>
-        <p v-else-if="!history.length" class="hint">No changes recorded yet.</p>
-        <ol v-else>
-          <li v-for="(change, index) in history" :key="index">
-            <span class="history-change"><span class="muted">{{ shown(change.from) }} → </span>{{ shown(change.to) }}</span>
-            <span class="meta"><span>{{ change.by ?? '–' }}</span><span>{{ change.source === 'enrichment' ? 'Enrichment · ' + change.provider : change.to === null ? 'Cleared' : 'Edited' }}</span>
-              <time :datetime="change.at" :title="stamp(change.at)">{{ ago(change.at) }}</time></span>
-          </li>
-        </ol>
       </div>
     </dd>
   </div>
@@ -192,6 +181,22 @@ function toggleHistory() {
               <button class="primary small" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
             </div>
           </form>
+          <div v-else-if="mode === 'history'" class="field-pop-history">
+            <div class="field-pop-head">
+              <p :id="uid + '-title'" class="field-pop-title">{{ def.label }} history</p>
+              <button class="prop-action field-pop-close" type="button" aria-label="Close history" data-tip="Close" @click="closePop"><Icon name="close" /></button>
+            </div>
+            <p v-if="historyProblem" class="alert prop-problem" role="alert">{{ historyProblem }} <button class="ghost small" type="button" @click="loadHistory">Retry</button></p>
+            <p v-else-if="!history" class="hint" role="status">Loading history…</p>
+            <p v-else-if="!history.length" class="hint">No changes recorded yet.</p>
+            <ol v-else>
+              <li v-for="(change, index) in history" :key="index">
+                <span class="history-change"><span class="muted">{{ shown(change.from) }} → </span>{{ shown(change.to) }}</span>
+                <span class="meta"><span>{{ change.by ?? '–' }}</span><span>{{ change.source === 'enrichment' ? 'Enrichment · ' + change.provider : change.to === null ? 'Cleared' : 'Edited' }}</span>
+                  <time :datetime="change.at" :title="stamp(change.at)">{{ ago(change.at) }}</time></span>
+              </li>
+            </ol>
+          </div>
           <div v-else>
             <p :id="uid + '-title'" class="field-pop-title">Clear {{ def.label.toLowerCase() }}?</p>
             <p class="field-pop-text">“{{ def.display }}” is removed. The old value stays in this field’s history.</p>

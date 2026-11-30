@@ -223,6 +223,21 @@ try {
   await editDrawer.getByRole('button', { name: 'Save changes' }).click();
   await editDrawer.waitFor({ state: 'hidden' });
   await manager.locator('.record-props').getByText('Quick edit check').waitFor();
+  // A field's history opens in the anchored popover, like edit and clear: nothing on the page moves, Escape closes
+  // it and focus returns to the History button.
+  const companyRow = manager.locator('.record-props .prop').filter({ has: manager.getByRole('button', { name: 'Change history of company' }) }).first();
+  const nextRow = companyRow.locator('xpath=following-sibling::*[1]');
+  const before = await nextRow.boundingBox();
+  await companyRow.hover();
+  const historyButton = companyRow.getByRole('button', { name: 'Change history of company' });
+  await historyButton.click();
+  const historyPop = manager.getByRole('dialog', { name: 'Company history' });
+  await historyPop.getByText('Quick edit check').waitFor();
+  const after = await nextRow.boundingBox();
+  if (before && after && Math.abs(before.y - after.y) > 1) throw new Error('Opening a field history moved the rows below it');
+  await manager.keyboard.press('Escape');
+  await historyPop.waitFor({ state: 'hidden' });
+  if (!await historyButton.evaluate((button) => button === document.activeElement)) throw new Error('Focus did not return to the History button');
   // Enrichment: select contacts, pick Data Hub, review the fields found and apply the empty ones.
   const shots = process.env.CHECK_SHOTS;
   await manager.getByRole('link', { name: 'Contacts', exact: true }).click();
