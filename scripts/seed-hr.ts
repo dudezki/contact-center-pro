@@ -52,14 +52,27 @@ export async function seedHr(db: pg.Client | pg.PoolClient) {
   const { rows: members } = await db.query(`SELECT m.user_id AS id, u.subject FROM dashboard.memberships m
     JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1 AND m.active`, [ns]);
   const ids = new Map(members.map((row) => [row.subject as string, row.id as string]));
+  // Person records (migration 026): demo names and work emails, only while the person still has the name the
+  // sign-in trigger gave it, so names HR changed are kept.
+  const hasPersons = (await db.query("SELECT 1 FROM information_schema.columns WHERE table_schema = 'dashboard' AND table_name = 'users' AND column_name = 'person_id'")).rowCount;
   for (const [subject, name, title, status, steps, days] of people) {
     const id = ids.get(subject);
     if (!id) continue;
+    if (hasPersons) {
+      const [first, ...rest] = name.split(' ');
+      await db.query(`UPDATE dashboard.persons p SET full_name = $2, first_name = $3, last_name = $4, email = coalesce(p.email, $5), updated_at = now()
+        FROM dashboard.users u WHERE u.id = $1 AND p.id = u.person_id AND p.full_name = dashboard.name_from_subject(u.subject)`,
+        [id, name, first, rest.join(' ') || null, `${name.toLowerCase().replace(/[^a-z]+/g, '.')}@northstar.example`]);
+    }
     await db.query(`INSERT INTO dashboard.hr_employees (tenant_id, user_id, full_name, title, department, employment, status, location, start_date, onboarding, signed_at)
       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Manila hub', current_date - $8::int, $9, CASE WHEN 'contract' = ANY($9) THEN now() - make_interval(days => $8::int) END)
       ON CONFLICT DO NOTHING`,
       [ns, id, name, title, subject.startsWith('ns-') && subject !== 'ns-agent' ? 'Operations leadership' : 'Customer care',
        subject === 'ana.cruz' ? 'part_time' : 'full_time', status, days, steps]);
+  }
+  if (hasPersons) {
+    await db.query(`UPDATE dashboard.hr_employees e SET person_id = u.person_id FROM dashboard.users u
+      WHERE u.id = e.user_id AND e.tenant_id = $1 AND e.person_id IS NULL`, [ns]);
   }
   // A third team with nobody signed yet, so HR has something to do in the demo.
   await db.query(`INSERT INTO dashboard.teams (tenant_id, name) SELECT $1, 'Night desk'

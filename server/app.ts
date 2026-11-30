@@ -223,7 +223,10 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     }
     if (method === 'GET' && path === '/api/me') {
       const grants = await db.query('SELECT role FROM dashboard.platform_grants WHERE user_id=$1 AND active', [actor.id]);
-      return { ...actor, platform: grants.rows.map(({ role }) => role as string) };
+      // The person behind the sign-in (db/migrations/026_persons.sql): the sidebar greets people by first name.
+      const { rows: [person] } = await db.query(`SELECT p.full_name AS "fullName", p.first_name AS "firstName", p.avatar_url AS "avatarUrl"
+        FROM dashboard.users u JOIN dashboard.persons p ON p.id = u.person_id WHERE u.id = $1`, [actor.id]);
+      return { ...actor, fullName: person?.fullName ?? null, firstName: person?.firstName ?? null, avatarUrl: person?.avatarUrl ?? null, platform: grants.rows.map(({ role }) => role as string) };
     }
     if (method === 'GET' && path === '/api/me/tenants') {
       const { rows } = await db.query(`SELECT t.id,t.display_name AS "displayName",m.role,
