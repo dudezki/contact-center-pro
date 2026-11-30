@@ -2,7 +2,7 @@
 // Points come from work the platform already records; nothing here is entered by hand. The rules (points per
 // unit, money per point, the qualifying threshold) are per workspace. A quote snapshots one agent's points for a
 // period, so later rule changes never alter it. Finance users and admins read and approve; nobody else sees it.
-import { audit, enterTenant, reject, type Actor, type Client } from './db.ts';
+import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
 
 export const metrics = [
@@ -192,6 +192,8 @@ export async function createQuotes(db: Client, tenant: string, actor: Actor, bod
     }
     created.push(await draftFor(db, tenant, actor, agent, range, rules, own));
   }
+  // The audit log is written as the control role, as everywhere else.
+  await enterControl(db);
   for (const quote of created) await audit(db, actor.id, tenant, quote.refreshed ? 'incentive.refresh' : 'incentive.create', correlation, quote.id);
   return { quotes: created };
 }
@@ -214,8 +216,10 @@ export async function updateQuote(db: Client, tenant: string, actor: Actor, id: 
     const { rowCount } = await db.query('SELECT 1 FROM dashboard.incentive_quotes WHERE tenant_id = $1 AND id = $2', [tenant, id]);
     reject(rowCount ? 409 : 404, rowCount ? 'quote_already_approved' : 'quote_not_found');
   }
+  await enterControl(db);
   await audit(db, actor.id, tenant, approve ? 'incentive.approve' : 'incentive.update', correlation, id);
   const names = await memberNames(db, tenant);
+  await enterTenant(db, tenant);
   return { quote: named(names)(await readQuote(db, tenant, row.number)) };
 }
 
@@ -224,6 +228,7 @@ export async function deleteQuote(db: Client, tenant: string, actor: Actor, id: 
   await enterTenant(db, tenant);
   const { rowCount } = await db.query("DELETE FROM dashboard.incentive_quotes WHERE tenant_id = $1 AND id = $2 AND status = 'draft'", [tenant, id]);
   if (!rowCount) reject(404, 'quote_not_found');
+  await enterControl(db);
   await audit(db, actor.id, tenant, 'incentive.delete', correlation, id);
   return { deleted: true };
 }
@@ -262,6 +267,8 @@ export async function saveRules(db: Client, tenant: string, actor: Actor, body: 
     await db.query(`INSERT INTO dashboard.finance_point_rules (tenant_id, metric, points, active) VALUES ($1, $2, $3, $4)
       ON CONFLICT (tenant_id, metric) DO UPDATE SET points = excluded.points, active = excluded.active`, [tenant, rule.metric, money(rule.points), rule.active]);
   }
+  await enterControl(db);
   await audit(db, actor.id, tenant, 'finance.rules', correlation, tenant);
+  await enterTenant(db, tenant);
   return { canManage: true, metrics, ...await readRules(db, tenant) };
 }

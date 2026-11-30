@@ -1707,3 +1707,6 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .finance-rules h3 + .rate-table, .finance-rules .pair { margin-bottom: 12px; }
 .quote-lines { width: 100%; margin: 14px 0; }
 @media (max-width: 720px) { .finance-bar { align-items: stretch; flex-direction: column; } }
+.finance-bar > .ui-select { width: 200px; }
+@media (max-width: 720px) { .finance-bar > .ui-select { width: 100%; } }
+.finance-rules input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; }

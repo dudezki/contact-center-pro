@@ -281,6 +281,7 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
       <div v-if="open" class="panel-layer">
         <QuickView :title="code(open.number) + ' · ' + open.agent" :problem="drawerProblem" @close="closeQuote">
           <template #eyebrow>Incentive quote · <span class="status" :class="open.status === 'approved' ? 'is-closed' : 'is-pending'">{{ open.status === 'approved' ? 'Approved' : 'Draft' }}</span></template>
+          <section class="side-section">
           <dl class="facts">
             <div><dt>Period</dt><dd>{{ span(open.from, open.to) }}</dd></div>
             <div><dt>Amount</dt><dd class="mono"><strong>{{ formatMoney(open.amount, open.currency) }}</strong></dd></div>
@@ -296,6 +297,7 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
               <tr><th scope="row" colspan="3">Total</th><td class="numeric mono"><strong>{{ num(open.totalPoints) }}</strong></td></tr>
             </tbody>
           </table>
+          </section>
           <form id="quote-form" class="side-form" @submit.prevent="saveQuote(false)">
             <label>Note<textarea v-model="note" maxlength="500" rows="3" :disabled="!canManageOpen || open.status === 'approved'"
               placeholder="For example: payroll run or adjustments to explain"></textarea></label>
