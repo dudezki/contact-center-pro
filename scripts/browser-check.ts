@@ -164,7 +164,8 @@ try {
   await small.getByRole('button', { name: 'Accept invitation' }).click();
   await small.getByRole('heading', { name: 'Command Center' }).waitFor();
   await small.getByRole('button', { name: 'Open menu' }).click();
-  await small.getByRole('button', { name: 'Sign out' }).click();
+  await small.locator('.user-trigger').click();
+  await small.getByRole('menuitem', { name: 'Sign out' }).click();
   await small.getByRole('heading', { name: 'Sign in' }).waitFor();
   // Barge opens a slide-out panel with the call status and transcript; Escape hides it and returns focus.
   const managerContext = await browser.newContext({ deviceScaleFactor: process.env.CHECK_SHOTS ? 2 : 1, reducedMotion: 'reduce' });

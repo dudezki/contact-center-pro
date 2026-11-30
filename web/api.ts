@@ -1,5 +1,5 @@
 import type { CallSampleKey } from './callSamples';
-export type Identity = { id: string; subject: string; platform: string[] };
+export type Identity = { id: string; subject: string; platform: string[]; firstName?: string | null; fullName?: string | null; avatarUrl?: string | null };
 export type Workspace = { id: string; displayName: string; role: string; available: boolean };
 export type Context = Workspace & { plan: string; modules: string[]; planModules: string[]; permissions: string[]; seats: number };
 export type Conversation = { id: string; status: string; queue: string; subject: string; openedAt: string; assignedUserId: string | null; channel?: string };

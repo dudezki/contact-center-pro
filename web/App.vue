@@ -6,6 +6,7 @@ import UiSelect, { type SelectOption } from './UiSelect.vue';
 import CommandCenter from './CommandCenter.vue';
 import AssistantDock from './AssistantDock.vue';
 import ThemeToggle from './ThemeToggle.vue';
+import UserMenu from './UserMenu.vue';
 import { assistant, resetAssistant } from './assistant';
 import BargePanel from './BargePanel.vue';
 import QuickDetails, { type QuickTarget } from './QuickDetails.vue';
@@ -439,6 +440,7 @@ async function run(work: () => Promise<void>) {
 async function login() {
   await run(async () => {
     await api('/api/sign-in','POST',signIn.value);
+    showPlanAgain();
     signIn.value.password = '';
     await route(true);
   });
@@ -448,6 +450,7 @@ async function logout() {
   await run(async () => {
     if (!canLeave()) return;
     await api('/api/sign-out','POST');
+    showPlanAgain();
     signingOut = true;
     resetAssistant();
     exportRequests.clear();
@@ -1089,6 +1092,32 @@ const visibleGroups = computed(() => navGroups.map((group) => ({ ...group, items
 const groupsOpen = ref<Record<string, boolean>>({ crm: true, operations: true, finance: true, hr: true, settings: true });
 // The plan card is for the people who manage the workspace; other roles cannot change the plan.
 const showPlan = computed(() => !!current.value?.permissions.includes('members'));
+// The plan card can be closed for the rest of the sign-in; signing in again (or out) brings it back.
+const planKey = 'cc:plan-hidden:';
+const planHiddenFor = ref<string | null>(readPlanHidden());
+const planHidden = computed(() => !!person.value && planHiddenFor.value === person.value.id);
+function readPlanHidden() {
+  try { return Object.keys(localStorage).find((key) => key.startsWith(planKey))?.slice(planKey.length) ?? null; } catch { return null; }
+}
+function hidePlan() {
+  if (!person.value) return;
+  planHiddenFor.value = person.value.id;
+  try { localStorage.setItem(planKey + person.value.id, '1'); } catch { /* hidden for this page view only */ }
+}
+function showPlanAgain() {
+  planHiddenFor.value = null;
+  try { Object.keys(localStorage).filter((key) => key.startsWith(planKey)).forEach((key) => localStorage.removeItem(key)); } catch { /* nothing stored */ }
+}
+// Admins have member profiles; find this person's slug in the roster and open it.
+async function openOwnProfile() {
+  const tenant = current.value?.id;
+  await run(async () => {
+    const roster = await api<Member[]>(path('members'), 'GET');
+    const me = roster.find((member) => member.id === person.value?.id);
+    if (me?.slug && tenant === current.value?.id) navigate(pageUrl('members', me.slug));
+    else notice.value = 'Your member profile could not be found.';
+  });
+}
 // The Command Center chat belongs to one workspace: switching workspace or person starts a fresh one.
 watch(() => current.value?.id, (id) => { if (id && id !== assistant.tenant) resetAssistant(id); });
 // Other pages show the active conversation as a floating chat.
@@ -1218,7 +1247,8 @@ onBeforeUnmount(() => {
         </template>
         <a v-if="person?.platform.length" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
       </nav>
-      <div v-if="current && showPlan" class="plan-card">
+      <div v-if="current && showPlan && !planHidden" class="plan-card">
+        <button class="ghost icon-button plan-close" type="button" aria-label="Hide plan details until next sign-in" title="Hide until next sign-in" @click="hidePlan"><Icon name="close" /></button>
         <p class="plan-name">{{ title(current.plan) }} plan</p>
         <p class="plan-meta">Up to {{ current.seats }} active members</p>
         <ul v-if="lockedModules.length" class="plan-locked" aria-label="Not included in this plan">
@@ -1226,10 +1256,8 @@ onBeforeUnmount(() => {
         </ul>
         <p v-else class="plan-meta">Every module is included.</p>
       </div>
-      <div class="rail-user">
-        <span class="avatar" aria-hidden="true">{{ person?.subject.slice(0,1).toUpperCase() }}</span><span class="rail-name">{{ person?.subject }}</span>
-        <button class="ghost icon-button" type="button" aria-label="Sign out" title="Sign out" :disabled="busy" @click="logout"><Icon name="out" /></button>
-      </div>
+      <UserMenu v-if="person" :subject="person.subject" :first-name="person.firstName" :busy="busy" :can-profile="!!current?.permissions.includes('members')"
+        :can-settings="!!current?.permissions.includes('settings')" @profile="openOwnProfile" @settings="navigate('/workspaces/' + current!.id + '/general')" @sign-out="logout" />
     </aside>
 
     <div class="stage" :inert="narrow && drawerOpen">
