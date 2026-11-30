@@ -1763,8 +1763,8 @@ test('vapi: a workspace links its own Vapi assistants; numbers, webhooks and pho
   assert.equal(connected.status, 200, JSON.stringify(connected.data));
   const webhookUrl = connected.data.providers.find((item: { provider: string }) => item.provider === 'vapi').webhookUrl as string;
   assert.equal((await call(N + '/telephony/vapi/test', admin, 'POST', {})).data.ok, true);
-  const synced = await call(N + '/telephony/vapi/sync', admin, 'POST', {});
-  const line = synced.data.numbers.find((item: { e164: string }) => item.e164 === '+15550100777');
+  assert.equal((await call(N + '/telephony/vapi/sync', admin, 'POST', {})).data.synced, 1);
+  const line = (await call(N + '/telephony', admin)).data.numbers.find((item: { e164: string }) => item.e164 === '+15550100777');
   assert.ok(line, 'the Vapi number is synced');
 
   // Vapi is a backend now; its readiness is admin only and per workspace.

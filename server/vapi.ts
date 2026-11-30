@@ -139,12 +139,16 @@ export async function vapiStatus(db: Client, tenant: string, actor: Actor) {
   await enterControl(db);
   await db.query("SELECT set_config('dashboard.tenant_id', $1, true)", [tenant]);
   const { rows: [connection] } = await db.query(`SELECT status, tested_at FROM dashboard.telephony_connections WHERE tenant_id = $1 AND provider = 'vapi'`, [tenant]);
-  const { rows: numbers } = await db.query(`SELECT n.id, n.e164, n.label, c.name AS campaign FROM dashboard.telephony_numbers n
-    LEFT JOIN dashboard.campaigns c ON (c.tenant_id, c.id) = (n.tenant_id, n.campaign_id)
-    WHERE n.tenant_id = $1 AND n.provider = 'vapi' ORDER BY n.e164`, [tenant]);
+  const { rows: lines } = await db.query(`SELECT id, e164, label, campaign_id FROM dashboard.telephony_numbers
+    WHERE tenant_id = $1 AND provider = 'vapi' ORDER BY e164`, [tenant]);
   const { rows: [heard] } = await db.query(`SELECT max(received_at) AS at FROM dashboard.telephony_events
     WHERE tenant_id = $1 AND provider = 'vapi' AND outcome = 'accepted'`, [tenant]);
   await enterTenant(db, tenant);
+  // Campaign names are tenant data, so they are read after leaving the control role (which has no grant on campaigns).
+  const ids = lines.map((line) => line.campaign_id).filter(Boolean);
+  const { rows: named } = ids.length ? await db.query('SELECT id, name FROM dashboard.campaigns WHERE tenant_id = $1 AND id = ANY($2::uuid[])', [tenant, ids]) : { rows: [] };
+  const names = new Map(named.map((row) => [row.id as string, row.name as string]));
+  const numbers = lines.map(({ campaign_id, ...line }) => ({ ...line, campaign: names.get(campaign_id) ?? null }));
   const settings = await settingsRow(db, tenant);
   const { rows: [linked] } = await db.query(`SELECT count(*)::int AS n FROM dashboard.ai_layer_agents
     WHERE tenant_id = $1 AND vapi_assistant_id IS NOT NULL AND active`, [tenant]);
@@ -198,8 +202,12 @@ export async function saveAgentVapi(tenant: string, actor: Actor, id: string, bo
   const wanted = body.assistantId === null || body.assistantId === '' ? null : vapiId(body.assistantId) ?? reject(400, 'invalid_vapi_assistant');
   const mode = body.override ?? 'append';
   if (!overrideModes.includes(mode as OverrideMode)) reject(400, 'invalid_vapi_override');
+  // The agent is checked first, so an id from another workspace is a 404 before anything about Vapi is said or called.
   const key = await transaction(async (db) => {
     await context(db, tenant, actor.id, 'ai_manage');
+    await enterTenant(db, tenant);
+    const { rows: [agent] } = await db.query('SELECT 1 FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+    if (!agent) reject(404, 'agent_not_found');
     return vapiKey(db, tenant);
   });
   let name: string | null = null;
