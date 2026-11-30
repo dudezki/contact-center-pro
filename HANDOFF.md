@@ -17,7 +17,7 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 
 - Vue 3 + Vite + Tailwind (`web/`), no Pinia: state lives in components and `web/api.ts`. No native `<select>`: use `web/UiSelect.vue`.
 - Node 24 TypeScript API run directly by node (`server/*.ts`, no build step on the server). `server/app.ts` is the router; `server/vercel.ts` wraps it for Vercel.
-- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **026** (024_finance_incentives and 024_contact_field_changes share 024; 025 is HR).
+- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **026** (024 Finance and contact field changes, 025 HR).
 - Voice worker: `agent/` (LiveKit Agents for Node, its own package and Dockerfile).
 
 ## Architecture
@@ -31,6 +31,7 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 - **Voice agent.** Worker API in `server/voice.ts` (bearer `VOICE_AGENT_SECRET` or a workspace's worker credential plus `X-Voice-Workspace`; HMAC start and session tokens). Outbound calls happen only inside campaigns. Bring your own LiveKit: a workspace deploys the published image `ghcr.io/dudezki/contact-center-voice-agent` (built by `.github/workflows/voice-agent-image.yml`) into its own LiveKit Cloud project. docs/15-voice-agent.md.
 - **Realtime.** Ably (`server/realtime.ts`, docs/11-live-updates.md): tenant, role and user channels with server-issued tokens; presence on `t:<tenant>:online`. Polling remains the fallback when `ABLY_API_KEY` is unset. On Vercel, the demo simulator and export worker run piggybacked on API requests.
 - **Finance** (`server/finance.ts`, `web/Finance.vue`, docs/19): `finance` role, agent qualifying points derived from calls, conversations and scorecards, incentive quotes (draft, approved).
+- **HR basics** (`server/hr.ts`, `web/Hr.vue`, docs/19-hr.md): directory, onboarding and signing, team signing, weekly schedules; `hr` role, demo sign-in `ns-hr`.
 - **Global dialer** with a credit ledger (append-only), caller IDs, international rules: `server/dialer.ts`, docs/17.
 
 ## Environment variables

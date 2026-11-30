@@ -28,6 +28,7 @@ import { apply as applyEnrichment, configureSource, preview as previewEnrichment
 import { agentVoice, createGatekeeper, revokeWorkerSecret, rotateWorkerSecret, saveAgentVoice, saveVoiceSettings, setCampaignVoiceAgent, simulateAgent, startAgentTest, startPhoneTest,
   startTestCall, voiceSettings, workerRequest } from './voice.ts';
 import { createQuotes, defaultPeriod, deleteQuote, periodSegment, points, quoteDetail, quotes, rules as financeRules, saveRules, updateQuote } from './finance.ts';
+import { hrRoute } from './hr.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
@@ -442,6 +443,11 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'GET' && child) return memberProfile(db, tenant, actor, slug(child));
         if (method === 'PATCH' && child) return membership(db, actor, tenant, uuid(child), body, correlation);
       }
+      // HR basics (server/hr.ts): directory, team signing and shift schedules.
+      if (module.startsWith('hr-') && !suffix) {
+        const handled = await hrRoute(db, tenant, actor, method!, module, child, body, correlation);
+        if (handled !== undefined) return handled;
+      }
       if (module === 'invitations' && method === 'POST' && !child) return invite(db, actor, tenant, body, false, correlation);
     }
     return reject(404, 'route_not_found');
@@ -474,7 +480,7 @@ function announce(path: string, method: string) {
   // A report is generated right away instead of waiting for the next request (on Vercel) or worker pass (locally).
   if (module === 'exports' && method === 'POST' && !child) background(processExports());
   if (!realtimeEnabled) return;
-  if (module === 'campaigns' || module === 'teams') emit(channels.all(tenant), 'campaigns');
+  if (module === 'campaigns' || module === 'teams' || module === 'hr-teams') emit(channels.all(tenant), 'campaigns');
   if (module === 'conversations') emit(channels.all(tenant), 'conversations');
   if (module === 'calls' && (child === 'state' || suffix === 'barge')) background(transaction((db) => publishFloor(db, tenant)));
   // Membership, plan and settings changes make every open browser re-read what it may see.
