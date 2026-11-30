@@ -1,0 +1,91 @@
+# UI standards
+
+These are Lucky's conventions for every screen. They apply to new pages and to any page you touch. When a rule here
+and an older screen disagree, the rule wins: fix the screen as part of your change if it is small, otherwise note it
+in HANDOFF.md under open items. Feature specs in `docs/NN-*.md` describe *what* a page shows; this file describes
+*how* it looks and behaves.
+
+Technical limits that shape all of this (strict CSP, no native `<select>`, colour tokens) are in CLAUDE.md,
+"Frontend". In short: no inline styles in markup, use `web/UiSelect.vue`, and take every colour from the tokens in
+`:root` of `web/style.css` (light and dark).
+
+## Layout and density
+
+- **Lean and compact.** No decorative cards around content that is already a table or a list, no duplicated
+  controls, no heavy shadows or effects. Hierarchy comes from type size, weight and spacing.
+- **Tables run edge to edge** in their container: no outer card, no side padding around the table, dividers reach
+  the container edges.
+- **Compact rows, 44px** tall. One line per cell; truncate with an ellipsis and show the full value in a tooltip or
+  the drawer, never wrap a row to two lines.
+- **Sticky table headers.** The header row stays visible while the body scrolls. Page-level controls (filters,
+  tabs, the profile's pinned header) stay pinned above scrolling panels.
+- **Thin scrollbars** everywhere (`web/scrollbars.ts`).
+- **On phones, each table row becomes one card** (`web/cards.ts`): the primary field as the card title, the rest
+  as label and value pairs, row actions at the card's end. No horizontal page scroll at 360px.
+
+## Controls
+
+- **In-cell dropdowns are borderless and fill the cell.** A status or owner picker inside a table cell has no border
+  or box of its own; the cell is the control. Use `UiSelect` with its cell variant.
+- **Human or AI agent type is an icon with a tooltip**, never a text label or a column of words.
+- **Row actions**: the magnifier opens the quick view drawer, the pencil opens quick edit (docs/09-quick-view.md).
+- **Field hover actions overlay the value.** On a profile field, the edit, clear and history buttons float over the
+  end of the value on a gradient fade (`--prop-fade`, which defaults to `--surface`). Hover must never change the
+  row's width, height or wrapping: no layout shift. On touch devices the buttons stay visible in the normal flow.
+  `web/ContactField.vue` is the reference; the HR profile reuses it.
+- **Edit in place, in a popover.** Editing or clearing a single field opens a small popover anchored to the field
+  (desktop) or a bottom sheet (phone), with Save and Cancel. Do not swap the row into a form or open a full page for
+  one value. Bigger edits use the quick edit drawer.
+- **Respect reduced motion.** Motion is short and only signals feedback or a transition; every animation has a
+  `prefers-reduced-motion` fallback. Everything works from the keyboard and has a visible focus state.
+
+## Navigation
+
+- **Sidebar by role** (docs/10-navigation-by-role.md). Groups such as CRM and Operations collapse; the brand stays
+  at the top and the nav scrolls between them.
+- **The user menu is pinned to the bottom of the sidebar** and shows the person's first name (`firstName` from
+  `/api/me`, falling back to the sign-in name). It opens a dropdown with My profile, Workspace settings, the theme
+  switch and Sign out (`web/UserMenu.vue`).
+- **Overflow tabs go in a More menu.** When tabs do not fit (phones, narrow columns), the extra ones move into a
+  "More" or "…" dropdown measured by `ResizeObserver` (`web/OverflowTabs.vue`). Tabs never wrap to a second row
+  and never scroll sideways.
+- **New integration categories are a new tab** under Settings → Integrations, each with its own URL
+  (docs/10-tenant-settings.md).
+- **Clean URLs.** Lowercase, hyphenated slugs or opaque ids: `/workspaces/<id>/contacts/ana-cruz`. Never put
+  personal data, secrets or tokens in a URL. A new deep link must be added to all three SPA fallbacks (CLAUDE.md).
+
+## Records: pages vs drawers
+
+- **Profile records get a slug page.** A contact, lead, member, employee or agent opens at its own URL.
+- **Summary rows open a right-side drawer.** Calls, conversations, queue items and scorecards are summaries: the
+  magnifier opens them in the shared drawer on the right, over the list, with the URL unchanged.
+- **The three-column profile layout** is shared by every profile page (`web/ContactPage.vue` is the reference; HR
+  and agent profiles follow it):
+  - **Left: details.** Basic fields with hover actions, grouped under small headings.
+  - **Center: activity.** A pinned header, then the activity tabs in one full-width row at the top of the column
+    (overflow in More), the note or composer box, and the activity feed (calls, notes, field changes).
+  - **Right: connections.** Linked records: company, campaigns, teams, owner, related people.
+  - On phones the columns stack: header, tabs, then details and connections as sections.
+
+## Windows and chat
+
+- **Floating chat-style windows.** Chats, the agent simulator and similar side tasks open as docked windows at the
+  bottom right, like a messenger: they can be minimised to a header, several can be open, and they keep their place
+  across page changes (docs/16-chat-windows.md). On phones they open full screen.
+- The chat input stays pinned at the bottom and the list keeps the newest message in view.
+
+## AI Layer
+
+- **One list of agents.** The AI Layer (`/workspaces/<id>/agents`) is a single table of every agent, whatever its
+  type: data and chat agents and voice agents are rows in the same list (voice agents carry a call chip). There are
+  no separate pages or tabs per type.
+- **Type-specific profiles.** Each agent opens on the shared `/agents/<slug>` profile layout, and the sections in it
+  depend on its type: a voice agent gets the Voice section (voice, language, turn-taking, greeting,
+  Gatekeeper/inbound role, the simulator); a data or chat agent keeps its tools sections.
+- The AI Layer holds agents; their capabilities (voice backend, SIP trunk, your own LiveKit) live in Settings →
+  Integrations → Telephony. See docs/BACKEND-SPECS.md.
+
+## Checking a UI change
+
+Check at phone (390px), laptop (1366px) and desktop (1920px) widths in light and dark mode, with the keyboard, and
+with `CHECK_BROWSER=1 scripts/check-local.sh`. Report which of these you actually ran.

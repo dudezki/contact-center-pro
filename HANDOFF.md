@@ -1,6 +1,20 @@
-# Handoff (2026-11-29)
+# Handoff (2026-11-30)
 
-This is where the project stands, how it is built, and what is left. All Claude work is merged to `main` (last PR #36). Production deploys from `main` at https://contact-center-pro.vercel.app.
+This is where the project stands, how it is built, and what is left. Production deploys from `main` at https://contact-center-pro.vercel.app.
+
+Two standing references sit beside this file: [docs/UI-STANDARDS.md](docs/UI-STANDARDS.md) (Lucky's UI conventions) and [docs/BACKEND-SPECS.md](docs/BACKEND-SPECS.md) (provider-agnostic architecture, RBAC, migrations, people model, field audit, realtime, how to add a provider adapter).
+
+## Current state and open PRs
+
+Merged to `main` on 2026-11-30: sidebar plan card and first-name user menu (#38), HR basics (#39), contact page inline edit, field history and overflow tabs (#40), Finance incentives (#41), HR profile and the central `persons` table (#42), plus Codex's Vapi assistants, call samples, Quality clips and Call records (direct commits).
+
+Open, none touches migrations. Merge in this order, each after pulling `main`:
+
+1. **#43** Edit and clear profile fields in an anchored popover (`web/ContactField.vue`, `web/style.css`).
+2. **#44** AI Layer: one list of agents, voice agents as rows (removes `web/VoiceGatekeeper.vue`; edits HANDOFF.md).
+3. **This docs PR** (HANDOFF.md, AGENTS.md, docs/UI-STANDARDS.md, docs/BACKEND-SPECS.md). If HANDOFF.md conflicts with #44, keep this PR's version: it already includes #44's HANDOFF notes.
+
+Codex merges; Claude threads only push branches and open PRs.
 
 ## Run it
 
@@ -17,7 +31,7 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 
 - Vue 3 + Vite + Tailwind (`web/`), no Pinia: state lives in components and `web/api.ts`. No native `<select>`: use `web/UiSelect.vue`.
 - Node 24 TypeScript API run directly by node (`server/*.ts`, no build step on the server). `server/app.ts` is the router; `server/vercel.ts` wraps it for Vercel.
-- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **027** (024 Finance, contact field changes and evaluation clips; 025 HR and call samples; 026 persons and HR profile, Vapi). Shared prefixes are fine; never renumber a pushed one.
+- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **027** (024 Finance, contact field changes and evaluation clips; 025 HR and call samples; 026 persons and HR profile, Vapi). Open PRs #43 and #44 add none. Shared prefixes are fine; never renumber a pushed one.
 - Voice worker: `agent/` (LiveKit Agents for Node, its own package and Dockerfile).
 
 ## Architecture
@@ -26,12 +40,17 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 - **Vendor-agnostic adapters.** A new provider is one registry entry plus one adapter:
   - Model providers: declarative JSON definitions with versions (`server/providers.ts`, docs/14). Workspace LLM keys: `server/integrations.ts`, `server/llm.ts`.
   - Telephony providers (Twilio, Telnyx, Vonage, Vapi, ACS, LiveKit, Sandbox): `server/telephony-providers.ts`, `server/telephony.ts`, docs/16-telephony.md. Call routing, audio and carrier dialing are still simulated.
-  - Voice backends: `server/voice-backends.ts` (LiveKit only; Vapi listed as coming soon).
-- **AI Layer vs Telephony (Lucky's rule).** The AI Layer (`/workspaces/:id/agents`, `server/agents.ts`, docs/13) holds *the agents*: Gatekeeper choice (`web/VoiceGatekeeper.vue`), each agent's voice profile (`cc.voice-agent/v1`, `server/voice-profile.ts`, `web/AgentVoice.vue`) and its simulator (`web/AgentSimulator.vue`). Settings → Integrations → Telephony holds *the capabilities they use*: voice backend, SIP outbound trunk, the "Your own LiveKit" worker setup (`web/VoiceSettings.vue`). Do not mix them. Agents never get data access of their own: their tools are the setup intersected with the caller's role and plan, run as the caller.
+  - Voice backends: `server/voice-backends.ts` (LiveKit; Vapi for phone calls, `server/vapi.ts`). Agents are configured only in the provider-neutral `cc.voice-agent/v1` profile (`server/voice-profile.ts`); the UI and core never use provider fields.
+  - Data enrichment: `server/enrichment.ts` (Data Hub, Apollo).
+  - **Adding a provider:** docs/BACKEND-SPECS.md, "Adding a provider adapter". For a voice platform: a `backends` entry in `server/voice-backends.ts`, then an adapter module (like `server/vapi.ts`) that translates the compiled `cc.voice-agent/v1` profile and implements the browser grant and outbound test call (or refuses them); extend `tests/mock-anthropic.ts` behind a `*_BASE_URL` override. No change to the agent UI or `server/agents.ts`.
+- **AI Layer vs Telephony (Lucky's rule).** The AI Layer (`/workspaces/:id/agents`, `server/agents.ts`, docs/13) holds *the agents* in one list (after #44: voice agents are rows with a call chip, *New Gatekeeper* at the top, Make Gatekeeper on the agent's page), each with a type-specific profile, its voice profile (`cc.voice-agent/v1`, `server/voice-profile.ts`, `web/AgentVoice.vue`) and its simulator (`web/AgentSimulator.vue`). Settings → Integrations → Telephony holds *the capabilities they use*: voice backend, SIP outbound trunk, the "Your own LiveKit" worker setup (`web/VoiceSettings.vue`). Do not mix them. Agents never get data access of their own: their tools are the setup intersected with the caller's role and plan, run as the caller.
 - **Voice agent.** Worker API in `server/voice.ts` (bearer `VOICE_AGENT_SECRET` or a workspace's worker credential plus `X-Voice-Workspace`; HMAC start and session tokens). Outbound calls happen only inside campaigns. Bring your own LiveKit: a workspace deploys the published image `ghcr.io/dudezki/contact-center-voice-agent` (built by `.github/workflows/voice-agent-image.yml`) into its own LiveKit Cloud project. docs/15-voice-agent.md.
 - **Realtime.** Ably (`server/realtime.ts`, docs/11-live-updates.md): tenant, role and user channels with server-issued tokens; presence on `t:<tenant>:online`. Polling remains the fallback when `ABLY_API_KEY` is unset. On Vercel, the demo simulator and export worker run piggybacked on API requests.
 - **Finance** (`server/finance.ts`, `web/Finance.vue`, docs/19): `finance` role, agent qualifying points derived from calls, conversations and scorecards, incentive quotes (draft, approved).
 - **HR basics** (`server/hr.ts`, `web/Hr.vue`, docs/19-hr.md): directory, onboarding and signing, team signing, weekly schedules; `hr` role, demo sign-in `ns-hr`.
+- **People model.** `dashboard.persons` (026) is the central record for a human who works here; `users.person_id` and `hr_employees.person_id` point at it, and `/api/me` returns `firstName` from it. `dashboard.people` is CRM contacts. Profile pages (`web/HrProfile.vue`) use the contact profile layout.
+- **Field history.** Append-only `contact_field_changes` (024) and `hr_field_changes` (026), one row per changed field, shown on the profile page beside enrichment history.
+- **Vapi** (Codex, `server/vapi.ts`, migration 026_vapi): an AI Layer agent can link a workspace's own Vapi assistant and apply our profile as none, append or replace; Vapi calls become voice sessions with the provider call id and cost. `docs/19-vapi.md` is referenced in code comments but does not exist yet.
 - **Global dialer** with a credit ledger (append-only), caller IDs, international rules: `server/dialer.ts`, docs/17.
 
 ## Environment variables
@@ -61,12 +80,18 @@ Vercel project `contact-center-pro` (team lucky-john-faderons-projects) builds e
 2. **Voice-safe agent tools** are not built. Needs worker changes in both `agent/` and the shared `connect-agent` (repo contact-center-demo). Lucky has not said which tools.
 3. **The "/audience" question** on agent pages is still open: it was unclear whether Lucky meant the agents URL path, `/ai-layer`, or a per-agent "who may use it" setting.
 4. **Newer screens were not checked in a real browser against production** (voice settings, BYO LiveKit guide, agent simulator window). They pass the local Chrome check only.
-5. Live carrier dialing, inbound call routing and audio are still simulated (Telephony, dialer, campaigns).
-6. No real identity provider; sign-in is synthetic.
+5. **Agent types (Lucky, 2026-11-30), not built yet.** Each agent type gets its own profile on the shared `/agents/<slug>` layout: voice agents a native Voice section (voice, language, turn-taking and interruption, greeting, Gatekeeper/inbound role, outbound only in campaigns, simulator) from `cc.voice-agent/v1`; data/chat agents keep their tools sections. Today the type is implied by the saved voice direction; there is no explicit type field yet.
+6. **Write docs/19-vapi.md** (Vapi backend, assistant linking, override modes, webhooks); `server/vapi.ts` and migration 026_vapi point at it.
+7. **Leftovers from #40:** server tests for contact field history, a local browser check of the contact page, and the duplicate Calling control on the contact page.
+8. **Run the full check after merging #43 and #44.** `check-local.sh` was not run for #38, and the cloud threads may not have run it for every other PR (see each PR body).
+9. HR and Finance have no plan module yet (any Enterprise workspace with the role sees them). Both are demo-basic; Lucky will extend them later.
+10. Live carrier dialing, inbound call routing and audio are still simulated (Telephony, dialer, campaigns).
+11. No real identity provider; sign-in is synthetic.
 
 ## Conventions
 
 - Lucky prefers Node/TS, explaining significant architecture choices before building, and vendor-agnostic adapters.
-- UI: compact, edge-to-edge tables with 44px rows and sticky headers; on phones each table row becomes a card. In-cell dropdowns are borderless and fill the cell. Profile records get slug pages (`/contacts/ana-cruz`); summary rows open a right-side drawer. The user menu is pinned to the bottom of the sidebar. On mobile, extra tabs go in a More menu. Human/AI agent type is an icon with a tooltip. New integration categories are a new Integrations tab. Every colour uses a token from `:root` in `web/style.css` (light and dark).
+- UI: follow [docs/UI-STANDARDS.md](docs/UI-STANDARDS.md) (tables, mobile cards, dropdowns, sidebar and user menu, More tabs, profile layout, drawers, hover overlays, popovers, floating windows, AI Layer list).
+- Backend: follow [docs/BACKEND-SPECS.md](docs/BACKEND-SPECS.md).
 - Docs live in `docs/NN-*.md`; update the relevant one with each change.
 - Codex commits straight to `main` as Lucky. Pull `main` before starting.

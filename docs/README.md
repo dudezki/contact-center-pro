@@ -23,9 +23,12 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Contact enrichment](10-enrichment.md) | Enrich selected contacts from Data Hub or Apollo, field-level review, history, key storage and isolation |
 | [Live updates, notifications and messages](11-live-updates.md) | Ably channels, scoped tokens, what pushes instead of polling, the notification bell, direct messages |
 | [Chat windows](16-chat-windows.md) | The header's contact list, docked chat windows, online presence, phone layout, and the full-page fallback |
+| [UI standards](UI-STANDARDS.md) | Lucky's conventions for tables, mobile cards, navigation, profile pages, drawers, popovers, floating windows and the AI Layer |
+| [Backend specs](BACKEND-SPECS.md) | Provider-agnostic architecture and adapter registries, RBAC, migrations, people model, field audit, realtime, adding a provider |
+| [Finance incentives](19-finance-incentives.md) | Agent qualifying points, incentive quotes and point rules |
+| [HR basics](19-hr.md) | Directory, onboarding and signing, team signing, weekly schedules, HR profile and the persons model |
 | [Codex kickoff prompt](05-codex-kickoff.md) | Paste-ready instructions for beginning implementation |
 
 Target directory observed during planning is `/Volumes/MACBAK/Projects/contact-center-pro`. It contained no project files. The separate CONNECT. project at `/Users/dudezkie/Projects/contact-center-demo` documents a Vue 3/Vite/Tailwind frontend, FastAPI token endpoint and LiveKit agent workers. Treat it as a reference and evaluate any reuse before copying. This package makes no changes to either project.
 
 Tenant means a client organization and is the isolation boundary. One client maps to one tenant for v1. Example roles, plan names, limits, and module assignments below are proposed demo defaults. Confirm them during kickoff.
-- [19 HR basics](19-hr.md): directory, onboarding and signing, team signing and weekly schedules.
