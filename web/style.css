@@ -1138,12 +1138,20 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .record-props dt { font-size: 12px; color: var(--muted); }
 .record-props dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
 /* Editable basic details (web/ContactField.vue): actions show on hover or focus, and always on touch screens. */
-.prop-line { display: flex; align-items: flex-start; gap: 6px; }
-.prop-value { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* The actions float over the end of the value on a fade to the panel colour, so showing them never changes the
+   row's width, height or wrapping. On touch screens they stay visible and take their own space instead. */
+.prop-line { position: relative; }
+.prop-value { display: block; min-width: 0; overflow-wrap: anywhere; }
 .prop-value.muted { color: var(--muted); font-weight: 500; }
-.prop-actions { display: inline-flex; flex: none; gap: 2px; margin-top: -3px; opacity: 0; transition: opacity .12s; }
-.prop:hover .prop-actions, .prop:focus-within .prop-actions, .prop-open .prop-actions { opacity: 1; }
-@media (hover: none) { .prop-actions { opacity: 1; } }
+.prop-actions { position: absolute; top: -3px; right: 0; display: inline-flex; gap: 2px; padding-left: 28px;
+  background: linear-gradient(to right, transparent, var(--prop-fade, var(--surface)) 24px);
+  opacity: 0; pointer-events: none; transition: opacity .12s; }
+.prop:hover .prop-actions, .prop:focus-within .prop-actions, .prop-open .prop-actions { opacity: 1; pointer-events: auto; }
+@media (hover: none) {
+  .prop-line { display: flex; align-items: flex-start; gap: 6px; }
+  .prop-value { flex: 1; }
+  .prop-actions { position: static; flex: none; padding: 0; background: none; opacity: 1; pointer-events: auto; }
+}
 .prop-action { position: relative; display: inline-grid; place-items: center; width: 24px; height: 24px; min-height: 24px; padding: 0;
   border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); }
 .prop-action:hover, .prop-action[aria-expanded="true"] { background: var(--sunk); border-color: var(--line); color: var(--ink); }

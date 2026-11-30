@@ -95,7 +95,7 @@ function toggleHistory() {
     <dt>{{ def.label }}</dt>
     <dd>
       <div v-if="!editing" class="prop-line">
-        <span class="prop-value" :class="{ mono: def.mono, muted: def.raw === null && canEdit }">
+        <span class="prop-value" :class="{ mono: def.mono && def.raw !== null, muted: def.raw === null && canEdit }">
           <a v-if="def.href" :href="def.href" target="_blank" rel="noopener noreferrer">{{ def.display }}</a><template v-else>{{ def.display }}</template></span>
         <span v-if="canEdit" class="prop-actions">
           <button ref="editButton" type="button" class="prop-action" :aria-label="'Edit ' + def.label.toLowerCase()" data-tip="Edit" @click="startEdit"><Icon name="edit" /></button>
