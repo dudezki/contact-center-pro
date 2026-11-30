@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BrandLogo from './BrandLogo.vue';
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 
 const user = defineModel<string>('user', { required: true });
@@ -109,7 +110,7 @@ const index = (account: Account) => accounts.indexOf(account);
   <div class="auth">
     <section class="promo" aria-labelledby="promo-title">
       <div class="promo-top">
-        <span class="wordmark light"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</span>
+        <span class="wordmark light" role="img" aria-label="Contact Center Pro"><BrandLogo on-dark /></span>
         <span class="promo-tag">{{ sharedPassword ? 'Hosted synthetic demo' : 'Local synthetic environment' }}</span>
       </div>
 

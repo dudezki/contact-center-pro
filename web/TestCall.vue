@@ -13,7 +13,8 @@ const props = withDefaults(defineProps<{ endpoint: string; body?: Record<string,
   startRequest?: number; hideStartControl?: boolean; hideTranscript?: boolean }>(),
   { body: () => ({}), title: 'Test call', intro: '', controlsAtBottom: false, startRequest: 0, hideStartControl: false, hideTranscript: false });
 
-type Line = { id: string; speaker: 'caller' | 'agent'; text: string };
+// partial: still being spoken. Its text is replaced in place until the final transcript of the segment arrives.
+type Line = { id: string; speaker: 'caller' | 'agent'; text: string; partial?: boolean };
 type Phase = 'idle' | 'connecting' | 'waiting' | 'live' | 'ended';
 const emit = defineEmits<{ line: [line: Line]; phase: [phase: Phase] }>();
 const phase = ref<Phase>('idle');
@@ -34,11 +35,11 @@ const live = computed(() => ['connecting', 'waiting', 'live'].includes(phase.val
 watch(phase, (value) => emit('phase', value), { immediate: true });
 watch(() => props.startRequest, (value) => { if (value > 0) void start(); }, { immediate: true });
 
-function upsert(id: string, speaker: Line['speaker'], text: string) {
+function upsert(id: string, speaker: Line['speaker'], text: string, partial = false) {
   const eventId = `${callId}:${id}`;
   const line = lines.value.find((item) => item.id === eventId);
-  if (line) line.text = text; else lines.value.push({ id: eventId, speaker, text });
-  emit('line', { id: eventId, speaker, text });
+  if (line) { line.text = text; line.partial = partial; } else lines.value.push({ id: eventId, speaker, text, partial });
+  emit('line', { id: eventId, speaker, text, partial });
   requestAnimationFrame(() => log.value?.lastElementChild?.scrollIntoView({ block: 'end', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
 }
 
@@ -69,9 +70,17 @@ async function start() {
         if (vapi !== client) return;
         problem.value = 'Vapi could not connect the audio. Check microphone access and try again.';
       });
+      // Vapi sends each side's words as partial transcripts while they are spoken (the caller's speech as it is
+      // recognized, the assistant's reply as it is voiced), then one final transcript for the segment. Partials
+      // update one line in place; the final replaces it and closes the segment, so the next words start a new line.
+      const segment: Partial<Record<Line['speaker'], string>> = {};
       client.on('message', (message) => {
-        if (vapi !== client || message.type !== 'transcript' || message.transcriptType !== 'final' || typeof message.transcript !== 'string') return;
-        upsert(crypto.randomUUID(), message.role === 'user' ? 'caller' : 'agent', message.transcript);
+        if (vapi !== client || message.type !== 'transcript' || typeof message.transcript !== 'string' || !message.transcript.trim()) return;
+        const speaker: Line['speaker'] = message.role === 'user' ? 'caller' : 'agent';
+        const id = segment[speaker] ??= crypto.randomUUID();
+        const final = message.transcriptType === 'final';
+        upsert(id, speaker, message.transcript, !final);
+        if (final) delete segment[speaker];
       });
       await client.reconnect({ webCallUrl: grant.url, artifactPlan: { videoRecordingEnabled: false },
         transport: grant.callToken ? { callToken: grant.callToken } : undefined }, { clientSideNoiseCancellationEnabled: false });
@@ -96,11 +105,14 @@ async function start() {
     room.on(RoomEvent.ParticipantDisconnected, (participant) => { if (participant.isAgent) void hangUp(); });
     room.on(RoomEvent.Disconnected, () => { if (live.value) phase.value = 'ended'; cleanup(); });
     // The agent publishes both sides of the conversation as text streams, one stream per segment.
+    // A segment is partial until a stream marks it final (lk.transcription_final); the line updates in place.
     room.registerTextStreamHandler('lk.transcription', async (reader, from) => {
       const id = reader.info.attributes?.['lk.segment_id'] ?? reader.info.id;
       const speaker = from.identity === room?.localParticipant.identity ? 'caller' : 'agent';
+      const final = reader.info.attributes?.['lk.transcription_final'] === 'true';
       let text = '';
-      for await (const chunk of reader) { text += chunk; if (text.trim()) upsert(id, speaker, text); }
+      for await (const chunk of reader) { text += chunk; if (text.trim()) upsert(id, speaker, text, true); }
+      if (text.trim()) upsert(id, speaker, text, !final);
     });
     await room.connect(grant.url, grant.token);
     await room.startAudio();
@@ -129,6 +141,8 @@ async function toggleMute() {
 
 function cleanup() {
   window.clearTimeout(pickup);
+  // A segment cut off by the hang-up keeps its last words as final.
+  for (const line of lines.value.filter((item) => item.partial)) { line.partial = false; emit('line', { ...line }); }
   muted.value = false;
 }
 
@@ -165,7 +179,7 @@ onBeforeUnmount(() => { void hangUp(); });
     <p v-if="unsaved && !live" class="hint warn">Save the setup first: the agent uses the saved version.</p>
     <p v-if="problem" class="hint warn" role="alert">{{ problem }}</p>
     <ol v-if="lines.length && !hideTranscript" ref="log" class="test-call-log barge-transcript" aria-live="polite" aria-label="Transcript">
-      <li v-for="line in lines" :key="line.id" :class="'line-' + line.speaker">
+      <li v-for="line in lines" :key="line.id" :class="['line-' + line.speaker, { 'line-partial': line.partial }]">
         <p class="line-who">{{ line.speaker === 'agent' ? agent : 'You' }}</p>
         <p class="line-text">{{ line.text }}</p>
       </li>

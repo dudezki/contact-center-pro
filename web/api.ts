@@ -371,6 +371,16 @@ const messages: Record<string,string> = {
   assistant_misconfigured: 'The assistant’s provider rejected its API key or model. An administrator can check it in Settings, Integrations.',
   assistant_rate_limited: 'That’s a lot of questions in a minute. Wait a moment and ask again.',
   assistant_busy: 'The assistant is busy right now. Try again in a moment.',
+  invalid_model_choice: 'Choose a model from the list.',
+  model_not_available: 'That model is no longer connected to this workspace. Pick another one.',
+  dictation_unavailable: 'Dictation needs an OpenAI connection in Settings, Integrations.',
+  dictation_misconfigured: 'The OpenAI connection could not transcribe. A workspace admin can check it in Settings, Integrations.',
+  dictation_busy: 'Dictation is busy right now. Try again in a moment.',
+  dictation_failed: 'The recording could not be transcribed. Try again.',
+  dictation_rate_limited: 'Too many recordings in a minute. Wait a moment and try again.',
+  audio_too_large: 'That recording is too long. Keep it under two minutes.',
+  audio_empty: 'Nothing was recorded. Try again.',
+  audio_type_not_allowed: 'This browser records in a format that cannot be transcribed.',
   assistant_failed: 'The assistant could not answer just now. Try again.',
   file_too_large: 'That file is over 4 MB. Attach a smaller file or a screenshot of the part that matters.',
   file_empty: 'That file is empty.',
@@ -485,3 +495,13 @@ export async function streamApi<T>(path: string, body: Record<string, unknown>, 
   if (!completed || result === undefined) throw new ApiError(502, 'assistant_failed');
   return result;
 }
+
+// One run in the unified AI and platform log (server/traces.ts), as System Logs and an agent's Logs tab show it.
+export type LogRun = {
+  id: string; traceId: string; parentId: string | null; type: 'chain' | 'agent' | 'llm' | 'tool' | 'voice' | 'event'; name: string;
+  status: 'running' | 'success' | 'error'; error: string | null; startedAt: string; endedAt: string | null; source: string;
+  agentId: string | null; actorId: string | null; provider: string | null; model: string | null;
+  inputTokens: number | null; outputTokens: number | null; input: string | null; output: string | null; tags: string[];
+  metadata: Record<string, unknown>; steps?: number; tokens?: number;
+  agent?: { name: string; slug: string } | null; by?: { name: string; slug: string } | null;
+};

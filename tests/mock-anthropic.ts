@@ -25,6 +25,16 @@ createServer(async (req, res) => {
   const send = (status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
   if (req.method === 'GET' && req.url === '/log') return send(200, log);
   if (req.method === 'POST' && req.url === '/v1/chat/completions') return completions(req, send);
+  // OpenAI's transcription endpoint, for Command Center dictation (server/dictation.ts): logs the model and file type.
+  if (req.method === 'POST' && req.url === '/v1/audio/transcriptions') {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const form = Buffer.concat(chunks).toString('latin1');
+    const auth = req.headers.authorization ?? '';
+    log.push({ format: 'transcription', model: /name="model"\r\n\r\n([^\r]*)/.exec(form)?.[1], file: /filename="([^"]+)"/.exec(form)?.[1], keyed: Boolean(auth) });
+    if (auth !== 'Bearer test-key') return send(401, { error: { message: 'bad key' } });
+    return send(200, { text: ' Show me the queue. ' });
+  }
   if (req.method === 'GET' && req.url === '/apollo-log') return send(200, apolloLog);
   if (req.method === 'GET' && req.url === '/ably-log') return send(200, ablyLog);
   // A stand-in for Ably's REST API: batch publish and token revocation, with the check's key.

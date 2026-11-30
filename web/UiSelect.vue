@@ -23,7 +23,8 @@ const props = withDefaults(defineProps<{
   name?: string;
   form?: string;
   label?: string;
-  variant?: 'field' | 'cell' | 'switcher';
+  // chip: a borderless, auto-width pill, for pickers inside another control such as the chat input's model picker.
+  variant?: 'field' | 'cell' | 'switcher' | 'chip';
 }>(), { variant: 'field', placeholder: 'Choose…' });
 const emit = defineEmits<{ 'update:modelValue': [value: string]; change: [value: string] }>();
 
@@ -154,6 +155,8 @@ function onList(event: KeyboardEvent) {
   const action = keys[event.key];
   if (action) {
     if (event.key !== 'Tab') event.preventDefault();
+    // Escape closes only the list, not the drawer or dialog the select sits in.
+    if (event.key === 'Escape') event.stopPropagation();
     action();
     reveal();
   } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {

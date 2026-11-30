@@ -21,6 +21,8 @@ import MemberPage from './MemberPage.vue';
 import Hr from './Hr.vue';
 import CampaignSetup from './CampaignSetup.vue';
 import Integrations from './Integrations.vue';
+import SystemLogs from './SystemLogs.vue';
+import BrandLogo from './BrandLogo.vue';
 import { integrationTabs, isIntegrationTab, type IntegrationTab } from './integrationTabs';
 import AiLayer from './AiLayer.vue';
 import AgentPage from './AgentPage.vue';
@@ -136,7 +138,7 @@ const bootstrapId = ref('');
 // The CRM module opens three pages; every other module is one page.
 // The Call dashboard module also opens Call records (the CDR).
 const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'], calls: ['calls', 'call-records'] };
-const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'members', 'general', 'integrations'];
+const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'members', 'general', 'integrations', 'system-logs'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 const sections = computed(() => [
   // The AI Layer is on every plan: everyone sees the agents they may use, and admins set them up.
@@ -150,7 +152,7 @@ const sections = computed(() => [
   // HR basics (web/Hr.vue): the directory, team signing and the weekly schedule.
   ...(current.value?.permissions.includes('hr') ? hrSections : []),
   // Tenant admins configure their own workspace under Settings.
-  ...(current.value?.permissions.includes('settings') ? ['general', 'integrations'] : [])
+  ...(current.value?.permissions.includes('settings') ? ['general', 'integrations', 'system-logs'] : [])
 ].sort((a, b) => sectionOrder.indexOf(a) - sectionOrder.indexOf(b)));
 const hrSections = ['directory', 'teams', 'schedule'];
 // Records with a full profile open their own page at /workspaces/:workspace/:section/:slug, for example
@@ -961,7 +963,7 @@ const filter = ref<'all'|'open'|'pending'|'closed'>('all');
 const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'performance'];
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
 const sectionLabels: Record<string, string> = { command: 'Command Center', agents: 'AI Layer', calls: 'Call dashboard', 'call-records': 'Call records', performance: 'Team performance', crm: 'CRM',
-  points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules' };
+  points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules', 'system-logs': 'System Logs' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
 const moduleNames: Record<string, string> = { calls: 'Call dashboard', crm: 'CRM', performance: 'Team performance', exports: 'Reports' };
 const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'finance', 'hr', 'agent', 'viewer'];
@@ -1083,7 +1085,7 @@ const navGroups = [
   { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'call-records', 'quality', 'performance'] },
   { key: 'finance', label: 'Finance', icon: 'finance', items: ['points', 'quotes', 'rules'] },
   { key: 'hr', label: 'HR', icon: 'hr', items: hrSections },
-  { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations'] }
+  { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations', 'system-logs'] }
 ];
 // Campaigns sit on their own between CRM and Operations, because a campaign spans both.
 const grouped = [...navGroups.flatMap((group) => group.items), 'campaigns'];
@@ -1215,7 +1217,7 @@ onBeforeUnmount(() => {
     <aside id="workspace-menu" ref="drawer" class="rail" :class="{ open: drawerOpen }" :inert="narrow && !drawerOpen"
       :role="narrow ? 'dialog' : undefined" :aria-modal="narrow && drawerOpen ? 'true' : undefined" :aria-label="narrow ? 'Menu' : undefined">
       <button v-if="narrow" type="button" class="ghost icon-button drawer-close" aria-label="Close menu" @click="closeDrawer()"><Icon name="close" /></button>
-      <a class="wordmark rail-brand" href="/?choose=1" @click.prevent="navigate('/?choose=1')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
+      <a class="wordmark rail-brand" href="/?choose=1" aria-label="Contact Center Pro, choose a workspace" @click.prevent="navigate('/?choose=1')"><BrandLogo /></a>
       <div v-if="current" class="switcher">
         <UiSelect variant="switcher" label="Switch workspace" :model-value="current.id" :options="workspaceOptions"
           @change="(id) => navigate('/workspaces/' + id + '/command')" />
@@ -1291,6 +1293,7 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'general'" class="subtitle">The workspace name and what its plan includes.</p>
             <p v-else-if="section === 'agents'" class="subtitle">{{ current.permissions.includes('ai_manage') ? 'Agents the Command Center can hand tasks to. They read only what the person asking may see.' : 'Agents the Command Center can hand your questions to. They read only what you can see.' }}</p>
             <p v-else-if="section === 'integrations'" class="subtitle">{{ integrationSubtitle }}</p>
+            <p v-else-if="section === 'system-logs'" class="subtitle">Every AI run and platform action in this workspace, as traces you can open step by step.</p>
             <p v-else-if="section === 'call-records'" class="subtitle">{{ current.role === 'agent' ? 'A record of every call you handled.' : 'A record of every call: who, when, how long, how it ended and what it cost.' }}</p>
             <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. ' + (live.status === 'live' ? 'Updates live.' : 'Refreshes every 5 seconds.') }}</p>
             <p v-else-if="section === 'quality'" class="subtitle">{{ current.role === 'agent' ? 'Scorecards from quality reviews of your calls.' : 'Score closed conversations and track quality across the team.' }}</p>
@@ -1902,6 +1905,7 @@ onBeforeUnmount(() => {
         <AgentPage v-else-if="profile && section === 'agents'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" @dirty="(value) => dirty = value" />
         <AiLayer v-else-if="section === 'agents'" :tenant="current.id" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <Finance v-else-if="section === 'points' || section === 'quotes' || section === 'rules'" :tenant="current.id" :page="section" :item="itemId" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
+        <SystemLogs v-else-if="section === 'system-logs'" :tenant="current.id" @navigate="navigate" />
         <Integrations v-else-if="section === 'integrations'" :tenant="current.id" :tab="integrationTab" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
 
         <template v-else-if="section === 'members'">
@@ -2050,7 +2054,7 @@ onBeforeUnmount(() => {
 
   <template v-else>
     <header class="top">
-      <a class="wordmark" :href="person ? '/?choose=1' : '/'" @click.prevent="navigate(person ? '/?choose=1' : '/')"><span aria-hidden="true" class="mark"><i></i><i></i><i></i><i></i><i></i></span> Contact Center</a>
+      <a class="wordmark" :href="person ? '/?choose=1' : '/'" aria-label="Contact Center Pro" @click.prevent="navigate(person ? '/?choose=1' : '/')"><BrandLogo /></a>
       <div v-if="person" class="top-actions">
         <div v-if="workspaces.length" class="switcher compact">
           <UiSelect variant="switcher" label="Switch workspace" model-value="" placeholder="Choose workspace" :options="workspaceOptions"

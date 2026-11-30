@@ -701,6 +701,26 @@ test('tenant admins choose the assistant provider, and keys stay encrypted and w
   let last = (await mockLog()).at(-1)!;
   assert.deepEqual([last.format, last.model, last.keyed], ['openai', 'gpt-test', true]);
   assert.ok(!/\\"(phone|email|id)\\":/.test(JSON.stringify(last.messages)));
+  // The message box offers the workspace's connected models; a pick is checked on the server, never trusted.
+  const offeredStatus = (await call(N + '/assistant', agent)).data;
+  assert.ok(offeredStatus.models.some((item: { provider: string; model: string }) => item.provider === 'openai' && item.model === 'gpt-test'));
+  assert.equal(offeredStatus.dictation, true, 'a connected OpenAI key turns on dictation');
+  const picked = await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Briefing please.' }], model: { provider: 'openai', model: 'gpt-test' } });
+  assert.equal(picked.status, 200, JSON.stringify(picked.data));
+  assert.equal((await mockLog()).at(-1)!.model, 'gpt-test');
+  assert.equal((await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Hi' }], model: { provider: 'anthropic', model: 'claude-opus-5-5' } })).data.code, 'model_not_available');
+  assert.equal((await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Hi' }], model: 'gpt-test' })).data.code, 'invalid_model_choice');
+  // Dictation: the recording goes as the raw body to the workspace's OpenAI transcription endpoint; text comes back.
+  const dictate = (cookie: string, type = 'audio/webm', path = N) => fetch(origin + '/api' + path + '/assistant/transcribe', { method: 'POST',
+    headers: { cookie, origin, 'x-dashboard-action': '1', 'content-type': type }, body: Buffer.from('not really audio') });
+  const dictated = await dictate(manager);
+  assert.equal(dictated.status, 200);
+  assert.deepEqual(await dictated.json(), { text: 'Show me the queue.' });
+  assert.deepEqual((await mockLog()).at(-1), { format: 'transcription', model: 'gpt-4o-mini-transcribe', file: 'speech.webm', keyed: true });
+  assert.equal((await dictate(manager, 'text/plain')).status, 415);
+  assert.equal((await dictate(manager, 'audio/webm', B)).status, 404, 'a workspace the person is not in is not found');
+  assert.equal((await dictate(beaconAdmin, 'audio/webm', B)).status, 409, 'without an OpenAI connection there is no dictation');
+  assert.equal((await call(B + '/assistant', beaconAdmin)).data.dictation, false);
   assert.equal((await ask(beaconAdmin, B)).status, 200);
   last = (await mockLog()).at(-1)!;
   assert.equal(last.format, undefined);
@@ -1080,12 +1100,12 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   const edited = await call(N + '/ai-agents/' + created.data.id, admin, 'PATCH', { ...body, purpose: 'Finds leads.', version: created.data.version });
   assert.equal(edited.data.version, created.data.version + 1);
   assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'PATCH', { ...body, version: created.data.version })).data.code, 'agent_changed');
-  // The profile's activity log records setup changes by field name, never their text.
-  const log1 = (await call(N + '/ai-agents/leads-scout', admin)).data.activity;
-  assert.deepEqual(log1.map((item: { kind: string }) => item.kind), ['edited', 'created']);
-  assert.equal(log1[0].summary, 'Changed purpose');
-  assert.deepEqual(log1[0].detail, { version: created.data.version + 1, fields: ['purpose'] });
-  assert.equal(log1[0].by, 'ns-admin');
+  // The profile's Logs tab (the unified log) records setup changes by field name, never their text.
+  const log1 = (await call(N + '/ai-agents/leads-scout', admin)).data.logs;
+  assert.deepEqual(log1.map((item: { name: string }) => item.name), ['ai_agent.edited', 'ai_agent.created']);
+  assert.deepEqual([log1[0].type, log1[0].status, log1[0].output], ['event', 'success', 'Changed purpose']);
+  assert.deepEqual(log1[0].metadata, { version: created.data.version + 1, fields: ['purpose'] });
+  assert.equal(log1[0].by.name, 'ns-admin');
   assert.equal((await call(N + '/ai-agents/' + created.data.id, manager, 'DELETE')).status, 403);
   assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'DELETE')).status, 200);
   assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'DELETE')).status, 404);
@@ -1116,12 +1136,39 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   const command = log.filter((item) => item.tools?.some((tool: { name: string }) => tool.name === 'delegate_to_agent')).at(-1)!;
   assert.deepEqual(command.tools.find((tool: { name: string }) => tool.name === 'delegate_to_agent').input_schema.properties.agent.enum, ['campaign-analyst']);
   // The saved chat keeps the sub-thread.
-  // The hand-off shows in the agent's activity for the person who asked and for admins, never for other members.
-  const asked = (await call(N + '/ai-agents/campaign-analyst', agent)).data.activity.find((item: { kind: string }) => item.kind === 'handoff');
-  assert.equal(asked?.summary, handoff.task.slice(0, 200));
-  assert.equal(asked?.detail.status, 'done');
-  assert.ok((await call(N + '/ai-agents/campaign-analyst', admin)).data.activity.some((item: { kind: string }) => item.kind === 'handoff'));
-  assert.ok(!(await call(N + '/ai-agents/campaign-analyst', manager)).data.activity.some((item: { kind: string; by: string }) => item.kind === 'handoff' && item.by === 'ns-agent'));
+  // The hand-off is an agent run in the agent's Logs for the person who asked and for admins, never for other members.
+  const asked = (await call(N + '/ai-agents/campaign-analyst', agent)).data.logs.find((item: { type: string }) => item.type === 'agent');
+  assert.equal(asked?.input, handoff.task.replace(/\s+/g, ' ').trim().slice(0, 200));
+  assert.equal(asked?.status, 'success');
+  assert.ok(asked.steps >= 2, 'the hand-off run carries its model and tool steps');
+  assert.ok((await call(N + '/ai-agents/campaign-analyst', admin)).data.logs.some((item: { type: string }) => item.type === 'agent'));
+  assert.ok(!(await call(N + '/ai-agents/campaign-analyst', manager)).data.logs.some((item: { type: string; by: { name: string } | null }) => item.type === 'agent' && item.by?.name === 'ns-agent'));
+  // The question is one trace, like a LangSmith run tree: the Command Center chain, its model calls, and the hand-off
+  // with the agent's own model calls and data tool reads nested under it. Previews only, never whole results.
+  const tree = await call(N + '/logs/' + asked.traceId, agent);
+  assert.equal(tree.status, 200, JSON.stringify(tree.data));
+  const runs = tree.data.runs as { id: string; parentId: string | null; type: string; name: string; agentId: string | null; output: string | null; inputTokens: number | null }[];
+  const chainRun = runs.find((item) => item.type === 'chain')!;
+  assert.deepEqual([chainRun.name, chainRun.parentId], ['Command Center', null]);
+  const agentRun = runs.find((item) => item.type === 'agent')!;
+  assert.equal(agentRun.parentId, chainRun.id);
+  assert.ok(runs.some((item) => item.type === 'llm' && item.parentId === chainRun.id), 'the Command Center model calls are steps of the chain');
+  assert.ok(runs.some((item) => item.type === 'llm' && item.parentId === agentRun.id && item.inputTokens !== null), 'the agent model calls carry tokens');
+  assert.ok(runs.some((item) => item.type === 'tool' && item.parentId === agentRun.id), 'the agent data tool reads are steps of the hand-off');
+  assert.ok(runs.every((item) => (item.output ?? '').length <= 200));
+  // Someone else's trace is not found for a member; admins see it, and in Settings, System Logs.
+  assert.equal((await call(N + '/logs/' + asked.traceId, manager)).status, 404);
+  assert.equal((await call(N + '/logs/' + asked.traceId, admin)).status, 200);
+  assert.equal((await call(N + '/logs', manager)).status, 403);
+  const systemLogs = await call(N + '/logs', admin);
+  assert.equal(systemLogs.status, 200, JSON.stringify(systemLogs.data));
+  assert.ok(systemLogs.data.runs.every((item: { parentId: string | null }) => item.parentId === null), 'System Logs lists top-level runs');
+  assert.ok(systemLogs.data.runs.some((item: { id: string; steps: number }) => item.id === chainRun.id && item.steps >= 4));
+  // Platform actions from the audit log are event runs in the same log, filterable by type.
+  const events = (await call(N + '/logs?type=event', admin)).data.runs as { type: string; name: string }[];
+  assert.ok(events.length && events.every((item) => item.type === 'event'));
+  assert.ok(events.some((item) => item.name === 'ai_agent.delete'), 'audited platform actions join the log');
+  assert.equal((await call(N + '/logs?type=nope', admin)).status, 400);
   assert.deepEqual((await call(N + '/ai-agents/campaign-analyst', agent)).data.connections.campaigns, []);
   const saved = (await call(N + '/assistant/chats/' + answer.data.chatId, agent)).data;
   assert.equal(saved.turns.at(-1).handoffs[0].agent, 'campaign-analyst');

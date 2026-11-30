@@ -2,6 +2,7 @@
 // One chat window: title bar (click it to minimize or expand), the conversation, and a composer.
 // Minimized, only the title bar shows, with the unread count. On a phone an expanded window fills the screen.
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import ChatInput from './ChatInput.vue';
 import Icon from './Icon.vue';
 import { closeChat, dms, isOnline, type ChatWindow } from './dms';
 import { initials, roleNames, tone, useChat, usePhoneSheet, when } from './chat';
@@ -9,7 +10,7 @@ import { initials, roleNames, tone, useChat, usePhoneSheet, when } from './chat'
 const props = defineProps<{ tenant: string; item: ChatWindow }>();
 const emit = defineEmits<{ navigate: [url: string] }>();
 const log = ref<HTMLElement>();
-const input = ref<HTMLTextAreaElement>();
+const input = ref<InstanceType<typeof ChatInput>>();
 const bar = ref<HTMLButtonElement>();
 
 const visible = () => !props.item.minimized;
@@ -34,19 +35,9 @@ const groupEnd = (index: number) => {
   return !next || next.senderId !== list[index]!.senderId || Date.parse(next.createdAt) - Date.parse(list[index]!.createdAt) > 300_000;
 };
 
-function grow() {
-  const field = input.value;
-  if (!field) return;
-  field.style.height = 'auto';
-  field.style.height = Math.min(field.scrollHeight, 120) + 'px';
-}
 async function send() {
   const sent = await post();
-  await nextTick(); grow();
   if (sent || problem.value) input.value?.focus();
-}
-function keydown(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send(); }
 }
 async function toggle() {
   props.item.minimized = !props.item.minimized;
@@ -91,11 +82,10 @@ onMounted(() => { if (!props.item.minimized) input.value?.focus({ preventScroll:
         <div v-else-if="!problem" class="skeleton" role="status"><span class="sr-only">Loading the chat…</span><i></i><i></i></div>
       </div>
       <p v-if="problem" class="alert chat-window-alert" role="alert">{{ problem }}</p>
-      <form v-if="chat?.person.active" class="chat-compose" @submit.prevent="send">
-        <label class="sr-only" :for="'chat-input-' + item.slug">Message {{ name }}</label>
-        <textarea :id="'chat-input-' + item.slug" ref="input" v-model="draft" rows="1" maxlength="2000" :placeholder="'Message ' + name" @keydown="keydown" @input="grow"></textarea>
-        <button class="icon-button chat-send" type="submit" :disabled="sending || !draft.trim()" aria-label="Send"><Icon name="up" /></button>
-      </form>
+      <div v-if="chat?.person.active" class="chat-compose">
+        <ChatInput ref="input" v-model="draft" :id="'chat-input-' + item.slug" :label="'Message ' + name" :placeholder="'Message ' + name"
+          compact :can-send="!sending && !!draft.trim()" @submit="send" />
+      </div>
     </template>
   </section>
 </template>

@@ -4,6 +4,7 @@
 // Day to day, chats open in windows from the header's chat button (web/ChatList.vue, web/ChatWindows.vue); this page
 // keeps direct links and bookmarks working and gives a roomier view.
 import { computed, ref } from 'vue';
+import ChatInput from './ChatInput.vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { dms, isOnline } from './dms';
@@ -13,16 +14,13 @@ const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string] }>();
 
 const log = ref<HTMLElement>();
-const input = ref<HTMLTextAreaElement>();
+const input = ref<InstanceType<typeof ChatInput>>();
 const { chat, problem, draft, sending, lastMine, send: post } = useChat(() => props.tenant, () => props.slug, () => true, log);
 
 const url = (slug: string) => `/workspaces/${props.tenant}/messages/${slug}`;
 const startOptions = computed<SelectOption[]>(() => dms.people.map((item) => ({ value: item.slug, label: item.name, detail: roleNames[item.role] ?? item.role, avatar: item.name })));
 
 async function send() { await post(); input.value?.focus(); }
-function keydown(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send(); }
-}
 </script>
 
 <template>
@@ -65,11 +63,10 @@ function keydown(event: KeyboardEvent) {
         <p v-else-if="chat" class="dm-empty">Say hello to {{ chat.person.name }}.</p>
         <div v-else-if="!problem" class="skeleton" role="status"><span class="sr-only">Loading the chat…</span><i></i><i></i></div>
         <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
-        <form v-if="chat?.person.active" class="dm-compose" @submit.prevent="send">
-          <label class="sr-only" for="dm-input">Message {{ chat.person.name }}</label>
-          <textarea id="dm-input" ref="input" v-model="draft" rows="1" maxlength="2000" :placeholder="'Message ' + chat.person.name" @keydown="keydown"></textarea>
-          <button class="primary" type="submit" :disabled="sending || !draft.trim()">Send</button>
-        </form>
+        <div v-if="chat?.person.active" class="dm-compose">
+          <ChatInput ref="input" v-model="draft" id="dm-input" :label="'Message ' + chat.person.name" :placeholder="'Message ' + chat.person.name"
+            compact :can-send="!sending && !!draft.trim()" @submit="send" />
+        </div>
       </template>
       <p v-else class="dm-empty dm-pick">Choose a chat, or message someone new.</p>
     </section>

@@ -24,6 +24,8 @@ import { styleSrc, vapiConnectSrc, vapiScriptSrc } from './csp.ts';
 import { callRecords, exportCallRecords } from './records.ts';
 import { agentVapi, browserTest, phoneTest, saveAgentVapi, saveVapiNumber, vapiStatus } from './vapi.ts';
 import { bargeTrack, removeBridge, setupBridge } from './vapi-bridge.ts';
+import { systemLogs, traceDetail } from './traces.ts';
+import { transcribe } from './dictation.ts';
 import { chooseAssistant, draftConfig, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { listProviders, platformUsage, providerVersions, rollbackProvider, saveProvider, setProviderActive } from './providers.ts';
 import { probe, ProviderError } from './llm.ts';
@@ -76,6 +78,12 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   if (write && (!origins.has(req.headers.origin ?? '') || req.headers['x-dashboard-action'] !== '1')) reject(403, 'invalid_origin');
   const assistantPath = /^\/api\/tenants\/([^/]+)\/assistant$/.exec(path);
   // An attachment is the raw request body (not JSON), so it is read before the JSON parser below.
+  // Dictation: the recording is the raw body too (server/dictation.ts).
+  const dictationPath = /^\/api\/tenants\/([^/]+)\/assistant\/transcribe$/.exec(path);
+  if (dictationPath && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    return transcribe(req, uuid(dictationPath[1]), actor, correlation);
+  }
   const uploadPath = /^\/api\/tenants\/([^/]+)\/assistant\/files$/.exec(path);
   if (uploadPath && method === 'POST') {
     const actor = await transaction((db) => authenticate(db, session));
@@ -502,6 +510,10 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'POST') return evaluate(db, tenant, actor, body, correlation);
       }
       if (module === 'performance' && method === 'GET' && !suffix) return child ? agentDetail(db, tenant, actor, uuid(child)) : performance(db, tenant, actor);
+      // The unified AI and platform log: Settings, System Logs, and one trace's runs (server/traces.ts).
+      if (module === 'logs' && method === 'GET' && !suffix) {
+        return child ? traceDetail(db, tenant, actor, uuid(child)) : systemLogs(db, tenant, actor, new URL(req.url ?? '/', origin).searchParams);
+      }
       if (module === 'ai-agents' && !suffix) {
         if (method === 'GET' && !child) return listAgents(db, tenant, actor, dataTools);
         if (method === 'GET' && child) return agentProfile(db, tenant, actor, slug(child), dataTools);
@@ -584,7 +596,7 @@ const liveKitOrigins = ['wss://*.livekit.cloud', 'https://*.livekit.cloud',
   ...(process.env.LIVEKIT_CSP_ORIGINS ?? '').split(/\s+/).filter((item) => /^(?:https|wss):\/\/[\w.*-]+(?::\d+)?$/.test(item))].join(' ');
 
 const staticTypes: Record<string, string> = {
-  js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', html: 'text/html; charset=utf-8', mp3: 'audio/mpeg'
+  js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', html: 'text/html; charset=utf-8', mp3: 'audio/mpeg', png: 'image/png'
 };
 
 let verified: Promise<void> | undefined;
@@ -682,7 +694,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
       return;
     }
     if (req.method !== 'GET') reject(404, 'route_not_found');
-    const asset = /^\/assets\/[\w.-]+\.(css|js|mp3)$/.exec(path);
+    const asset = /^\/assets\/[\w.-]+\.(css|js|mp3|png)$/.exec(path);
     const route = path === '/' || /^\/platform(?:\/(?:workspaces|subscriptions|grants|models|usage))?$/.test(path) || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:-[a-z]+)*(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
     if (!asset && !route) reject(404, 'route_not_found');
     const data = await readFile(resolve('dist', asset ? path.slice(1) : 'index.html')).catch(() => reject(404, 'page_not_found'));

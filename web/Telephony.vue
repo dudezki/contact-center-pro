@@ -41,6 +41,8 @@ const problems: Record<string, string> = {
 const providerLabel = (key: string) => view.value?.providers.find((item) => item.provider === key)?.label ?? key;
 
 // ---- Drawer ----
+// LiveKit and Vapi also carry the workspace's voice call settings in their drawer.
+const isVoiceService = (provider: string): provider is 'livekit' | 'vapi' => provider === 'livekit' || provider === 'vapi';
 type Form = { item: TelephonyProviderView; values: Record<string, string> };
 const drawer = ref<Form>();
 const drawerProblem = ref('');
@@ -140,7 +142,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading telephony…</span><i></i><i></i></div>
 
   <template v-if="view && part === 'providers'">
-    <p class="hint section-note">Carriers are setup only for now: credentials, connection tests, numbers, routing and signed webhooks are live, and their calls in this app are still simulated. Voice agents (set up in the AI Layer) take real calls through the LiveKit connection and the voice settings below.</p>
+    <p class="hint section-note">Carriers are setup only for now: credentials, connection tests, numbers, routing and signed webhooks are live, and their calls in this app are still simulated. Voice agents (set up in the AI Layer) take real calls through LiveKit or Vapi; each one's voice call settings are in its row.</p>
     <div class="table-wrap bleed"><table v-cards class="inbox integrations" aria-labelledby="telephony-title">
       <thead><tr><th scope="col">Provider</th><th scope="col" class="hide-sm">Can do</th><th scope="col" class="hide-sm">Credentials</th><th scope="col">Numbers</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
       <tbody><tr v-for="item in view.providers" :key="item.provider">
@@ -152,7 +154,6 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
         <td class="view-col"><button class="view-button" type="button" :aria-label="(item.configured ? 'Edit ' : 'Set up ') + item.label" :data-tip="item.configured ? 'Edit' : 'Set up'" @click="configure(item)"><Icon :name="item.configured ? 'edit' : 'plus'" /></button></td>
       </tr></tbody>
     </table></div>
-    <VoiceSettings :key="view.providers.find((item) => item.provider === 'livekit')?.configured ? 'own' : 'platform'" :tenant="tenant" @navigate="(url) => emit('navigate', url)" />
   </template>
 
   <template v-if="view && part === 'numbers'">
@@ -188,7 +189,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
   <Teleport to="body">
     <Transition name="slide">
       <div v-if="drawer" class="panel-layer">
-        <QuickView :title="drawer.item.label" :problem="drawerProblem" @close="close">
+        <QuickView :title="drawer.item.label" :problem="drawerProblem" :wide="isVoiceService(drawer.item.provider)" @close="close">
           <template #eyebrow>Telephony provider · {{ kindLabels[drawer.item.kind] }}</template>
           <form id="telephony-form" class="side-form" @input="dirty = true" @submit.prevent="save">
             <p class="hint">{{ drawer.item.summary }}</p>
@@ -212,6 +213,9 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
             <p v-if="drawer.item.configured && drawer.item.testedAt" class="hint">Last checked {{ ago(drawer.item.testedAt) }}<template v-if="drawer.item.syncedAt">, numbers synced {{ ago(drawer.item.syncedAt) }}</template>.</p>
             <p v-if="result" class="test-result" :class="result.ok ? 'ok' : 'bad'" role="status">{{ result.text }}</p>
           </form>
+          <!-- A voice service's own voice call settings (web/VoiceSettings.vue); they reload after the connection changes. -->
+          <VoiceSettings v-if="isVoiceService(drawer.item.provider)" :key="`${drawer.item.provider}:${drawer.item.configured}:${drawer.item.testedAt ?? ''}`"
+            :tenant="tenant" :provider="drawer.item.provider" @navigate="(url) => { drawer = undefined; emit('navigate', url); }" />
           <template #footer>
             <button v-if="drawer.item.configured" class="ghost danger-text" type="button" :disabled="busy" @click="remove">Remove</button>
             <span class="foot-spacer"></span>

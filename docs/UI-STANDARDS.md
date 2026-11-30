@@ -9,6 +9,25 @@ Technical limits that shape all of this (strict CSP, no native `<select>`, colou
 "Frontend". In short: no inline styles in markup, use `web/UiSelect.vue`, and take every colour from the tokens in
 `:root` of `web/style.css` (light and dark).
 
+## Shared components: reuse, never rebuild
+
+Every screen is built from these. Before writing markup or CSS for a drawer, dialog, dropdown, popover, tabs or a
+loading state, use the component below. Do not add a new `<dialog>`, a custom drawer class, new slide/fade keyframes or
+a one-off copy of these styles; if a shared piece lacks something, extend it in place so every screen gets it.
+
+| Need | Use | Notes |
+|---|---|---|
+| Side drawer (details, settings, adapters, editors, simulator) | `web/QuickView.vue` inside `<Teleport to="body"><Transition name="slide"><div v-if class="panel-layer">` | Slide-in, backdrop, Escape, focus in and back, `wide` for wider content. Emit `drawer` (true/false) so App.vue makes the page inert. Reference: `web/Integrations.vue` |
+| Dropdown | `web/UiSelect.vue` | Never a native `<select>`; cell variant in tables, chip variant inside another control |
+| Chat or message input | `web/ChatInput.vue` | One rounded box, the text on top and the controls inside it underneath: attach and model picker on the left, microphone and Send (icon buttons) on the right. Never a text box followed by separate buttons. `compact` (one row) for small chat windows |
+| Edit, clear or history of one field | `web/ContactField.vue` popover | Anchored popover on desktop, bottom sheet on phone |
+| Tabs that may overflow | `web/OverflowTabs.vue` | Overflow goes into a More menu |
+| Loading, error, not found on a page | `web/ProfileState.vue`, the `.skeleton` block | |
+| Status pills | `.status` with `is-ready`, `is-open`, `is-pending`, `lead-lost`, `muted-status` | |
+| Icons | `web/Icon.vue` | Add a path there, not an inline SVG |
+| Product logo and favicon | `web/BrandLogo.vue`; favicons in `index.html` | Web-sized copies of `assets/images/logo.png` and `favicon.png` in `assets/images/web/` (light and dark logo). Regenerate them when the originals change; never ship the full-size originals |
+| Motion | the `slide` transition and the existing keyframes in `web/style.css` | Short, purposeful, with a `prefers-reduced-motion` fallback |
+
 ## Layout and density
 
 - **Lean and compact.** No decorative cards around content that is already a table or a list, no duplicated

@@ -1565,8 +1565,6 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .dm-chat .skeleton, .dm-chat .alert { margin: 16px var(--gutter); }
 .dm-chat > .dm-empty:not(.dm-pick) { flex: 1; }
 .dm-compose { flex: none; display: flex; gap: 8px; align-items: flex-end; padding: 10px var(--gutter); border-top: 1px solid var(--line); }
-.dm-compose textarea { flex: 1; min-height: 38px; max-height: 140px; resize: vertical; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: inherit; font-size: 13.5px; }
-.dm-compose textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 @media (max-width: 900px) {
   .dm { grid-template-columns: 1fr; height: calc(100dvh - var(--stage-head) - 140px); }
   .dm-list { border-right: 0; }
@@ -1679,12 +1677,6 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .chat-hello p { margin: 0; max-width: 28ch; }
 .chat-window-alert { margin: 0 10px 8px; }
 .chat-compose { flex: none; display: flex; align-items: flex-end; gap: 6px; padding: 8px 10px 10px; border-top: 1px solid var(--line); }
-.chat-compose textarea { flex: 1; min-height: 38px; max-height: 120px; padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 19px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13.5px; line-height: 1.4; resize: none; }
-.chat-compose textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.chat-send { flex: none; display: grid; place-items: center; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 50%; background: var(--ink); color: var(--on-ink); }
-.chat-send:hover:not(:disabled) { background: var(--ink-hover); }
-.chat-send:disabled { opacity: .35; cursor: default; }
-.chat-send .icon { width: 17px; height: 17px; }
 .presence, .chat-avatar { flex: none; }
 @media (max-width: 640px) {
   /* Full-screen sheets follow the visible viewport (web/chat.ts usePhoneSheet), so the keyboard never hides the composer. */
@@ -1845,10 +1837,7 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .sim-test-call .test-call { display: flex; flex: 1; min-height: 0; flex-direction: column; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
 .sim-test-call .test-call-log { max-height: none; min-height: 0; flex: 1; }
 .sim-test-call .test-call-footer { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
-.sim-compose { display: flex; flex: 1; min-width: 0; align-items: flex-end; gap: 8px; }
-.sim-compose textarea { flex: 1; min-width: 0; min-height: 38px; max-height: 120px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: inherit; resize: vertical; }
-.sim-compose textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.sim-compose .sim-mic { flex: none; width: 38px; min-width: 38px; }
+.sim-compose { flex: 1; min-width: 0; }
 .sim-voice-off { text-align: center; }
 .campaign-simulation { margin: 8px 0 12px; }
 @media (max-width: 640px) {
@@ -1859,10 +1848,6 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
   .sim-controls .filter { min-height: 44px; }
   .sim-stage { padding: 12px 16px; }
   .side-panel-foot:has(.simulator-content) { padding-inline: 16px; }
-  .sim-compose { flex-wrap: wrap; }
-  .sim-compose textarea { flex: 1 1 100%; resize: none; }
-  .sim-compose .small { min-height: 44px; }
-  .sim-compose .sim-mic { width: 44px; min-width: 44px; }
 }
 .record-access { display: grid; gap: 12px; align-content: start; }
 .record-access .access-line { color: var(--muted); }
@@ -2033,12 +2018,153 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .assistant-adapters > button { display: grid; gap: 8px; text-align: left; padding: 14px; min-width: 0; background: var(--sunk); border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); overflow-wrap: anywhere; }
 .assistant-adapters > button:hover, .assistant-adapters > button:focus-visible { border-color: var(--muted); background: var(--surface); }
 .assistant-adapters > button > span { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; }
-.agent-adapter-drawer { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100%, 520px); max-width: none; height: 100dvh; max-height: none; overflow: visible; padding: 0; border: 0; border-left: 1px solid var(--line); color: var(--ink); background: var(--surface); }
-.agent-adapter-drawer[open] { display: flex; flex-direction: column; }
-.agent-adapter-drawer::backdrop { background: rgb(0 0 0 / 34%); }
-.agent-adapter-drawer > header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
-.agent-adapter-drawer > header h2 { margin: 0; font-size: 18px; }
-.agent-adapter-body { min-height: 0; flex: 1; overflow: auto; padding: 16px 20px; }
 .agent-adapter-body .setup-trio { grid-template-columns: minmax(0, 1fr); }
 .adapter-chat { display: grid; gap: 14px; }
 .adapter-chat > .primary { justify-self: start; }
+
+/* Unified AI and platform log (web/RunLog.vue): a trace list like LangSmith's, each row opening its run tree. */
+.run-log { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.run-log > li { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.run-log > li.open { border-color: var(--line-strong); }
+.run-row { display: flex; align-items: flex-start; gap: 10px; width: 100%; min-height: 0; padding: 10px 12px; border: 0; border-radius: var(--radius); background: none; color: var(--ink); font: inherit; font-weight: 400; text-align: left; cursor: pointer; }
+.run-row:hover { background: var(--sunk); }
+.run-row > svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--muted); }
+.run-mark { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: var(--radius); background: var(--sunk); color: var(--ink-2); }
+.run-mark svg { width: 14px; height: 14px; }
+.run-main { display: grid; gap: 3px; flex: 1; min-width: 0; }
+.run-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.run-title strong { overflow-wrap: anywhere; }
+.run-type { padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.run-title .status, .run-tree .status { font-size: 11px; }
+.run-preview { overflow: hidden; color: var(--ink-2); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.run-facts { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.run-detail { display: grid; gap: 10px; padding: 0 12px 12px 48px; }
+.run-io { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 12.5px; }
+.run-io > div { display: contents; }
+.run-io dt { color: var(--muted); font-weight: 600; }
+.run-io dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.run-tree { display: grid; gap: 2px; margin: 0; padding: 8px 0 0; border-top: 1px solid var(--line); list-style: none; }
+.run-tree > li { min-width: 0; padding-left: calc((var(--depth) - 1) * 18px); }
+.run-tree details { border-left: 2px solid var(--line); }
+.run-tree li.run-agent > details { border-left-color: var(--ink-2); }
+.run-tree li.run-llm > details { border-left-color: var(--line-strong); }
+.run-tree summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 8px; font-size: 12.5px; cursor: pointer; list-style: none; }
+.run-tree summary::-webkit-details-marker { display: none; }
+.run-tree summary:hover { background: var(--sunk); }
+.run-tree summary .run-mark { width: 22px; height: 22px; }
+.run-tree summary .run-facts { margin-left: auto; }
+.run-tree .run-io { padding: 4px 8px 8px 38px; }
+.system-logs { display: grid; gap: 14px; }
+.system-logs-filters { display: grid; grid-template-columns: minmax(0, 1fr) 200px 160px; gap: 10px; align-items: center; }
+.system-logs-filters input { width: 100%; }
+.system-logs-more { justify-self: center; }
+@media (max-width: 760px) {
+  .system-logs-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .system-logs-filters input { grid-column: 1 / -1; }
+  .run-detail { padding-left: 12px; }
+  .run-tree summary .run-facts { margin-left: 0; flex-basis: 100%; padding-left: 30px; }
+}
+.agent-adapter-body > .section-gap:first-child { margin-top: 0; }
+/* Live call transcript: words still being spoken show lighter with a pulsing caret until the final transcript. */
+.sim-partial .chat-bubble, .line-partial .line-text { opacity: .72; }
+.sim-partial .chat-bubble::after, .line-partial .line-text::after { content: ''; display: inline-block; width: 2px; height: 1em; margin-left: 3px; vertical-align: -2px; background: currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .sim-partial .chat-bubble::after, .line-partial .line-text::after { animation: cc-pulse 1s ease-in-out infinite; }
+}
+
+/* The shared chat input (web/ChatInput.vue): one rounded box, the text on top and a bar of controls inside it. */
+.chat-input { gap: 4px; padding: 8px 10px; }
+.chat-input .cc-compose-row { align-items: flex-end; }
+.chat-input textarea { padding: 6px 4px; min-height: 36px; }
+.chat-input-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.chat-input-tools, .chat-input-actions { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.chat-input-tools { flex: 1; }
+.chat-input-bar button.cc-attach, .chat-input .chat-input-send { flex: none; display: grid; place-items: center; width: 34px; min-height: 34px; height: 34px; padding: 0; border-radius: 50%; }
+.chat-input-send .icon, .chat-input-bar .cc-attach .icon { width: 17px; height: 17px; }
+.chat-input-mic.recording { background: var(--signal-soft); color: var(--signal); }
+@media (prefers-reduced-motion: no-preference) { .chat-input-mic.recording { animation: live-pulse 1.6s ease-out infinite; } }
+.chat-input-compact { padding: 4px 4px 4px 12px; border-radius: 20px; box-shadow: none; }
+.chat-input-compact textarea { min-height: 32px; max-height: 120px; font-size: 13.5px; }
+.cc-compose-hero.chat-input { padding: 12px 14px 10px; }
+.cc-compose-hero .chat-input-send { width: 38px; height: 38px; min-height: 38px; }
+.dm-compose .chat-input, .chat-compose .chat-input { flex: 1; min-width: 0; }
+/* UiSelect's chip variant: a borderless pill inside another control. */
+.ui-select.is-chip { width: auto; max-width: 220px; min-height: 32px; padding: 4px 26px 4px 10px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; }
+.ui-select.is-chip:hover:not(:disabled), .ui-select.is-chip.open { background: var(--sunk); color: var(--ink); }
+.ui-select.is-chip .ui-select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-input-bar .cc-attach { border: 0; background: none; color: var(--muted); }
+.chat-input-bar .cc-attach:hover:not(:disabled) { background: var(--sunk); color: var(--ink); }
+
+/* Voice call settings inside the LiveKit and Vapi drawers (web/VoiceSettings.vue). */
+.side-panel .voice-settings { border-top: 1px solid var(--line); }
+.side-panel .voice-settings .block-head h3 { margin: 0; font-size: 14px; }
+.voice-use { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.voice-use .hint { margin: 0; }
+.side-panel .byo-name { align-items: flex-end; max-width: none; }
+.side-panel .byo-name label { flex: 1; min-width: 0; }
+.byo-steps > li > button, .byo-steps .voice-settings-actions { justify-self: start; }
+
+/* Campaign Setup (web/CampaignSetup.vue): sections with their title on the left and fields on a 6-column grid. */
+.campaign-setup { gap: 0; max-width: 1180px; }
+.cs-section { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: 16px 40px; padding: 22px 0; border-top: 1px solid var(--line); }
+.cs-section:first-child { border-top: 0; padding-top: 8px; }
+.cs-head h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.cs-head p { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.cs-fields { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px 16px; align-content: start; min-width: 0; }
+.cs-fields > * { min-width: 0; }
+.cs-full { grid-column: 1 / -1; }
+.cs-half { grid-column: span 3; }
+.cs-third { grid-column: span 2; }
+.campaign-setup label { display: grid; gap: 6px; align-content: start; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.campaign-setup input:not([type=checkbox]), .campaign-setup textarea { width: 100%; }
+.campaign-setup textarea { resize: vertical; line-height: 1.5; }
+.campaign-setup fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.campaign-setup legend { float: left; margin: 0; padding: 0; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.cs-list { display: grid; gap: 8px; }
+.cs-list-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; }
+.cs-list-head button .icon { width: 14px; height: 14px; }
+.cs-list > .hint { margin: 0; }
+.cs-rows { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.cs-rows > li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.cs-objections > li { grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1.4fr) auto; align-items: end; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunk); }
+.cs-objections > li > .cs-index { align-self: center; }
+.cs-index { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--sunk); color: var(--muted); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cs-objections .cs-index { background: var(--surface); }
+.cs-chips { display: flex; flex-wrap: wrap; gap: 6px; clear: both; padding-top: 8px; }
+.cs-chip { min-height: 30px; padding: 4px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--ink-2); font-size: 12.5px; font-weight: 500; }
+.cs-chip:hover { border-color: var(--border-hover); }
+.cs-chip[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--on-ink); }
+.cs-persona { border: 1px solid var(--line); border-radius: var(--radius); }
+.cs-persona > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.cs-persona > summary .hint { margin: 0; font-weight: 400; }
+.cs-persona[open] > summary { border-bottom: 1px solid var(--line); }
+.cs-persona > .cs-fields { padding: 12px; }
+.campaign-setup .campaign-voice { display: grid; gap: 10px; }
+.campaign-setup .campaign-voice > label { max-width: 420px; }
+.cs-actions { justify-content: flex-end; }
+.cs-actions > .hint { margin-right: auto; }
+@media (max-width: 900px) {
+  .cs-section { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+@media (max-width: 640px) {
+  .cs-half, .cs-third { grid-column: 1 / -1; }
+  .cs-objections > li { grid-template-columns: minmax(0, 1fr) auto; }
+  .cs-objections > li > .cs-index { display: none; }
+  .cs-objections > li > label { grid-column: 1; }
+  .cs-objections > li > button { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+}
+.campaign-setup .cs-list { justify-items: stretch; }
+.cs-list-title { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+
+/* The product logo (web/BrandLogo.vue): one image per theme. */
+.brand-logo { display: inline-flex; align-items: center; }
+.brand-logo img { display: block; width: auto; height: 34px; }
+.brand-logo-dark { display: none !important; }
+.brand-logo.on-dark .brand-logo-dark { display: block !important; }
+:root[data-theme="dark"] .brand-logo-light { display: none !important; }
+:root[data-theme="dark"] .brand-logo-dark { display: block !important; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .brand-logo-light { display: none !important; }
+  :root:not([data-theme="light"]) .brand-logo-dark { display: block !important; }
+}
+.auth .brand-logo img { height: 40px; }

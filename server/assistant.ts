@@ -19,14 +19,16 @@ import { audit, HttpError, reject, transaction, type Actor, type Client } from '
 import { createActivity, type Activity, type Finish, type Step } from './activity.ts';
 import { attachFiles, FILES_PER_TURN, ownFiles, type FileMeta, type StoredFile } from './files.ts';
 import { context, tenantAction, uuid, type Action } from './policy.ts';
-import { assistantConfig } from './integrations.ts';
+import { agentProvider, assistantConfig, savedProviders, type AssistantConfig } from './integrations.ts';
+import { dictationAvailable } from './dictation.ts';
 import { formatters, help, topicsFor, topicTools, type Topic } from './basic.ts';
-import { ProviderError, startChat, type Prompt, type ToolOutcome, type Turn } from './llm.ts';
+import { ProviderError, startChat, type Prompt, type ToolOutcome, type Turn, type Usage } from './llm.ts';
 import { aiBudget, auditHandoffs, DELEGATE, delegateAll, delegateTool, recordCommand, saveUsage, startRun, type DataTool, type Handoff, type HandoffEvents } from './agents.ts';
 import { calls, performance, quality } from './callcenter.ts';
 import { campaigns } from './campaigns.ts';
 import { contacts, leads, prospecting } from './crm.ts';
 import { conversations, overview } from './workspace.ts';
+import { Trace } from './traces.ts';
 
 const MAX_TURNS = 20;
 const MAX_CHARS = 4000;
@@ -159,11 +161,17 @@ async function workspaceFor(tenant: string, actor: Actor) {
 export async function assistantStatus(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'overview');
   const provider = await assistantConfig(db, tenant, false);
+  // The models a person may pick in the message box: each provider the workspace connected, with its fixed model
+  // list or its saved model. The default (null) is the workspace's active provider. The server checks every pick.
+  const models = provider ? (await savedProviders(db, tenant)).flatMap((item) =>
+    (item.models ?? [item.model]).map((model) => ({ provider: item.provider, model, label: model, detail: item.label }))) : [];
   // Without a language model the assistant still answers in basic mode (server/basic.ts).
   return {
     available: true,
     mode: provider ? 'model' as const : 'basic' as const,
     provider: provider ? { label: provider.label, model: provider.model, source: provider.source } : null,
+    models,
+    dictation: await dictationAvailable(db, tenant),
     sources: tools.filter((tool) => workspace.permissions.includes(tool.action)).map((tool) => tool.label),
   };
 }
@@ -241,7 +249,7 @@ export async function ask(tenant: string, actor: Actor, body: Record<string, unk
   const asked = history(body);
   if (chatId) await transaction((db) => readChat(db, tenant, actor, chatId));
   const { turns, latest } = await withFiles(tenant, actor, asked);
-  const result = await answer(tenant, actor, turns, correlation, activity);
+  const result = await answer(tenant, actor, turns, correlation, activity, modelChoice(body.model));
   const question: SavedTurn = { role: 'user', content: asked.at(-1)!.content,
     ...(latest.length ? { files: latest.map(({ id, name, type, size }) => ({ id, name, type, size })) } : {}) };
   const reply: SavedTurn = { role: 'assistant', content: result.reply, sources: result.sources,
@@ -256,7 +264,7 @@ export async function ask(tenant: string, actor: Actor, body: Record<string, unk
 
 // Basic mode: no model, fixed rules. The question picks topics, each topic runs its tool as the caller, and
 // the results are summarized with fixed templates. Only tools the caller's role and plan allow are run.
-async function basicAnswer(tenant: string, actor: Actor, agent: boolean, question: Turn, allowed: Tool[], activity: Activity): Promise<Answer> {
+async function basicAnswer(tenant: string, actor: Actor, agent: boolean, question: Turn, allowed: Tool[], activity: Activity, trace: Trace, root: string): Promise<Answer> {
   const available = new Set(allowed.map((tool) => tool.name));
   const files = question.files ?? [];
   const finish = (reply: string, sources: string[]): Answer => ({ reply, sources, mode: 'basic', activity: activity.steps, thinking: '' });
@@ -273,11 +281,15 @@ async function basicAnswer(tenant: string, actor: Actor, agent: boolean, questio
   for (const topic of topics) {
     const tool = allowed.find((item) => item.name === topicTools[topic])!;
     const done = activity.start('read', `Reading ${tool.label}`);
+    const span = trace.start('tool', tool.label, root, { input: { tool: tool.name } });
     try {
-      parts.push(formatters[topic](await transaction((db) => tool.run(db, tenant, actor)), agent));
+      const result = await transaction((db) => tool.run(db, tenant, actor));
+      span.end('success', { output: resultText(result) });
+      parts.push(formatters[topic](result, agent));
       used.add(tool.label);
       done();
     } catch (error) {
+      span.end('error', { error: error instanceof HttpError ? error.code : 'internal' });
       if (!(error instanceof HttpError)) throw error;
       done('error', error.code);
       parts.push(`I couldn’t read ${tool.label.toLowerCase()} just now (${error.code}).`);
@@ -287,17 +299,53 @@ async function basicAnswer(tenant: string, actor: Actor, agent: boolean, questio
   return finish(parts.join('\n\n'), [...used]);
 }
 
-async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: string, activity: Activity): Promise<Answer> {
+// Every question is one trace in the unified log (server/traces.ts): a chain run with the model calls, data tool reads
+// and agent hand-offs under it. The trace id is the request's correlation id, which its audit entries share.
+// The model a person picked in the message box, as sent: { provider, model }. Absent or null uses the default.
+type ModelChoice = { provider: string; model: string } | null;
+function modelChoice(value: unknown): ModelChoice {
+  if (value == null) return null;
+  const item = value as Record<string, unknown>;
+  if (typeof value !== 'object' || typeof item.provider !== 'string' || !/^[a-z0-9-]{1,40}$/.test(item.provider)
+    || typeof item.model !== 'string' || !/^[\w][\w.:/@-]{0,99}$/.test(item.model)) return reject(400, 'invalid_model_choice');
+  return { provider: item.provider, model: item.model };
+}
+// A picked model must be one the workspace connected and the provider still offers; otherwise the question fails
+// rather than silently answering with another model.
+async function chosenConfig(db: Client, tenant: string, choice: ModelChoice): Promise<AssistantConfig | undefined> {
+  if (!choice) return assistantConfig(db, tenant);
+  const saved = (await savedProviders(db, tenant)).find((item) => item.provider === choice.provider);
+  if (!saved || !(saved.models ?? [saved.model]).includes(choice.model)) return reject(400, 'model_not_available');
+  return (await agentProvider(db, tenant, choice.provider, choice.model)) ?? reject(400, 'model_not_available');
+}
+
+async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: string, activity: Activity, choice: ModelChoice = null): Promise<Answer> {
+  const trace = new Trace(tenant, correlation, actor.id);
+  const root = trace.start('chain', 'Command Center', null, { input: turns.at(-1)?.content });
+  try {
+    const result = await answerSteps(tenant, actor, turns, correlation, activity, trace, root.id, choice);
+    root.end('success', { output: result.reply, tags: result.mode === 'basic' ? ['basic'] : [],
+      metadata: { sources: result.sources, handoffs: result.handoffs?.length ?? 0, files: turns.at(-1)?.files?.length ?? 0 } });
+    return result;
+  } catch (error) {
+    root.end('error', { error: error instanceof HttpError ? error.code : 'internal' });
+    throw error;
+  } finally {
+    await trace.save();
+  }
+}
+
+async function answerSteps(tenant: string, actor: Actor, turns: Turn[], correlation: string, activity: Activity, trace: Trace, root: string, choice: ModelChoice): Promise<Answer> {
   const workspace = await workspaceFor(tenant, actor);
   // The workspace's own provider when an admin has chosen one, otherwise the platform's Anthropic key.
-  const provider = await transaction((db) => assistantConfig(db, tenant));
+  const provider = await transaction((db) => chosenConfig(db, tenant, choice));
   limit(actor.id);
   const allowed = tools.filter((tool) => workspace.permissions.includes(tool.action));
   // The AI Layer's daily token cap: near it the Command Center answers alone, at it in basic mode.
   const budget = provider ? await transaction((db) => aiBudget(db, tenant, workspace.role)) : undefined;
   if (!provider || budget?.exhausted) {
     await transaction((db) => audit(db, actor.id, tenant, 'assistant.ask_basic', correlation));
-    const basic = await basicAnswer(tenant, actor, workspace.role === 'agent', turns.at(-1)!, allowed, activity);
+    const basic = await basicAnswer(tenant, actor, workspace.role === 'agent', turns.at(-1)!, allowed, activity, trace, root);
     return budget?.exhausted ? { ...basic, reply: `This workspace has used its AI token allowance for today, so this answer comes from basic mode.\n\n${basic.reply}` } : basic;
   }
   await transaction((db) => audit(db, actor.id, tenant, 'assistant.ask', correlation));
@@ -321,7 +369,7 @@ async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: 
   const runTool = async (tool: Tool) => resultText(await transaction((db) => tool.run(db, tenant, actor)));
   const run = startRun({
     tenant, actor, role: workspace.role, workspaceName: workspace.displayName, correlation, allowed, runTool,
-    agents: budget!.agents, command: provider, deadline: started + (budget!.agents.length ? AGENT_DEADLINE_MS : DEADLINE_MS), events,
+    agents: budget!.agents, command: provider, deadline: started + (budget!.agents.length ? AGENT_DEADLINE_MS : DEADLINE_MS), events, trace, traceParent: root,
   }, budget!.cap - budget!.used);
   const handoffTool = delegateTool(run, []);
   const chat = startChat(provider, systemPrompt(workspace, actor, allowed, !!handoffTool), [...allowed, ...(handoffTool ? [handoffTool] : [])], turns, activity);
@@ -335,9 +383,15 @@ async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: 
     for (let step = 0; step < MAX_STEPS; step++) {
       const lastStep = step === MAX_STEPS - 1 || Date.now() > run.deadline - 15_000;
       let next;
+      const before: Usage = { ...chat.usage };
+      const tokens = () => ({ inputTokens: chat.usage.input - before.input, outputTokens: chat.usage.output - before.output });
+      const llm = trace.start('llm', provider.model, root, { provider: provider.provider, model: provider.model });
       try {
         next = await chat.next(lastStep);
+        llm.end('success', { ...tokens(), output: next.kind === 'answer' ? next.text : next.kind === 'refusal' ? 'Declined'
+          : `Tool calls: ${next.calls.map((call) => call.name).join(', ')}` });
       } catch (error) {
+        llm.end('error', { ...tokens(), error: error instanceof ProviderError ? `${error.kind}${error.status ? ' ' + error.status : ''}` : 'internal' });
         if (!(error instanceof ProviderError)) throw error;
         console.error('assistant_failed', correlation, provider.provider, provider.source, error.kind, error.status ?? '');
         if (error.kind === 'rate') reject(429, 'assistant_busy');
@@ -358,16 +412,21 @@ async function answer(tenant: string, actor: Actor, turns: Turn[], correlation: 
         if (handoffCalls.includes(call)) continue;
         const tool = allowed.find((item) => item.name === call.name);
         if (!tool) {
+          trace.start('tool', call.name, root).end('error', { error: 'Not available to this person' });
           activity.note('Tried a source this role can’t use', call.name, 'error');
           results.push({ id: call.id, isError: true, content: 'This tool is not available to this person.' });
           continue;
         }
         const finish = activity.start('read', `Reading ${tool.label}`);
+        const span = trace.start('tool', tool.label, root, { input: call.input });
         try {
-          results.push({ id: call.id, isError: false, content: await runTool(tool) });
+          const content = await runTool(tool);
+          span.end('success', { output: content });
+          results.push({ id: call.id, isError: false, content });
           used.add(tool.label);
           finish();
         } catch (error) {
+          span.end('error', { error: error instanceof HttpError ? error.code : 'internal' });
           if (!(error instanceof HttpError)) throw error;
           finish('error', error.status === 403 ? 'Not allowed for this role or plan' : error.code);
           results.push({ id: call.id, isError: true,

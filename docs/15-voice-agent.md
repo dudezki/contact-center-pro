@@ -2,7 +2,7 @@
 
 Real calls to AI voice agents, inbound and outbound. Who speaks is an **AI Layer agent with a voice profile**; how the call is connected is the workspace's **voice backend** (LiveKit today).
 
-- **Where things live.** The AI Layer holds the agents in one list: voice agents are ordinary rows with a call chip (the Gatekeeper's is tinted), and each agent's page has its *Voice* tab (profile), the simulator and the Gatekeeper switch. Settings → Integrations → Telephony holds what the agents use to reach calls: the LiveKit connection, numbers, the *Voice calls* block (voice backend, SIP outbound trunk) and the bring-your-own-LiveKit setup.
+- **Where things live.** The AI Layer holds the agents in one list: voice agents are ordinary rows with a call chip (the Gatekeeper's is tinted), and each agent's page has its *Voice* tab (profile), the simulator and the Gatekeeper switch. Settings → Integrations → Telephony holds what the agents use to reach calls: the services and their numbers. Each voice service's drawer (its row in the list) carries its own voice call settings: LiveKit's has "Use LiveKit for voice calls", the SIP outbound trunk and the bring-your-own-LiveKit worker setup; Vapi's has "Use Vapi for voice calls", the assistant setup steps, the default outbound number and the Vapi bridge (`web/VoiceSettings.vue`).
 - **Inbound Agent (Gatekeeper).** *New Gatekeeper* at the top of the AI Layer list creates it in one click (shown while there is none): an AI Layer agent with an inbound voice profile, set as the workspace's default inbound agent. Any agent with an inbound voice can be made the Gatekeeper instead from the Voice box on its page (Make Gatekeeper, which replaces the current one). It answers every inbound campaign that has not picked its own voice agent, and numbers routed to a queue rather than a campaign.
 - **Outbound only inside campaigns.** An agent whose profile covers outbound is picked on an outbound campaign's Setup tab. There is no workspace-wide outbound agent and no voice dialing outside a campaign.
 - **Campaign context.** On a campaign's calls the agent speaks from its own profile, and the campaign's Setup tab (goal, script, questions, objections, customer profile, guardrails, hand-off) is added as context. A campaign with no voice agent and no Gatekeeper falls back to its Setup persona, converted to the same standard profile.
@@ -98,7 +98,7 @@ This deployment reuses the LiveKit project of the CONNECT. demo (dudezki/contact
    - Buy a number in LiveKit Cloud (Telephony → Phone numbers), or bring a SIP trunk from Twilio, Telnyx and others.
    - Add a dispatch rule that sends calls on that number to the agent named `cc-voice-agent` (individual rooms).
    - Put the same number on the inbound campaign, or sync it and assign it to the campaign (or a queue, for the Gatekeeper) in the telephony setup.
-6. **Outbound phone tests (optional).** Create a SIP outbound trunk in LiveKit Cloud (Telephony → SIP trunks, with your carrier's credentials) and paste its ID (`ST_…`) into Settings → Integrations → Telephony → Voice calls.
+6. **Outbound phone tests (optional).** Create a SIP outbound trunk in LiveKit Cloud (Telephony → SIP trunks, with your carrier's credentials) and paste its ID (`ST_…`) into the LiveKit drawer under Settings → Integrations → Telephony (Voice calls, SIP outbound trunk).
 
 ## Limits and next steps
 

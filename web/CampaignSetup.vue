@@ -4,6 +4,7 @@
 // works the campaign reads it as their call guide. The server checks the role, the campaign and every value again
 // on save (saveCampaignSetup in server/campaigns.ts) and refuses a save over someone else's newer version.
 import { computed, ref, watch } from 'vue';
+import Icon from './Icon.vue';
 import TagInput from './TagInput.vue';
 import UiSelect from './UiSelect.vue';
 import CampaignVoiceAgent from './CampaignVoice.vue';
@@ -26,6 +27,12 @@ const touched = computed(() => JSON.stringify(form.value) !== JSON.stringify(cop
 watch(touched, (value) => emit('dirty', value));
 
 const usesAi = computed(() => props.agentMode !== 'human');
+// The AI Layer agent that speaks on this campaign, if any (as in CampaignVoice.vue). It speaks from its own voice
+// profile, so the campaign persona fields are not used and fold away.
+const speaking = computed(() => {
+  const chosen = props.voice.options.find((item) => item.id === props.voice.agentId);
+  return chosen?.active ? chosen : props.voice.gatekeeper;
+});
 const tones = [
   { value: 'professional', label: 'Professional', detail: 'Clear, courteous and efficient' },
   { value: 'friendly', label: 'Friendly', detail: 'Warm and conversational' },
@@ -58,81 +65,97 @@ function discard() { form.value = copy(props.setup); }
 </script>
 
 <template>
-  <form v-if="canEdit" class="setup" @submit.prevent="submit">
-    <section class="setup-block" aria-labelledby="setup-script">
-      <div class="block-head"><h2 id="setup-script">Goal and script</h2><span>What every agent on this campaign says and aims for</span></div>
-      <label>Campaign objective<input v-model="form.objective" maxlength="500" placeholder="Book a renewal call with the account owner before the plan lapses"></label>
-      <label>Opening line<textarea v-model="form.opening" rows="2" maxlength="1000" placeholder="Hi, this is {agent} from Northstar. Is now a good moment for a quick question about your plan?"></textarea></label>
-      <label>Call script<textarea v-model="form.script" class="tall" rows="8" maxlength="8000" placeholder="Step by step: confirm who you are speaking to, the reason for the call, the offer, the next step."></textarea>
-        <span class="hint">{{ form.script.length.toLocaleString() }} of 8,000 characters. Leave a blank line between steps.</span></label>
-      <fieldset>
-        <legend>Qualifying questions</legend>
-        <ol v-if="form.questions.length" class="setup-rows">
-          <li v-for="(_, index) in form.questions" :key="index"><input v-model="form.questions[index]" maxlength="200" :aria-label="'Question ' + (index + 1)" placeholder="Who decides on renewals at your company?">
-            <button type="button" class="ghost small" :aria-label="'Remove question ' + (index + 1)" @click="form.questions.splice(index, 1)">Remove</button></li>
-        </ol>
-        <button v-if="form.questions.length < 12" type="button" class="ghost small" @click="addQuestion">Add question</button>
-      </fieldset>
-      <fieldset>
-        <legend>Objection handling</legend>
-        <div v-for="(pair, index) in form.objections" :key="index" class="objection">
-          <label>If the caller says<input v-model="pair.objection" maxlength="300" placeholder="We are happy with our current provider."></label>
-          <label>Answer with<textarea v-model="pair.response" rows="2" maxlength="1000" placeholder="Acknowledge, then ask what they would change if they could."></textarea></label>
-          <button type="button" class="ghost small" :aria-label="'Remove objection ' + (index + 1)" @click="form.objections.splice(index, 1)">Remove</button>
-        </div>
-        <p v-if="incomplete" class="hint warn" role="alert">Each objection needs both what the caller says and the answer.</p>
-        <button v-if="form.objections.length < 12" type="button" class="ghost small" @click="addObjection">Add objection</button>
-      </fieldset>
-      <div class="setup-pair">
-        <label>Closing and next step<textarea v-model="form.closing" rows="3" maxlength="1000" placeholder="Offer two times for a follow-up and confirm the email for the invite."></textarea></label>
-        <label>Required disclosure<textarea v-model="form.disclosure" rows="3" maxlength="1000" placeholder="This call may be recorded for quality and training."></textarea></label>
+  <!-- Edit view: one section per concern, its title and purpose on the left and its fields on an aligned grid on
+       the right (6 columns: full, half or third rows). Save stays pinned at the bottom. -->
+  <form v-if="canEdit" class="setup campaign-setup" @submit.prevent="submit">
+    <section class="cs-section" aria-labelledby="setup-script">
+      <header class="cs-head"><h2 id="setup-script">Goal and script</h2><p>What every agent on this campaign says and aims for.</p></header>
+      <div class="cs-fields">
+        <label class="cs-full">Campaign objective<input v-model="form.objective" maxlength="500" placeholder="Book a renewal call with the account owner before the plan lapses"></label>
+        <label class="cs-half">Opening line<textarea v-model="form.opening" rows="3" maxlength="1000" placeholder="Hi, this is {agent} from Northstar. Is now a good moment for a quick question about your plan?"></textarea></label>
+        <label class="cs-half">Closing and next step<textarea v-model="form.closing" rows="3" maxlength="1000" placeholder="Offer two times for a follow-up and confirm the email for the invite."></textarea></label>
+        <label class="cs-full">Call script<textarea v-model="form.script" rows="7" maxlength="8000" placeholder="Step by step: confirm who you are speaking to, the reason for the call, the offer, the next step."></textarea>
+          <span class="hint">{{ form.script.length.toLocaleString() }} of 8,000 characters. Leave a blank line between steps.</span></label>
+        <label class="cs-full">Required disclosure<input v-model="form.disclosure" maxlength="1000" placeholder="This call may be recorded for quality and training."></label>
       </div>
     </section>
 
-    <section class="setup-block" aria-labelledby="setup-persona">
-      <div class="block-head"><h2 id="setup-persona">AI persona</h2><span>{{ usesAi ? (aiAgent ? `How ${aiAgent} speaks on this campaign` : 'How the AI agent speaks on this campaign') : 'Not used: this campaign has human agents only' }}</span></div>
-      <p v-if="!usesAi" class="hint">The persona applies when AI {{ direction === 'inbound' ? 'answers' : 'dials' }}. Anything saved here is kept if the campaign switches to AI or blended later.</p>
-      <template v-else>
-        <CampaignVoiceAgent :tenant="tenant" :campaign="campaign" :campaign-name="campaignName" :direction="direction" :voice="voice" :unsaved="touched"
-          :persona="setup.personaName || aiAgent || 'the AI agent'" :can-simulate="canEdit" @changed="(value) => emit('voice', value)"
-          @navigate="(url) => emit('navigate', url)" @drawer="(open) => emit('drawer', open)" />
-        <div class="setup-trio">
-          <label>Persona name<input v-model="form.personaName" maxlength="60" placeholder="Ava"></label>
-          <label>Tone<UiSelect v-model="form.personaTone" label="Tone" :options="tones" /></label>
-          <label>Language<input v-model="form.personaLanguage" maxlength="40" placeholder="English"></label>
-        </div>
-        <label>Persona instructions<textarea v-model="form.personaInstructions" class="tall" rows="5" maxlength="4000" placeholder="Who the agent is, what it knows about the offer, how it keeps the call moving."></textarea></label>
-        <div class="setup-pair">
-          <label>Guardrails<textarea v-model="form.guardrails" rows="3" maxlength="2000" placeholder="Never quote prices not in the script. Never ask for card numbers."></textarea></label>
-          <label>Hand off to a human when<textarea v-model="form.handoff" rows="3" maxlength="1000" placeholder="The caller asks for a person, is upset, or wants to cancel."></textarea></label>
-        </div>
-      </template>
-    </section>
-
-    <section class="setup-block" aria-labelledby="setup-icp">
-      <div class="block-head"><h2 id="setup-icp">Ideal customer profile</h2><span>Who this campaign is for</span></div>
-      <div class="setup-trio">
-        <label>Industries<TagInput v-model="form.industries" label="Industries" placeholder="Healthcare, Retail…" /></label>
-        <label>Regions<TagInput v-model="form.regions" label="Regions" placeholder="North America…" /></label>
-        <label>Job titles<TagInput v-model="form.jobTitles" label="Job titles" placeholder="Operations manager…" /></label>
-      </div>
-      <fieldset>
-        <legend>Company size</legend>
-        <div class="filters size-pick" role="group" aria-label="Company size">
-          <button v-for="size in sizes" :key="size" type="button" class="filter" :aria-pressed="form.companySizes.includes(size)" @click="toggleSize(size)">{{ sizeLabel(size) }}</button>
-        </div>
-      </fieldset>
-      <div class="setup-trio">
-        <label>Pain points<textarea v-model="form.painPoints" rows="4" maxlength="2000" placeholder="Long hold times, missed renewals, manual follow-up."></textarea></label>
-        <label>Value proposition<textarea v-model="form.valueProposition" rows="4" maxlength="2000" placeholder="What this campaign offers them and why it matters now."></textarea></label>
-        <label>Disqualifiers<textarea v-model="form.disqualifiers" rows="4" maxlength="1000" placeholder="Under contract elsewhere until next year; fewer than 5 seats."></textarea></label>
+    <section class="cs-section" aria-labelledby="setup-qualify">
+      <header class="cs-head"><h2 id="setup-qualify">Questions and objections</h2><p>How agents qualify the caller and answer pushback.</p></header>
+      <div class="cs-fields">
+        <fieldset class="cs-full cs-list">
+          <legend class="sr-only">Qualifying questions</legend>
+          <div class="cs-list-head"><span class="cs-list-title" aria-hidden="true">Qualifying questions</span>
+            <button v-if="form.questions.length < 12" type="button" class="ghost small" @click="addQuestion"><Icon name="plus" />Add question</button></div>
+          <ol v-if="form.questions.length" class="cs-rows">
+            <li v-for="(_, index) in form.questions" :key="index"><span class="cs-index" aria-hidden="true">{{ index + 1 }}</span>
+              <input v-model="form.questions[index]" maxlength="200" :aria-label="'Question ' + (index + 1)" placeholder="Who decides on renewals at your company?">
+              <button type="button" class="ghost icon-button" :aria-label="'Remove question ' + (index + 1)" data-tip="Remove" @click="form.questions.splice(index, 1)"><Icon name="close" /></button></li>
+          </ol>
+          <p v-else class="hint">No questions yet.</p>
+        </fieldset>
+        <fieldset class="cs-full cs-list">
+          <legend class="sr-only">Objection handling</legend>
+          <div class="cs-list-head"><span class="cs-list-title" aria-hidden="true">Objection handling</span>
+            <button v-if="form.objections.length < 12" type="button" class="ghost small" @click="addObjection"><Icon name="plus" />Add objection</button></div>
+          <ol v-if="form.objections.length" class="cs-rows cs-objections">
+            <li v-for="(pair, index) in form.objections" :key="index"><span class="cs-index" aria-hidden="true">{{ index + 1 }}</span>
+              <label>If the caller says<input v-model="pair.objection" maxlength="300" placeholder="We are happy with our current provider."></label>
+              <label>Answer with<input v-model="pair.response" maxlength="1000" placeholder="Acknowledge, then ask what they would change if they could."></label>
+              <button type="button" class="ghost icon-button" :aria-label="'Remove objection ' + (index + 1)" data-tip="Remove" @click="form.objections.splice(index, 1)"><Icon name="close" /></button></li>
+          </ol>
+          <p v-else class="hint">No objections yet.</p>
+          <p v-if="incomplete" class="hint warn" role="alert">Each objection needs both what the caller says and the answer.</p>
+        </fieldset>
       </div>
     </section>
 
-    <div class="setup-actions">
-      <button class="primary" :disabled="busy || incomplete">Save setup</button>
+    <section class="cs-section" aria-labelledby="setup-persona">
+      <header class="cs-head"><h2 id="setup-persona">AI persona</h2>
+        <p>{{ usesAi ? (aiAgent ? `How ${aiAgent} speaks on this campaign.` : 'How the AI agent speaks on this campaign.') : 'Not used: this campaign has human agents only.' }}</p></header>
+      <div class="cs-fields">
+        <p v-if="!usesAi" class="hint cs-full">The persona applies when AI {{ direction === 'inbound' ? 'answers' : 'dials' }}. Anything saved here is kept if the campaign switches to AI or blended later.</p>
+        <template v-else>
+          <CampaignVoiceAgent class="cs-full" :tenant="tenant" :campaign="campaign" :campaign-name="campaignName" :direction="direction" :voice="voice" :unsaved="touched"
+            :persona="setup.personaName || aiAgent || 'the AI agent'" :can-simulate="canEdit" @changed="(value) => emit('voice', value)"
+            @navigate="(url) => emit('navigate', url)" @drawer="(open) => emit('drawer', open)" />
+          <details class="cs-full cs-persona" :open="!speaking">
+            <summary>Campaign persona<span class="hint">{{ speaking ? `Not used while ${speaking.name} speaks` : 'Used for this campaign’s AI calls' }}</span></summary>
+            <div class="cs-fields">
+              <label class="cs-third">Persona name<input v-model="form.personaName" maxlength="60" placeholder="Ava"></label>
+              <label class="cs-third">Tone<UiSelect v-model="form.personaTone" label="Tone" :options="tones" /></label>
+              <label class="cs-third">Language<input v-model="form.personaLanguage" maxlength="40" placeholder="English"></label>
+              <label class="cs-full">Persona instructions<textarea v-model="form.personaInstructions" rows="4" maxlength="4000" placeholder="Who the agent is, what it knows about the offer, how it keeps the call moving."></textarea></label>
+              <label class="cs-half">Guardrails<textarea v-model="form.guardrails" rows="3" maxlength="2000" placeholder="Never quote prices not in the script. Never ask for card numbers."></textarea></label>
+              <label class="cs-half">Hand off to a human when<textarea v-model="form.handoff" rows="3" maxlength="1000" placeholder="The caller asks for a person, is upset, or wants to cancel."></textarea></label>
+            </div>
+          </details>
+        </template>
+      </div>
+    </section>
+
+    <section class="cs-section" aria-labelledby="setup-icp">
+      <header class="cs-head"><h2 id="setup-icp">Ideal customer profile</h2><p>Who this campaign is for.</p></header>
+      <div class="cs-fields">
+        <label class="cs-third">Industries<TagInput v-model="form.industries" label="Industries" placeholder="Healthcare, Retail…" /></label>
+        <label class="cs-third">Regions<TagInput v-model="form.regions" label="Regions" placeholder="North America…" /></label>
+        <label class="cs-third">Job titles<TagInput v-model="form.jobTitles" label="Job titles" placeholder="Operations manager…" /></label>
+        <fieldset class="cs-full">
+          <legend>Company size</legend>
+          <div class="cs-chips" role="group" aria-label="Company size">
+            <button v-for="size in sizes" :key="size" type="button" class="cs-chip" :aria-pressed="form.companySizes.includes(size)" @click="toggleSize(size)">{{ sizeLabel(size) }}</button>
+          </div>
+        </fieldset>
+        <label class="cs-third">Pain points<textarea v-model="form.painPoints" rows="3" maxlength="2000" placeholder="Long hold times, missed renewals, manual follow-up."></textarea></label>
+        <label class="cs-third">Value proposition<textarea v-model="form.valueProposition" rows="3" maxlength="2000" placeholder="What this campaign offers them and why it matters now."></textarea></label>
+        <label class="cs-third">Disqualifiers<textarea v-model="form.disqualifiers" rows="3" maxlength="1000" placeholder="Under contract elsewhere until next year; fewer than 5 seats."></textarea></label>
+      </div>
+    </section>
+
+    <div class="setup-actions cs-actions">
+      <span class="hint">{{ touched ? 'Unsaved changes' : setup.version ? `Last saved by ${setup.updatedBy} · ${when(setup.updatedAt)}` : 'Not saved yet' }}</span>
       <button v-if="touched" class="ghost" type="button" :disabled="busy" @click="discard">Discard changes</button>
-      <span class="hint">{{ setup.version ? `Last saved by ${setup.updatedBy} · ${when(setup.updatedAt)}` : 'Not saved yet' }}</span>
+      <button class="primary" :disabled="busy || incomplete">Save setup</button>
     </div>
   </form>
 

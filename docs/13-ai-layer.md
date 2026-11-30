@@ -49,7 +49,7 @@ calls. AI Layer agents live in `dashboard.ai_layer_agents`.
 
 The AI Layer table has the usual control column. The magnifier (and the agent's name) opens the agent's profile
 at `/workspaces/:id/agents/:slug` (the AI Layer itself is `/workspaces/:id/agents`; old `/ai` and `/ai/:slug`
-links redirect there). The profile opens on the canonical Agent view: identity, purpose, shared general instructions,
+links redirect there). The profile opens on its General tab, the canonical Agent view: identity, purpose, shared general instructions,
 authorized tools, audience, and hand-offs. Admins also see the current knowledge/memory implementation status,
 voice behavior settings, simulator, last change and usage. Activity and usage are separate from modalities.
 
@@ -92,7 +92,7 @@ The profile's controls follow the viewer's privilege, from the `access` the serv
 The pencil in the table opens the editor drawer (`web/AgentEditor.vue`). On the profile, admins edit the displayed
 identity, shared system prompt, tools, audience and model route directly in place; there is no separate details/edit
 view. The model route leads, followed by the single system prompt and the agent's identity and capabilities. The
-Assistant, Logs and Traffic tabs separate configuration from history and usage, not from chat or voice modalities.
+General, Logs and Traffic tabs separate configuration from history and usage, not from chat or voice modalities.
 Save and Discard stay with those fields, and pending changes participate in the app's unsaved-change guard. Every
 action is checked again by its own endpoint, so hiding a button is never the only guard.
 
@@ -171,7 +171,8 @@ drawer header while it is open. Unsaved settings disable simulation until saved.
 Campaign Setup for the selected agent or inbound Gatekeeper; campaign simulations use the saved campaign script and
 customer profile. On phones the drawer fills the screen and the profile columns stack.
 
-The activity log reads `dashboard.ai_layer_agent_events` (migration 023, append only, tenant RLS) and, for admins,
-the agent's voice sessions (test and phone calls). Events: created, edited (field names and version, never the
-text), voice profile saved, campaign assigned or removed, and each hand-off (task cut to 200 characters, outcome,
-model, tokens, time). Admins see every entry; other members see setup changes and only their own hand-offs.
+The Logs tab reads the unified AI and platform log (`dashboard.runs`, [System Logs](21-system-logs.md)): the agent's
+hand-offs as agent runs that open into their model calls and data tool reads, its setup events (created, edited
+with field names and version but never the text, voice profile saved, campaign assigned or removed) and, for admins,
+its test and phone calls. Admins see every entry; other members see setup changes and only their own hand-offs.
+`dashboard.ai_layer_agent_events` (migration 023) is still written and feeds the log through a trigger.

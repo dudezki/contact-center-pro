@@ -6,16 +6,16 @@ import AgentSimulator from './AgentSimulator.vue';
 import AgentVoice from './AgentVoice.vue';
 import Icon from './Icon.vue';
 import ProfileState from './ProfileState.vue';
-import { api, ApiError, type AiAgent, type AiLayerView } from './api';
+import QuickView from './QuickView.vue';
+import { api, ApiError, type AiAgent, type AiLayerView, type LogRun } from './api';
+import RunLog from './RunLog.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { ago } from './labels';
 import { render } from './markdown';
 
 // `access` comes from the server: what this person may do with the agent. Each action's endpoint checks again.
-type Activity = { id: string; kind: 'created' | 'edited' | 'voice' | 'campaign' | 'handoff' | 'call'; at: string; summary: string;
-  detail: Record<string, any>; by: string | null; bySlug: string | null };
 type Profile = AiLayerView & { agent: AiAgent; daily: { day: string; runs: number; tokens: number }[]; handsTo: { slug: string; name: string }[];
-  access: { use: boolean; edit: boolean; delete: boolean }; activity: Activity[];
+  access: { use: boolean; edit: boolean; delete: boolean }; logs: LogRun[];
   connections: { voice: { direction: string | null; backend: string | null; gatekeeper: boolean };
     campaigns: { name: string; slug: string; direction: string; status: string }[]; handsFrom: { slug: string; name: string }[] } };
 const props = defineProps<{ tenant: string; slug: string }>();
@@ -213,7 +213,6 @@ const tab = ref<Tab>('agent');
 // The simulator in the header uses the saved voice profile: it reloads after a save and warns about unsaved edits.
 const simOpen = ref(false);
 const simButton = ref<HTMLButtonElement>();
-const adapterDialog = ref<HTMLDialogElement>();
 const drawerOpen = ref(false);
 const adapter = ref<'chat' | 'voice'>('chat');
 const chatSummary = computed(() => {
@@ -229,16 +228,18 @@ const voiceSummary = computed(() => {
 function openAdapter(kind: 'chat' | 'voice') {
   adapter.value = kind;
   drawerOpen.value = true;
-  if (adapterDialog.value && !adapterDialog.value.open) adapterDialog.value.showModal();
 }
 function closeAdapter() {
   if (adapter.value === 'voice' && voiceDirty.value && !window.confirm('Discard unsaved voice settings?')) return;
   voiceDirty.value = false;
   emit('dirty', agentDirty.value);
-  adapterDialog.value?.close();
+  drawerOpen.value = false;
 }
+// The adapters open in the shared drawer (QuickView); App.vue makes the page behind it inert while it is open.
+watch(drawerOpen, (open) => emit('drawer', open));
+onBeforeUnmount(() => { if (drawerOpen.value) emit('drawer', false); });
 const tabs = computed(() => [
-  { key: 'agent' as const, label: 'Assistant' },
+  { key: 'agent' as const, label: 'General' },
   { key: 'activity' as const, label: 'Logs' },
   ...(data.value?.canManage ? [{ key: 'usage' as const, label: 'Traffic' }] : []),
 ]);
@@ -257,33 +258,14 @@ async function setupVoice() {
   await nextTick();
   openAdapter('voice');
 }
+// Logs: this agent's runs in the unified log (hand-offs with their steps, setup changes, calls), by type.
 const filter = ref<'all' | 'changes' | 'handoffs' | 'calls'>('all');
-const groups: Record<typeof filter.value, Activity['kind'][]> = { all: [], changes: ['created', 'edited', 'voice', 'campaign'], handoffs: ['handoff'], calls: ['call'] };
+const groups: Record<typeof filter.value, LogRun['type'][]> = { all: [], changes: ['event'], handoffs: ['agent'], calls: ['voice'] };
 const filters = computed(() => (['all', 'changes', 'handoffs', 'calls'] as const)
   .map((key) => ({ key, label: { all: 'All', changes: 'Changes', handoffs: 'Hand-offs', calls: 'Calls' }[key],
-    count: data.value?.activity.filter((item) => key === 'all' || groups[key].includes(item.kind)).length ?? 0 }))
+    count: data.value?.logs.filter((item) => key === 'all' || groups[key].includes(item.type)).length ?? 0 }))
   .filter((item) => item.key === 'all' || item.key !== 'calls' || item.count));
-const shown = computed(() => data.value?.activity.filter((item) => filter.value === 'all' || groups[filter.value].includes(item.kind)) ?? []);
-const icons: Record<Activity['kind'], string> = { created: 'plus', edited: 'edit', voice: 'calls', campaign: 'campaigns', handoff: 'ai', call: 'inbound' };
-const fieldNames: Record<string, string> = { name: 'Name', purpose: 'Purpose', instructions: 'Instructions', tools: 'Data tools', allowedRoles: 'Who can use it',
-  canDelegate: 'Hand-offs', models: 'Models', active: 'Status' };
-function title(item: Activity) {
-  if (item.kind === 'handoff') return item.detail.nested ? 'Handed a task by another agent' : 'Handed a task by the Command Center';
-  return item.summary;
-}
-function badge(item: Activity): [string, string] | undefined {
-  if (item.kind === 'handoff') return item.detail.status === 'done' ? ['Done', 'is-closed'] : ['Could not finish', 'lead-lost'];
-  if (item.kind === 'call') return item.detail.status === 'ended' ? ['Ended', 'muted-status'] : item.detail.status === 'active' ? ['Live', 'is-open'] : ['Waiting', 'is-pending'];
-  return undefined;
-}
-function detailLine(item: Activity) {
-  const seconds = (value: number) => value < 60 ? `${value}s` : `${Math.floor(value / 60)}m ${value % 60}s`;
-  if (item.kind === 'handoff') return [item.detail.model, item.detail.tokens != null && `${number(item.detail.tokens)} tokens`, item.detail.durationMs != null && seconds(Math.round(item.detail.durationMs / 1000))].filter(Boolean).join(' · ');
-  if (item.kind === 'call') return [item.detail.seconds != null && seconds(item.detail.seconds), item.detail.endReason].filter(Boolean).join(' · ');
-  if (item.kind === 'edited' && item.detail.version) return `Version ${item.detail.version}`;
-  return '';
-}
-const memberUrl = (slug: string) => `/workspaces/${props.tenant}/members/${slug}`;
+const shown = computed(() => data.value?.logs.filter((item) => filter.value === 'all' || groups[filter.value].includes(item.type)) ?? []);
 const campaignUrl = (slug: string) => `/workspaces/${props.tenant}/campaigns/${slug}`;
 const integrationUrl = () => `/workspaces/${props.tenant}/integrations/assistant`;
 const directionLabels: Record<string, string> = { inbound: 'Inbound calls', outbound: 'Outbound calls', both: 'Inbound and outbound calls' };
@@ -449,26 +431,11 @@ onBeforeUnmount(() => controller.abort());
           </aside>
         </component>
         <template v-if="tab === 'activity'">
-          <div v-if="data.activity.length" class="filters agent-filters" role="group" aria-label="Show activity">
+          <div v-if="data.logs.length" class="filters agent-filters" role="group" aria-label="Show activity">
             <button v-for="item in filters" :key="item.key" type="button" class="filter" :aria-pressed="filter === item.key" @click="filter = item.key">{{ item.label }} <span>{{ item.count }}</span></button>
           </div>
-          <ol v-if="shown.length" class="timeline">
-            <li v-for="item in shown" :key="item.id" :class="'tl-' + item.kind">
-              <span class="tl-mark" aria-hidden="true"><Icon :name="icons[item.kind]" /></span>
-              <div class="tl-body">
-                <div class="tl-head"><strong>{{ title(item) }}</strong>
-                  <span v-if="badge(item)" class="status" :class="badge(item)![1]">{{ badge(item)![0] }}</span></div>
-                <p v-if="item.kind === 'handoff' && item.summary" class="tl-text">{{ item.summary }}</p>
-                <p v-if="item.kind === 'edited' && item.detail.fields?.length > 1" class="tl-detail">{{ item.detail.fields.map((key: string) => fieldNames[key] ?? key).join(', ') }}</p>
-                <p v-if="detailLine(item)" class="tl-detail">{{ detailLine(item) }}</p>
-                <p class="tl-meta"><time :datetime="item.at" :title="new Date(item.at).toLocaleString()">{{ ago(item.at) }}</time><template v-if="item.by"> · 
-                  <a v-if="item.bySlug && data.canManage" :href="memberUrl(item.bySlug)" @click.prevent="emit('navigate', memberUrl(item.bySlug))">{{ item.by }}</a><template v-else>{{ item.by }}</template></template></p>
-              </div>
-              <a v-if="item.kind === 'campaign' && item.detail.campaign && data.canManage" class="view-button" :href="campaignUrl(item.detail.campaign)" aria-label="Open the campaign" data-tip="Open"
-                @click.prevent="emit('navigate', campaignUrl(item.detail.campaign))"><Icon name="view" /></a>
-            </li>
-          </ol>
-          <p v-else class="empty">{{ data.canManage ? 'Nothing yet. Changes, hand-offs and test calls show here.' : 'Nothing yet. Setup changes and the tasks it handled for you show here.' }}</p>
+          <RunLog :tenant="tenant" :runs="shown" :member-links="data.canManage" @navigate="(url) => emit('navigate', url)"
+            :empty="data.canManage ? 'Nothing yet. Changes, hand-offs and test calls show here.' : 'Nothing yet. Setup changes and the tasks it handled for you show here.'" />
         </template>
 
         <template v-else-if="tab === 'usage'">
@@ -482,12 +449,11 @@ onBeforeUnmount(() => controller.abort());
     </div>
   </div>
 
-  <dialog v-if="data?.canManage" ref="adapterDialog" class="agent-adapter-drawer" aria-labelledby="adapter-title" @cancel.prevent="closeAdapter" @close="drawerOpen = false">
-    <header>
-      <h2 id="adapter-title">{{ adapter === 'chat' ? 'Chat Adapter' : 'Voice Adapter' }}</h2>
-      <button type="button" class="ghost icon-button" aria-label="Close adapter settings" autofocus @click="closeAdapter"><Icon name="close" /></button>
-    </header>
-    <div v-if="drawerOpen" class="agent-adapter-body">
+  <Teleport to="body">
+    <Transition name="slide">
+      <div v-if="data?.canManage && drawerOpen" class="panel-layer">
+        <QuickView :title="adapter === 'chat' ? 'Chat Adapter' : 'Voice Adapter'" @close="closeAdapter">
+    <div class="side-form agent-adapter-body">
       <template v-if="adapter === 'chat'">
           <section v-if="data.access.edit && draft" class="adapter-chat" @input="markAgentDirty">
             <div class="agent-model-route-head">
@@ -528,7 +494,10 @@ onBeforeUnmount(() => controller.abort());
       <AgentVoice v-else :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :agent-name="data.agent.name"
         @saved="voiceRevision++; load(false)" @dirty="(value) => { voiceDirty = value; emit('dirty', agentDirty || value); }" @navigate="(url) => emit('navigate', url)" />
     </div>
-  </dialog>
+        </QuickView>
+      </div>
+    </Transition>
+  </Teleport>
 
   <AgentSimulator v-if="data?.access.edit" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :name="data.agent.name"
     :revision="voiceRevision" :dirty="voiceDirty || agentDirty" :open="simOpen" :action-problem="problem"

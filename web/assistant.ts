@@ -20,7 +20,11 @@ export const MAX_FILES = 4;
 export const MAX_FILE_BYTES = 4 * 1024 * 1024;
 export const accepted = 'image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,text/csv,text/markdown,application/json,.md,.csv,.txt,.json,.log';
 export type ChatSummary = { id: string; title: string; updatedAt: string; turns: number };
-export type AssistantStatus = { available: boolean; mode: 'model' | 'basic'; sources: string[]; provider: { label: string; model: string; source: 'workspace' | 'platform' } | null };
+// models: what a person may pick in the message box (the workspace's connected providers); dictation: whether the
+// microphone can transcribe (an OpenAI key is connected, server/dictation.ts).
+export type ModelOption = { provider: string; model: string; label: string; detail: string };
+export type AssistantStatus = { available: boolean; mode: 'model' | 'basic'; sources: string[]; provider: { label: string; model: string; source: 'workspace' | 'platform' } | null;
+  models?: ModelOption[]; dictation?: boolean };
 
 const blank = () => ({
   tenant: '',
@@ -28,6 +32,10 @@ const blank = () => ({
   turns: [] as Turn[],
   chatId: null as string | null,
   draft: '',
+  // The picked model as "provider/model", or '' for the workspace default.
+  model: '',
+  // Dictation: recording the microphone, then sending the clip for transcription.
+  dictation: 'idle' as 'idle' | 'recording' | 'transcribing',
   thinking: false,
   live: null as Live | null,
   attachments: [] as Attachment[],
@@ -45,6 +53,10 @@ const base = () => `/api/tenants/${assistant.tenant}/assistant`;
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 
 export function resetAssistant(tenant = '') {
+  // A recording in progress belongs to the old workspace: stop it without transcribing.
+  const active = recorder;
+  recorder = undefined;
+  if (active?.state === 'recording') active.stop();
   controller.abort();
   controller = new AbortController();
   Object.assign(assistant, blank(), { tenant });
@@ -118,6 +130,7 @@ export async function send(text = assistant.draft) {
       headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson', 'X-Dashboard-Action': '1' },
       body: JSON.stringify({
         chatId: assistant.chatId,
+        ...(chosenModel() ? { model: chosenModel() } : {}),
         messages: history.map(({ role, content, files }) => ({ role, content: content.slice(0, 4000), ...(role === 'user' && files?.length ? { files: files.map((file) => file.id) } : {}) })),
       }),
     });
@@ -260,4 +273,63 @@ export async function removeChat(id: string) {
   } catch (reason) {
     if (!controller.signal.aborted && tenant === assistant.tenant) assistant.problem = describe(reason);
   }
+}
+
+const chosenModel = () => {
+  const [provider, ...rest] = assistant.model.split('/');
+  const model = rest.join('/');
+  return provider && model && assistant.status?.models?.some((item) => item.provider === provider && item.model === model) ? { provider, model } : null;
+};
+
+// ---- Dictation ------------------------------------------------------------------------------------------------
+// The microphone records until pressed again (or two minutes), then the clip is transcribed by the workspace's
+// connected provider and the text is added to the draft to read, edit and send. Nothing is sent on its own.
+const MAX_DICTATION_MS = 120_000;
+let recorder: MediaRecorder | undefined;
+let stopTimer: number | undefined;
+
+export async function toggleDictation() {
+  if (assistant.dictation === 'recording') { recorder?.stop(); return; }
+  if (assistant.dictation !== 'idle' || !assistant.status?.dictation) return;
+  const tenant = assistant.tenant;
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    assistant.problem = 'Allow microphone access to dictate.';
+    return;
+  }
+  const chunks: Blob[] = [];
+  const current = new MediaRecorder(stream);
+  recorder = current;
+  current.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+  current.onstop = async () => {
+    window.clearTimeout(stopTimer);
+    stream.getTracks().forEach((track) => track.stop());
+    if (recorder !== current || tenant !== assistant.tenant) return;
+    recorder = undefined;
+    const clip = new Blob(chunks, { type: current.mimeType || 'audio/webm' });
+    if (!clip.size) { assistant.dictation = 'idle'; return; }
+    assistant.dictation = 'transcribing';
+    try {
+      const response = await fetch(base() + '/transcribe', {
+        method: 'POST', body: clip, signal: controller.signal,
+        headers: { 'Content-Type': clip.type.split(';')[0]!, 'X-Dashboard-Action': '1' },
+      });
+      const body = await response.json().catch(() => ({})) as { text?: string; code?: string };
+      if (!response.ok) throw new ApiError(response.status, body.code ?? '');
+      if (tenant !== assistant.tenant) return;
+      const text = body.text?.trim() ?? '';
+      if (text) assistant.draft = assistant.draft.trim() ? `${assistant.draft.trimEnd()} ${text}` : text;
+      else assistant.problem = 'No speech was heard. Try again a little closer to the microphone.';
+    } catch (reason) {
+      if (!controller.signal.aborted && tenant === assistant.tenant) assistant.problem = describe(reason);
+    } finally {
+      if (tenant === assistant.tenant) assistant.dictation = 'idle';
+    }
+  };
+  assistant.problem = '';
+  assistant.dictation = 'recording';
+  current.start();
+  stopTimer = window.setTimeout(() => { if (recorder === current && current.state === 'recording') current.stop(); }, MAX_DICTATION_MS);
 }

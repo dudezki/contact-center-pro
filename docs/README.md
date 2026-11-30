@@ -28,6 +28,7 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Finance incentives](19-finance-incentives.md) | Agent qualifying points, incentive quotes and point rules |
 | [HR basics](19-hr.md) | Directory, onboarding and signing, team signing, weekly schedules, HR profile and the persons model |
 | [Vapi assistants](19-vapi.md) | Vapi assistant linking, shared AI Layer instructions, bridge setup and webhook security |
+| [System Logs](21-system-logs.md) | The unified AI and platform log: LangSmith-style traces, triggers, retention, privacy |
 | [Codex kickoff prompt](05-codex-kickoff.md) | Paste-ready instructions for beginning implementation |
 
 Target directory observed during planning is `/Volumes/MACBAK/Projects/contact-center-pro`. It contained no project files. The separate CONNECT. project at `/Users/dudezkie/Projects/contact-center-demo` documents a Vue 3/Vite/Tailwind frontend, FastAPI token endpoint and LiveKit agent workers. Treat it as a reference and evaluate any reuse before copying. This package makes no changes to either project.

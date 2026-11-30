@@ -14,6 +14,7 @@ import { context, isRole, tenantAction, type Action } from './policy.ts';
 import { agentProvider, savedProviders, type AssistantConfig } from './integrations.ts';
 import { ProviderError, startAgentChat, type Chat, type Prompt, type ToolCall, type ToolOutcome, type ToolSpec, type Usage } from './llm.ts';
 import type { AgentExecutionRequest } from './agent-contract.ts';
+import { agentRuns, type Trace } from './traces.ts';
 
 export const MAX_AGENTS = 20;
 export const MAX_MODELS = 4;
@@ -119,15 +120,9 @@ export async function agentProfile(db: Client, tenant: string, actor: Actor, slu
   const use = agent.active && invocable(agent, view.yourRole);
   const manage = view.canManage;
 
-  // Activity log, newest first. Admins see everything; others see setup changes and their own hand-offs.
-  const { rows: events } = await db.query(`SELECT id::text, kind, actor_id AS "actorId", summary, detail, created_at AS at
-      FROM dashboard.ai_layer_agent_events WHERE tenant_id=$1 AND agent_id=$2 AND ($3 OR kind <> 'handoff' OR actor_id = $4)
-      ORDER BY created_at DESC LIMIT 100`, [tenant, agent.id, manage, actor.id]);
-  // Test and phone calls the agent took (voice sessions), for admins.
-  const { rows: calls } = manage ? await db.query(`SELECT v.id::text, v.channel, v.direction, v.status, v.end_reason AS "endReason",
-        v.started_by AS "actorId", v.created_at AS at, v.started_at AS "startedAt", v.ended_at AS "endedAt", c.name AS campaign
-      FROM dashboard.voice_sessions v LEFT JOIN dashboard.campaigns c ON c.tenant_id = v.tenant_id AND c.id = v.campaign_id
-      WHERE v.tenant_id=$1 AND v.agent_id=$2 ORDER BY v.created_at DESC LIMIT 50`, [tenant, agent.id]) : { rows: [] };
+  // Its Logs tab, from the unified log (server/traces.ts): hand-offs with their steps, setup changes and calls.
+  // Admins see everything; others see setup changes and their own hand-offs.
+  const logs = await agentRuns(db, tenant, actor, agent.id, manage);
 
   // Connections: campaigns that use it for voice, whether it answers inbound calls, and agents that can hand it work.
   const { rows: [voice] } = await db.query(`SELECT a.voice_direction AS direction,
@@ -138,23 +133,7 @@ export async function agentProfile(db: Client, tenant: string, actor: Actor, slu
       WHERE tenant_id=$1 AND voice_agent_id=$2 ORDER BY name`, [tenant, agent.id]) : { rows: [] };
   const handsFrom = view.agents.filter((item) => item.active && item.canDelegate && item.id !== agent.id).map((item) => ({ slug: item.slug, name: item.name }));
 
-  // Names for the people in the log, read as the control role, then back to the workspace.
-  await enterControl(db);
-  const ids = [...new Set([...events, ...calls].map((row) => row.actorId).filter(Boolean))];
-  const { rows: people } = ids.length ? await db.query(`SELECT m.user_id AS id, u.subject, m.slug FROM dashboard.memberships m
-      JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id=$1 AND m.user_id = ANY($2)`, [tenant, ids]) : { rows: [] };
-  await enterTenant(db, tenant);
-  const person = (id: string | null) => people.find((row) => row.id === id) ?? null;
-  const activity = [
-    ...events.map((row) => ({ id: 'e' + row.id, kind: row.kind as string, at: row.at as string, summary: row.summary as string, detail: row.detail as Record<string, unknown>,
-      by: person(row.actorId)?.subject ?? null, bySlug: person(row.actorId)?.slug ?? null })),
-    ...calls.map((row) => ({ id: 'v' + row.id, kind: 'call', at: row.at as string,
-      summary: `${row.channel === 'browser' ? 'Test call' : 'Phone call'}, ${row.direction}${row.campaign ? ` · ${row.campaign}` : ''}`,
-      detail: { status: row.status, endReason: row.endReason, seconds: row.startedAt && row.endedAt ? Math.round((+new Date(row.endedAt) - +new Date(row.startedAt)) / 1000) : null },
-      by: person(row.actorId)?.subject ?? null, bySlug: person(row.actorId)?.slug ?? null })),
-  ].sort((a, b) => +new Date(b.at) - +new Date(a.at));
-
-  return { ...view, agent, daily, handsTo, access: { use, edit: manage, delete: manage }, activity,
+  return { ...view, agent, daily, handsTo, access: { use, edit: manage, delete: manage }, logs,
     connections: { voice: { direction: (voice?.direction as string | null) ?? null, backend: (voice?.backend as string | null) ?? null, gatekeeper: !!voice?.gatekeeper },
       campaigns, handsFrom: agent.active ? handsFrom : [] } };
 }
@@ -301,6 +280,9 @@ export type Run = {
   usage: Map<string, Usage & { runs: number }>;
   handoffs: Handoff[];
   events?: HandoffEvents;
+  // The question's trace in the unified log, the run hand-offs from the Command Center nest under, and the run of
+  // each hand-off (by hand-off id) so a nested hand-off nests under its caller.
+  trace?: Trace; traceParent?: string | null; spans?: Map<string, string>;
 };
 
 // At or above 90% of the cap the Command Center answers alone; at the cap it answers in basic mode.
@@ -407,7 +389,11 @@ async function delegate(run: Run, call: ToolCall, chain: string[], parent: strin
   const id = `h${run.handoffs.length + 1}-${Math.random().toString(36).slice(2, 8)}`;
   const started = Date.now();
   run.events?.started?.({ id, parent, agent: agent.slug, agentName: agent.name, task });
+  const span = run.trace?.start('agent', agent.name, (parent && run.spans?.get(parent)) || run.traceParent || null, { agentId: agent.id, input: task });
+  if (span) (run.spans ??= new Map()).set(id, span.id);
   const finish = (status: Handoff['status'], reply: string, sources: string[], tokens: number, model: string, skipped: string[]): ToolOutcome => {
+    span?.end(status === 'done' ? 'success' : 'error', { output: reply, model: model || null, error: status === 'failed' ? reply : null,
+      metadata: { tokens, sources, ...(skipped.length ? { skipped } : {}), nested: !!parent } });
     const handoff: Handoff = { id, parent, agent: agent.slug, agentName: agent.name, task, status, reply, sources, tokens, durationMs: Date.now() - started,
       model, ...(skipped.length ? { skipped } : {}) };
     run.handoffs.push(handoff);
@@ -464,9 +450,16 @@ async function delegate(run: Run, call: ToolCall, chain: string[], parent: strin
       for (; step < AGENT_STEPS; step++) {
         const last = step === AGENT_STEPS - 1 || Date.now() > run.deadline - 30_000 || run.tokensLeft <= 0;
         const before = currentUsage();
+        const llm = run.trace?.start('llm', provider.model, span?.id ?? null, { agentId: agent.id, provider: provider.provider, model: provider.model });
+        const stepTokens = () => { const after = currentUsage(); return { inputTokens: after.input - before.input, outputTokens: after.output - before.output }; };
         let next;
         try {
           next = await chat.next(last);
+          llm?.end('success', { ...stepTokens(), output: next.kind === 'answer' ? next.text : next.kind === 'refusal' ? 'Declined'
+            : `Tool calls: ${next.calls.map((call) => call.name).join(', ')}` });
+        } catch (error) {
+          llm?.end('error', { ...stepTokens(), error: error instanceof ProviderError ? `${error.kind}${error.status ? ' ' + error.status : ''}` : 'internal' });
+          throw error;
         } finally {
           const after = currentUsage();
           record(run, usageKey(agent.id, provider), { input: after.input - before.input, output: after.output - before.output }, step === 0 ? 1 : 0);
@@ -477,12 +470,18 @@ async function delegate(run: Run, call: ToolCall, chain: string[], parent: strin
         const results = await Promise.all(next.calls.map(async (item): Promise<ToolOutcome> => {
           if (item.name === DELEGATE) return handoffs.includes(item) ? delegate(run, item, nextChain, id) : { id: item.id, isError: true, content: 'This agent cannot hand tasks to other agents.' };
           const tool = tools.find((entry) => entry.name === item.name);
-          if (!tool) return { id: item.id, isError: true, content: 'This tool is not available to this agent for this person.' };
+          if (!tool) {
+            run.trace?.start('tool', item.name, span?.id ?? null, { agentId: agent.id }).end('error', { error: 'Not available to this agent for this person' });
+            return { id: item.id, isError: true, content: 'This tool is not available to this agent for this person.' };
+          }
+          const toolSpan = run.trace?.start('tool', tool.label, span?.id ?? null, { agentId: agent.id, input: item.input });
           try {
             const content = await run.runTool(tool);
+            toolSpan?.end('success', { output: content });
             used.add(tool.label);
             return { id: item.id, isError: false, content };
           } catch (error) {
+            toolSpan?.end('error', { error: error instanceof HttpError ? error.code : 'internal' });
             if (!(error instanceof HttpError)) throw error;
             return { id: item.id, isError: true, content: error.status === 403 ? 'Access denied for this person\'s role or plan.' : `The data could not be read (${error.code}).` };
           }

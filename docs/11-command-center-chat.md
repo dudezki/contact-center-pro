@@ -50,3 +50,22 @@ If the workspace has no model, meaning no platform `ANTHROPIC_API_KEY` and no pr
 - A question that matches no topic gets a list of what basic mode can answer.
 - The page and the floating chat show a "Basic mode" badge. Admins get a link to Settings, Integrations to connect a model.
 - Basic answers are audited as `assistant.ask_basic`, share the per-person rate limit, and are saved to chat sessions like any other answer.
+
+## Model picker and dictation
+
+The message box is the shared chat input (`web/ChatInput.vue`): the text on top, then a bar inside the box with
+attach and the model picker on the left and the microphone and Send on the right.
+
+- **Model picker.** `GET /assistant` returns `models`: each model of every provider the workspace connected in
+  Settings, Integrations (the provider's fixed list, or its saved model). Anyone who may use the Command Center can
+  pick one; "Default model" uses the workspace's active provider. The pick is sent as `model: { provider, model }`
+  and checked on the server against the workspace's connected providers on every question
+  (`model_not_available`, `invalid_model_choice`); it is never trusted from the browser. The daily token cap applies
+  to every model. The trace (System Logs) records which provider and model answered.
+- **Dictation.** The microphone records until pressed again (at most two minutes), then posts the clip as the raw
+  body to `POST /assistant/transcribe` (`server/dictation.ts`). The server sends it to the workspace's connected
+  **OpenAI** key (`gpt-4o-mini-transcribe`) and returns `{ text }`, which is added to the draft to read, edit and send;
+  nothing is sent on its own. Audio is never stored, and the audit log records only that a dictation happened.
+  `GET /assistant` returns `dictation: true` only when OpenAI is connected; otherwise the microphone is hidden.
+  LiveKit Inference and Vapi offer speech-to-text only inside live sessions, and Google AI's OpenAI-compatible
+  endpoint takes only wav or mp3 (browsers record webm), so they are not used for dictation yet.

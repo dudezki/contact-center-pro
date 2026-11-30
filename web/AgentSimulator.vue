@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import ChatInput from './ChatInput.vue';
 import QuickView from './QuickView.vue';
 import TestCall from './TestCall.vue';
 import Icon from './Icon.vue';
@@ -53,7 +54,7 @@ watch(() => props.open, (open) => {
 watch(() => props.revision, () => { if (!campaignSimulation.value && props.open) void load(); });
 onBeforeUnmount(() => { loadController?.abort(); simulationController?.abort(); emit('drawer', false); });
 
-type Turn = { id?: string; role: 'user' | 'assistant'; content: string };
+type Turn = { id?: string; role: 'user' | 'assistant'; content: string; partial?: boolean };
 const savedDirections = computed(() => {
   if (props.campaignDirection) return [props.campaignDirection] as const;
   const saved = view.value?.direction;
@@ -155,9 +156,10 @@ function startVoice() {
   callStartRequest.value++;
 }
 
-function addVoiceLine(line: { id: string; speaker: 'caller' | 'agent'; text: string }) {
+// Live call lines: a partial line (still being spoken) is replaced in place until its final transcript arrives.
+function addVoiceLine(line: { id: string; speaker: 'caller' | 'agent'; text: string; partial?: boolean }) {
   const index = turns.value.findIndex((turn) => turn.id === line.id);
-  const turn = { id: line.id, role: line.speaker === 'agent' ? 'assistant' as const : 'user' as const, content: line.text };
+  const turn = { id: line.id, role: line.speaker === 'agent' ? 'assistant' as const : 'user' as const, content: line.text, partial: !!line.partial };
   if (index < 0) turns.value = [...turns.value, turn];
   else turns.value = turns.value.map((current, position) => position === index ? turn : current);
   void nextTick(() => log.value?.scrollTo({ top: log.value.scrollHeight }));
@@ -229,7 +231,7 @@ watch(simDirection, () => {
                 </p>
                 <ol v-if="visibleTurns.length" class="chat-log sim-log" aria-live="polite" aria-label="Conversation transcript">
                   <li v-for="(turn, index) in visibleTurns" :key="turn.id ?? index" class="end"
-                    :class="[turn.role === 'assistant' ? 'theirs' : 'mine', { 'sim-writing': thinking && index === visibleTurns.length - 1 && turn.role === 'assistant' }]">
+                    :class="[turn.role === 'assistant' ? 'theirs' : 'mine', { 'sim-writing': thinking && index === visibleTurns.length - 1 && turn.role === 'assistant', 'sim-partial': turn.partial }]">
                     <p class="chat-bubble">{{ turn.content || (thinking && turn.role === 'assistant' ? '…' : '') }}</p>
                     <time>{{ turn.role === 'assistant' ? agentName : 'You' }}</time>
                   </li>
@@ -249,18 +251,18 @@ watch(simDirection, () => {
           </div>
 
           <template v-if="ready" #footer>
-            <form class="sim-compose" :aria-busy="thinking || voiceActive" @submit.prevent="send">
-              <label class="sr-only" for="sim-input">Your reply</label>
-              <textarea id="sim-input" v-model="draft" rows="1" maxlength="2000"
-                :placeholder="thinking ? `${agentName} is replying…` : voiceActive ? 'Finish the live call to type…' : 'Message the agent…'"
-                :disabled="thinking || dirty || voiceActive"
-                @keydown.enter.exact.prevent="send"></textarea>
-              <button v-if="visibleTurns.length && !voiceActive" class="ghost small" type="button" :disabled="thinking" @click="newConversation">New conversation</button>
-              <button class="ghost small icon-button sim-mic" type="button" :aria-label="!voiceAvailable ? 'Set up voice to talk' : voiceActive ? 'Voice call in progress' : callPhase === 'ended' ? 'Call again' : 'Talk to agent'"
-                :title="voiceAvailable ? (callPhase === 'ended' ? 'Call again' : 'Talk to agent') : 'Set up voice to talk'"
-                :disabled="thinking || dirty || voiceActive || !voiceAvailable" @click="startVoice"><Icon name="mic" /></button>
-              <button class="primary small" type="submit" :disabled="thinking || dirty || voiceActive || !draft.trim()">{{ thinking ? 'Sending…' : 'Send' }}</button>
-            </form>
+            <ChatInput v-model="draft" id="sim-input" class="sim-compose" label="Your reply" :aria-busy="thinking || voiceActive"
+              :placeholder="thinking ? `${agentName} is replying…` : voiceActive ? 'Finish the live call to type…' : 'Message the agent…'"
+              :disabled="thinking || dirty || voiceActive" :can-send="!!draft.trim()" :send-label="thinking ? 'Sending…' : 'Send'" @submit="send">
+              <template v-if="visibleTurns.length && !voiceActive" #before>
+                <button class="ghost cc-attach" type="button" :disabled="thinking" aria-label="New conversation" data-tip="New conversation" @click="newConversation"><Icon name="plus" /></button>
+              </template>
+              <template #actions>
+                <button class="ghost cc-attach sim-mic" type="button" :aria-label="!voiceAvailable ? 'Set up voice to talk' : voiceActive ? 'Voice call in progress' : callPhase === 'ended' ? 'Call again' : 'Talk to agent'"
+                  :data-tip="voiceAvailable ? (callPhase === 'ended' ? 'Call again' : 'Talk to agent') : 'Set up voice to talk'"
+                  :disabled="thinking || dirty || voiceActive || !voiceAvailable" @click="startVoice"><Icon name="mic" /></button>
+              </template>
+            </ChatInput>
           </template>
         </QuickView>
       </div>

@@ -25,6 +25,11 @@ try {
   page.on('pageerror', (error) => failures.push(error.message));
   await page.goto(origin + '/');
   assert.equal(await page.getByRole('alert').count(), 0);
+  // The product logo and favicon load (web/BrandLogo.vue, index.html), as hashed assets the server serves.
+  await page.locator('.brand-logo img').first().waitFor();
+  assert.deepEqual(await page.evaluate(() => [...document.images].filter((img) => img.complete && !img.naturalWidth).map((img) => img.src)), [], 'no broken images');
+  const favicon = await page.evaluate(() => document.querySelector('link[rel="icon"]')?.getAttribute('href'));
+  assert.ok(favicon && (await fetch(origin + favicon)).headers.get('content-type') === 'image/png', 'the favicon is served as a PNG');
   await page.getByRole('button', { name: 'Choose a demo account' }).click();
   await page.getByRole('option', { name: /beacon-admin/ }).waitFor();
   await page.keyboard.press('ArrowDown');
@@ -336,7 +341,7 @@ try {
   await ai.getByLabel('Agent name').waitFor();
   assert.equal(await ai.getByLabel('Agent name').inputValue(), 'Campaign analyst');
   assert.match(ai.url(), /\/agents\/campaign-analyst$/);
-  await ai.getByRole('tab', { name: 'Assistant' }).waitFor();
+  await ai.getByRole('tab', { name: 'General' }).waitFor();
   await ai.getByRole('button', { name: /Chat Adapter/ }).click();
   const chatAdapter = ai.getByRole('dialog', { name: 'Chat Adapter' });
   await chatAdapter.getByRole('heading', { name: 'Model route' }).waitFor();
@@ -345,10 +350,22 @@ try {
   await chatAdapter.waitFor({ state: 'hidden' });
   await ai.getByRole('button', { name: /Voice Adapter/ }).click();
   const voiceAdapter = ai.getByRole('dialog', { name: 'Voice Adapter' });
+  // Drawer content keeps the shared drawer's inset: nothing touches the panel's edges.
+  await voiceAdapter.getByRole('combobox', { name: 'Voice integration' }).waitFor();
+  const inset = await voiceAdapter.evaluate((panel) => {
+    const box = panel.getBoundingClientRect();
+    const field = panel.querySelector('.side-panel-body input, .side-panel-body button')!.getBoundingClientRect();
+    return { left: field.left - box.left, right: box.right - field.right };
+  });
+  assert.ok(inset.left >= 16 && inset.right >= 16, `drawer content needs padding, got ${JSON.stringify(inset)}`);
   await voiceAdapter.getByRole('combobox', { name: 'Voice integration' }).click();
-  await voiceAdapter.getByRole('option', { name: /Vapi/ }).waitFor();
+  await ai.getByRole('option', { name: /Vapi/ }).waitFor();
+  // Escape closes the dropdown only; the drawer (the shared QuickView) stays open until closed.
   await ai.keyboard.press('Escape');
-  await voiceAdapter.getByRole('button', { name: 'Close adapter settings' }).click();
+  await ai.getByRole('option', { name: /Vapi/ }).waitFor({ state: 'hidden' });
+  assert.ok(await voiceAdapter.isVisible(), 'Escape on an open dropdown must not close the drawer');
+  await voiceAdapter.getByRole('button', { name: 'Close panel' }).click();
+  await voiceAdapter.waitFor({ state: 'hidden' });
   await ai.getByRole('heading', { name: 'System prompt' }).waitFor();
   await ai.getByRole('heading', { name: 'Knowledge and memory' }).waitFor();
   const configOrder = await ai.locator('.assistant-adapters, .agent-system-prompt, .agent-core')
@@ -380,7 +397,7 @@ try {
   await ai.getByRole('option', { name: /Inbound/ }).click();
   await ai.getByRole('button', { name: 'Save voice profile' }).click();
   await ai.getByText('Voice profile saved. New calls and simulations use it.').waitFor();
-  await voiceAdapter.getByRole('button', { name: 'Close adapter settings' }).click();
+  await voiceAdapter.getByRole('button', { name: 'Close panel' }).click();
   await ai.getByRole('tab', { name: /^Logs/ }).click();
   await ai.getByRole('button', { name: 'Simulate' }).click();
   const unifiedSim = ai.getByRole('dialog', { name: /LiveKit simulation/ });
@@ -414,7 +431,7 @@ try {
   if (shots) { await ai.waitForTimeout(400); await ai.screenshot({ path: shots + '/agent-profile.png' }); }
   // On a phone the simulation drawer fills the screen.
   await ai.setViewportSize({ width: 390, height: 844 });
-  await ai.getByRole('tab', { name: 'Assistant' }).click();
+  await ai.getByRole('tab', { name: 'General' }).click();
   await ai.locator('.agent-system-prompt').waitFor();
   assert.ok(await ai.evaluate(() => document.documentElement.scrollWidth <= 390),
     'the in-place assistant profile should not scroll horizontally on a phone');
@@ -427,7 +444,7 @@ try {
   await sim.waitFor({ state: 'hidden' });
   assert.equal(await sim.count(), 0);
   await ai.setViewportSize({ width: 1440, height: 900 });
-  await ai.getByRole('tab', { name: 'Assistant' }).click();
+  await ai.getByRole('tab', { name: 'General' }).click();
   const instructions = ai.getByRole('textbox', { name: 'System prompt' });
   await instructions.waitFor();
   await ai.getByRole('button', { name: 'Save changes' }).waitFor();
@@ -461,6 +478,20 @@ try {
   await ai.reload();
   await ai.getByLabel('Agent name').waitFor();
   assert.equal(await ai.getByLabel('Agent name').inputValue(), 'Campaign analyst');
+  // The agent's Logs tab and Settings, System Logs read the one unified log: setup changes made above are event runs.
+  await ai.getByRole('tab', { name: /^Logs/ }).click();
+  await ai.locator('.run-log > li').first().waitFor();
+  await ai.goto(ai.url().replace(/\/agents\/[^/]+$/, '/system-logs'));
+  await ai.getByRole('heading', { name: 'System Logs', level: 1 }).waitFor();
+  await ai.locator('.run-log > li').first().waitFor();
+  await ai.getByRole('combobox', { name: 'Type' }).click();
+  await ai.getByRole('option', { name: /Platform events/ }).click();
+  await ai.locator('.run-log > li.run-event').first().waitFor();
+  assert.equal(await ai.locator('.run-log > li:not(.run-event)').count(), 0, 'the type filter keeps only platform events');
+  await ai.locator('.run-log .run-row').first().click();
+  await ai.locator('.run-log .run-detail').first().getByText('Trace').waitFor();
+  if (shots) { await ai.waitForTimeout(300); await ai.screenshot({ path: shots + '/system-logs.png' }); }
+  assert.ok(await ai.evaluate(() => document.documentElement.scrollWidth <= 1440));
   await aiContext.close();
   const aiPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', isMobile: true, hasTouch: true });
   const aiAgent = await aiPhone.newPage();
@@ -579,6 +610,14 @@ try {
   await settings.getByRole('heading', { name: 'Telephony' }).waitFor();
   assert.equal(await settings.getByRole('heading', { name: 'Command Center assistant' }).count(), 0);
   if (process.env.CHECK_SHOTS) await settings.screenshot({ path: process.env.CHECK_SHOTS + '/integrations-telephony.png' });
+  // Voice call settings live in each voice service's own drawer, not in a block under the list.
+  assert.equal(await settings.getByRole('heading', { name: 'Voice calls' }).count(), 0, 'no Voice calls block on the Telephony page');
+  await settings.getByRole('button', { name: /^(Set up|Edit) LiveKit$/ }).click();
+  const liveKitDrawer = settings.getByRole('dialog', { name: 'LiveKit' });
+  await liveKitDrawer.getByRole('heading', { name: 'Voice calls' }).waitFor();
+  await liveKitDrawer.getByLabel(/SIP outbound trunk/).waitFor();
+  await liveKitDrawer.getByRole('button', { name: 'Close panel' }).click();
+  await liveKitDrawer.waitFor({ state: 'hidden' });
   await settings.reload();
   await settings.getByRole('heading', { name: 'Telephony' }).waitFor();
   await categories.getByRole('link', { name: 'Webhooks' }).click();
