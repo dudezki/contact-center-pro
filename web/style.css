@@ -1705,3 +1705,8 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .add-shift { display: inline-grid; place-items: center; width: 22px; height: 22px; border: 1px dashed var(--line); border-radius: 5px; background: none; color: var(--muted); cursor: pointer; opacity: .55; }
 .add-shift:hover, .add-shift:focus-visible { opacity: 1; color: var(--signal); border-color: var(--signal); }
 .add-shift .icon { width: 14px; height: 14px; }
+/* A day that already has a shift shows its add button on hover or keyboard focus, so rows stay one chip tall. */
+@media (hover: hover) {
+  .shift-cell:has(.shift-kind) .add-shift { display: none; }
+  .shift-cell:hover .add-shift, .shift-cell:focus-within .add-shift { display: inline-grid; }
+}

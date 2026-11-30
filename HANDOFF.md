@@ -17,7 +17,7 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 
 - Vue 3 + Vite + Tailwind (`web/`), no Pinia: state lives in components and `web/api.ts`. No native `<select>`: use `web/UiSelect.vue`.
 - Node 24 TypeScript API run directly by node (`server/*.ts`, no build step on the server). `server/app.ts` is the router; `server/vercel.ts` wraps it for Vercel.
-- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **024**.
+- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **026** (024 Finance and contact field changes, 025 HR).
 - Voice worker: `agent/` (LiveKit Agents for Node, its own package and Dockerfile).
 
 ## Architecture
@@ -30,6 +30,7 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 - **AI Layer vs Telephony (Lucky's rule).** The AI Layer (`/workspaces/:id/agents`, `server/agents.ts`, docs/13) holds *the agents*: Gatekeeper choice (`web/VoiceGatekeeper.vue`), each agent's voice profile (`cc.voice-agent/v1`, `server/voice-profile.ts`, `web/AgentVoice.vue`) and its simulator (`web/AgentSimulator.vue`). Settings → Integrations → Telephony holds *the capabilities they use*: voice backend, SIP outbound trunk, the "Your own LiveKit" worker setup (`web/VoiceSettings.vue`). Do not mix them. Agents never get data access of their own: their tools are the setup intersected with the caller's role and plan, run as the caller.
 - **Voice agent.** Worker API in `server/voice.ts` (bearer `VOICE_AGENT_SECRET` or a workspace's worker credential plus `X-Voice-Workspace`; HMAC start and session tokens). Outbound calls happen only inside campaigns. Bring your own LiveKit: a workspace deploys the published image `ghcr.io/dudezki/contact-center-voice-agent` (built by `.github/workflows/voice-agent-image.yml`) into its own LiveKit Cloud project. docs/15-voice-agent.md.
 - **Realtime.** Ably (`server/realtime.ts`, docs/11-live-updates.md): tenant, role and user channels with server-issued tokens; presence on `t:<tenant>:online`. Polling remains the fallback when `ABLY_API_KEY` is unset. On Vercel, the demo simulator and export worker run piggybacked on API requests.
+- **HR basics** (`server/hr.ts`, `web/Hr.vue`, docs/19-hr.md): directory, onboarding and signing, team signing, weekly schedules; `hr` role, demo sign-in `ns-hr`.
 - **Global dialer** with a credit ledger (append-only), caller IDs, international rules: `server/dialer.ts`, docs/17.
 
 ## Environment variables
