@@ -5,11 +5,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from './Icon.vue';
 import { currentTheme, toggleTheme } from './theme';
 
-const props = defineProps<{ subject: string; busy?: boolean; canProfile?: boolean; canSettings?: boolean }>();
+const props = defineProps<{ subject: string; firstName?: string | null; busy?: boolean; canProfile?: boolean; canSettings?: boolean }>();
 const emit = defineEmits<{ profile: []; settings: []; signOut: [] }>();
 
-// Identities are sign-in names such as "maya.reyes" or "atlas-admin"; the first part, capitalised, is the first name.
-const firstName = computed(() => {
+// The profile's first name when the API sends one; otherwise the first part of the sign-in name
+// ("maya.reyes" or "atlas-admin"), capitalised.
+const shownName = computed(() => {
+  if (props.firstName?.trim()) return props.firstName.trim();
   const first = props.subject.split(/[.\-_@\s]+/).find(Boolean) ?? props.subject;
   return first.charAt(0).toUpperCase() + first.slice(1);
 });
@@ -54,7 +56,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside));
   <div ref="root" class="rail-user">
     <button ref="button" type="button" class="user-trigger" aria-haspopup="menu" :aria-expanded="open" aria-controls="user-menu"
       :title="subject" @click="toggle">
-      <span class="avatar" aria-hidden="true">{{ firstName.slice(0, 1) }}</span><span class="rail-name">{{ firstName }}</span>
+      <span class="avatar" aria-hidden="true">{{ shownName.slice(0, 1) }}</span><span class="rail-name">{{ shownName }}</span>
       <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 7.5 6 4.5 9 7.5" /></svg>
     </button>
     <div v-if="open" id="user-menu" ref="list" class="user-menu" role="menu" :aria-label="subject" @keydown="onKey">

@@ -1237,7 +1237,7 @@ onBeforeUnmount(() => {
         </ul>
         <p v-else class="plan-meta">Every module is included.</p>
       </div>
-      <UserMenu v-if="person" :subject="person.subject" :busy="busy" :can-profile="!!current?.permissions.includes('members')"
+      <UserMenu v-if="person" :subject="person.subject" :first-name="person.firstName" :busy="busy" :can-profile="!!current?.permissions.includes('members')"
         :can-settings="!!current?.permissions.includes('settings')" @profile="openOwnProfile" @settings="navigate('/workspaces/' + current!.id + '/general')" @sign-out="logout" />
     </aside>
 
