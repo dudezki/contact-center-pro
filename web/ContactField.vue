@@ -5,7 +5,7 @@
 // checks the permission and validates every value again; this component only offers what it would accept.
 // Other profile pages reuse it (the HR employee profile, web/HrProfile.vue) by passing their own patchUrl and
 // historyUrl; the history endpoint answers { changes } in the same shape.
-import { nextTick, ref } from 'vue';
+import { nextTick, onBeforeUnmount, ref, useId } from 'vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type ContactField, type ContactFieldChange } from './api';
@@ -35,35 +35,87 @@ const emit = defineEmits<{ saved: [field: FieldDef['field'], value: unknown] }>(
 const patchTo = () => props.patchUrl ?? `/api/tenants/${props.tenant}/contacts/${props.personId}`;
 const historyFrom = () => props.historyUrl ?? `/api/tenants/${props.tenant}/contacts/${props.personId}/history`;
 
-const editing = ref(false);
-const confirming = ref(false);
+// Edit and clear open in a popover anchored to the field (a bottom sheet on phones), so nothing underneath moves.
+// It is a small modal dialog: focus stays inside, Enter saves, Escape or a click outside cancels, and focus goes
+// back to the button that opened it.
+const uid = useId();
+const mode = ref<'edit' | 'clear' | null>(null);
 const value = ref('');
 const busy = ref(false);
 const problem = ref('');
 const historyOpen = ref(false);
 const history = ref<ContactFieldChange[]>();
 const historyProblem = ref('');
+const root = ref<HTMLElement>();
+const pop = ref<HTMLElement>();
 const input = ref<HTMLInputElement>();
 const editButton = ref<HTMLButtonElement>();
+const clearButton = ref<HTMLButtonElement>();
+const place = ref<Record<string, string>>({});
 const shown = (raw: string | null) => raw === null ? 'empty' : props.def.format ? props.def.format(raw) : raw;
+const width = 320;
 
-function startEdit() {
-  confirming.value = false; problem.value = '';
+function reposition() {
+  const box = root.value?.querySelector('dd')?.getBoundingClientRect() ?? root.value?.getBoundingClientRect();
+  if (!box) return;
+  // Phones get a bottom sheet, placed by CSS.
+  if (matchMedia('(max-width: 560px)').matches) { place.value = {}; return; }
+  const left = Math.min(Math.max(8, box.left - 12), innerWidth - width - 8);
+  const height = pop.value?.offsetHeight ?? 190;
+  // Below the field when it fits, otherwise above it.
+  place.value = box.bottom + 8 + height <= innerHeight - 8
+    ? { left: `${left}px`, top: `${box.bottom + 8}px` }
+    : { left: `${left}px`, top: `${Math.max(8, box.top - height - 8)}px` };
+}
+function listen(on: boolean) {
+  const method = on ? addEventListener : removeEventListener;
+  method('scroll', reposition, true); method('resize', reposition);
+  (on ? document.addEventListener : document.removeEventListener).call(document, 'pointerdown', outside, true);
+}
+function openPop(next: 'edit' | 'clear') {
+  problem.value = '';
   value.value = props.def.raw ?? '';
-  editing.value = true;
-  void nextTick(() => { input.value?.focus(); input.value?.select(); });
+  mode.value = next;
+  reposition(); listen(true);
+  void nextTick(() => {
+    reposition();
+    if (next === 'edit') {
+      if (input.value) { input.value.focus(); input.value.select(); }
+      else pop.value?.querySelector<HTMLElement>('.ui-select')?.focus();
+    } else pop.value?.querySelector<HTMLElement>('.danger-fill')?.focus();
+  });
 }
-function stopEdit() {
-  editing.value = false; problem.value = '';
-  void nextTick(() => editButton.value?.focus());
+function closePop() {
+  if (!mode.value) return;
+  const back = mode.value === 'clear' ? clearButton.value ?? editButton.value : editButton.value;
+  mode.value = null; problem.value = ''; listen(false);
+  void nextTick(() => back?.focus());
 }
+onBeforeUnmount(() => listen(false));
+// A select's option list opens in its own layer on <body>; choosing from it is not a click outside.
+function outside(event: Event) {
+  const target = event.target as Element;
+  if (pop.value?.contains(target) || target.closest?.('.ui-select-list')) return;
+  if (busy.value) return;
+  closePop();
+}
+function trap(event: KeyboardEvent) {
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePop(); return; }
+  if (event.key !== 'Tab' || !pop.value) return;
+  const focusable = [...pop.value.querySelectorAll<HTMLElement>('input, button:not(:disabled), [tabindex="0"]')];
+  const first = focusable[0], last = focusable.at(-1);
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+}
+
 async function send(next: unknown) {
   if (busy.value) return;
   busy.value = true; problem.value = '';
   try {
     const payload = props.def.field === 'do_not_call' ? next === 'true' : next;
     await api(patchTo(), 'PATCH', { [props.def.key]: payload });
-    editing.value = false; confirming.value = false;
+    busy.value = false;
+    closePop();
     if (historyOpen.value) void loadHistory();
     emit('saved', props.def.field, payload);
   } catch (reason) {
@@ -72,11 +124,11 @@ async function send(next: unknown) {
 }
 function save() {
   const next = value.value.trim();
-  if (next === (props.def.raw ?? '')) { stopEdit(); return; }
+  if (next === (props.def.raw ?? '')) { closePop(); return; }
+  // The browser's own check for email, URL and date boxes, so obvious typos never reach the server.
+  if (input.value && !input.value.checkValidity()) { problem.value = input.value.validationMessage; return; }
+  if (!next && !props.def.clearable) { problem.value = `${props.def.label} can’t be empty.`; return; }
   void send(next || null);
-}
-function onKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') { event.preventDefault(); stopEdit(); }
 }
 
 async function loadHistory() {
@@ -95,37 +147,21 @@ function toggleHistory() {
 </script>
 
 <template>
-  <div class="prop" :class="{ 'prop-open': editing || confirming || historyOpen }">
+  <div ref="root" class="prop" :class="{ 'prop-open': mode || historyOpen }">
     <dt>{{ def.label }}</dt>
     <dd>
-      <div v-if="!editing" class="prop-line">
+      <div class="prop-line">
         <span class="prop-value" :class="{ mono: def.mono && def.raw !== null, muted: def.raw === null && canEdit }">
           <a v-if="def.href" :href="def.href" target="_blank" rel="noopener noreferrer">{{ def.display }}</a><template v-else>{{ def.display }}</template></span>
         <span v-if="canEdit" class="prop-actions">
-          <button ref="editButton" type="button" class="prop-action" :aria-label="'Edit ' + def.label.toLowerCase()" data-tip="Edit" @click="startEdit"><Icon name="edit" /></button>
-          <button v-if="def.clearable && def.raw !== null" type="button" class="prop-action" :aria-label="'Clear ' + def.label.toLowerCase()" data-tip="Clear"
-            :aria-expanded="confirming" @click="confirming = !confirming; problem = ''"><Icon name="close" /></button>
+          <button ref="editButton" type="button" class="prop-action" :aria-label="'Edit ' + def.label.toLowerCase()" data-tip="Edit"
+            aria-haspopup="dialog" :aria-expanded="mode === 'edit'" @click="mode === 'edit' ? closePop() : openPop('edit')"><Icon name="edit" /></button>
+          <button v-if="def.clearable && def.raw !== null" ref="clearButton" type="button" class="prop-action" :aria-label="'Clear ' + def.label.toLowerCase()" data-tip="Clear"
+            aria-haspopup="dialog" :aria-expanded="mode === 'clear'" @click="mode === 'clear' ? closePop() : openPop('clear')"><Icon name="close" /></button>
           <button type="button" class="prop-action" :aria-label="'Change history of ' + def.label.toLowerCase()" data-tip="History"
             :aria-expanded="historyOpen" @click="toggleHistory"><Icon name="history" /></button>
         </span>
       </div>
-      <form v-else class="prop-edit" @submit.prevent="save" @keydown="onKey">
-        <UiSelect v-if="def.input === 'select'" v-model="value" :options="def.options ?? []" :label="def.label" />
-        <input v-else ref="input" v-model="value" :type="def.input ?? 'text'" :maxlength="def.max" :placeholder="def.placeholder" :aria-label="def.label"
-          :inputmode="def.input === 'tel' ? 'tel' : undefined" :autocomplete="'off'" />
-        <span class="prop-edit-actions">
-          <button class="primary small" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
-          <button class="ghost small" type="button" :disabled="busy" @click="stopEdit">Cancel</button>
-        </span>
-      </form>
-      <div v-if="confirming && !editing" class="prop-confirm" role="group" :aria-label="'Clear ' + def.label.toLowerCase()">
-        <span>Clear {{ def.label.toLowerCase() }}? The old value stays in its history.</span>
-        <span class="prop-edit-actions">
-          <button class="danger-fill small" type="button" :disabled="busy" @click="send(null)">{{ busy ? 'Clearing…' : 'Clear' }}</button>
-          <button class="ghost small" type="button" :disabled="busy" @click="confirming = false">Cancel</button>
-        </span>
-      </div>
-      <p v-if="problem" class="alert prop-problem" role="alert">{{ problem }}</p>
       <div v-if="historyOpen" class="prop-history">
         <p v-if="historyProblem" class="alert prop-problem" role="alert">{{ historyProblem }} <button class="ghost small" type="button" @click="loadHistory">Retry</button></p>
         <p v-else-if="!history" class="hint" role="status">Loading history…</p>
@@ -140,4 +176,33 @@ function toggleHistory() {
       </div>
     </dd>
   </div>
+  <Teleport to="body">
+    <Transition name="field-pop">
+      <div v-if="mode" class="field-pop-layer">
+        <div ref="pop" class="field-pop" :style="place" role="dialog" aria-modal="true" :aria-labelledby="uid + '-title'" @keydown="trap">
+          <form v-if="mode === 'edit'" novalidate @submit.prevent="save">
+            <p :id="uid + '-title'" class="field-pop-title">{{ def.label }}</p>
+            <UiSelect v-if="def.input === 'select'" v-model="value" :options="def.options ?? []" :label="def.label" />
+            <input v-else ref="input" v-model="value" class="field-pop-input" :class="{ invalid: problem }" :type="def.input ?? 'text'" :maxlength="def.max"
+              :placeholder="def.placeholder ?? (def.clearable ? 'Empty' : '')" :aria-label="def.label" :aria-invalid="!!problem" :aria-describedby="uid + '-msg'"
+              :inputmode="def.input === 'tel' ? 'tel' : undefined" autocomplete="off" @input="problem = ''" />
+            <p :id="uid + '-msg'" class="field-pop-msg" :class="{ error: problem }" aria-live="polite">{{ problem || (def.input === 'select' ? '' : 'Enter to save · Esc to cancel') }}</p>
+            <div class="field-pop-actions">
+              <button class="ghost small" type="button" :disabled="busy" @click="closePop">Cancel</button>
+              <button class="primary small" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
+            </div>
+          </form>
+          <div v-else>
+            <p :id="uid + '-title'" class="field-pop-title">Clear {{ def.label.toLowerCase() }}?</p>
+            <p class="field-pop-text">“{{ def.display }}” is removed. The old value stays in this field’s history.</p>
+            <p :id="uid + '-msg'" class="field-pop-msg error" aria-live="polite">{{ problem }}</p>
+            <div class="field-pop-actions">
+              <button class="ghost small" type="button" :disabled="busy" @click="closePop">Cancel</button>
+              <button class="danger-fill small" type="button" :disabled="busy" @click="send(null)">{{ busy ? 'Clearing…' : 'Clear' }}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
 </template>

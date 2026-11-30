@@ -1207,10 +1207,38 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 @media (hover: none) { .prop-action::after { display: none; } }
 @media (pointer: coarse) { .prop-action { width: 36px; height: 36px; min-height: 36px; } }
 @media (prefers-reduced-motion: reduce) { .prop-actions, .prop-action::after { transition: none; } }
-.prop-edit { display: grid; gap: 6px; margin-top: 2px; }
-.prop-edit input { width: 100%; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); font: inherit; font-weight: 500; }
-.prop-edit-actions { display: flex; gap: 6px; }
-.prop-confirm { display: grid; gap: 6px; margin-top: 6px; padding: 8px 10px; border-radius: var(--radius); background: var(--sunk); font-size: 13px; font-weight: 500; }
+/* Field edit and clear popover (web/ContactField.vue): anchored under the field, a bottom sheet on phones. */
+.field-pop-layer { position: fixed; inset: 0; z-index: 55; pointer-events: none; }
+.field-pop { position: fixed; width: 320px; max-width: calc(100vw - 16px); padding: 14px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface); color: var(--ink); pointer-events: auto; transform-origin: top left;
+  box-shadow: 0 18px 44px rgba(18,20,23,.18), 0 3px 10px rgba(18,20,23,.08); }
+.field-pop form, .field-pop > div { display: grid; gap: 8px; }
+.field-pop-title { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.field-pop-text { margin: 0; font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.field-pop-input { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: var(--surface); color: var(--ink); font: inherit; font-weight: 500; }
+.field-pop-input:focus-visible { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent); }
+.field-pop-input.invalid { border-color: var(--signal); }
+.field-pop-msg { min-height: 16px; margin: 0; font-size: 12px; color: var(--muted); }
+.field-pop-msg.error { color: var(--signal); }
+.field-pop-msg:empty { min-height: 0; }
+.field-pop-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.field-pop-enter-active { transition: opacity .14s ease-out; }
+.field-pop-enter-active .field-pop { transition: opacity .14s ease-out, transform .14s cubic-bezier(.2,.8,.3,1); }
+.field-pop-leave-active { transition: opacity .1s ease-in; }
+.field-pop-leave-active .field-pop { transition: opacity .1s ease-in, transform .1s ease-in; }
+.field-pop-enter-from .field-pop, .field-pop-leave-to .field-pop { opacity: 0; transform: translateY(-4px) scale(.97); }
+@media (max-width: 560px) {
+  .field-pop-layer { pointer-events: auto; background: rgba(18,20,23,.32); }
+  .field-pop { inset: auto 0 0 0; width: auto; max-width: none; padding: 18px 16px calc(16px + env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; border-width: 1px 0 0; }
+  .field-pop-input { min-height: 44px; font-size: 16px; }
+  .field-pop-actions button { flex: 1; min-height: 44px; }
+  .field-pop-enter-from .field-pop, .field-pop-leave-to .field-pop { transform: translateY(24px); }
+  .field-pop-enter-from, .field-pop-leave-to { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .field-pop-enter-active, .field-pop-leave-active, .field-pop-enter-active .field-pop, .field-pop-leave-active .field-pop { transition: none; }
+}
 .prop-problem { margin: 6px 0 0; font-size: 13px; font-weight: 500; }
 .prop-history { margin-top: 6px; font-size: 12.5px; font-weight: 500; }
 .prop-history .hint { margin: 0; }
