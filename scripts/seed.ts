@@ -4,6 +4,7 @@ import pg from 'pg';
 import { maskSql } from '../server/crm.ts';
 import { seedDataHub } from './seed-data-hub.ts';
 import { seedAiAgents } from './seed-ai-agents.ts';
+import { seedHr } from './seed-hr.ts';
 
 const identities = ['jordan', 'atlas-agent', 'atlas-admin', 'beacon-admin', 'provisioner', 'subscription-admin', 'platform-admin', 'invitee',
   'ns-admin', 'ns-manager', 'ns-quality', 'ns-agent'];
@@ -280,6 +281,7 @@ try {
   }
   await seedDataHub(db);
   await seedAiAgents(db);
+  credentials.push(...(await seedHr(db)).credentials);
   await db.query('SELECT dashboard.link_quality_demo_recording()');
   await db.query('COMMIT');
   console.log(JSON.stringify(credentials, null, 2));
