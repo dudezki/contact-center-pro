@@ -109,11 +109,11 @@ export async function updateEmployee(db: Client, tenant: string, actor: Actor, i
     [tenant, id, name || nameFrom(member.subject)]);
   const { rows: [row] } = await db.query(`UPDATE dashboard.hr_employees SET
       full_name = coalesce($3, full_name), title = coalesce($4, title), department = coalesce($5, department),
-      employment = coalesce($6, employment), status = coalesce($7, status), location = coalesce($8, location),
+      employment = coalesce($6, employment), location = coalesce($8, location),
       start_date = CASE WHEN $9::boolean THEN $10::date ELSE start_date END,
       onboarding = CASE WHEN $13::boolean THEN array(SELECT DISTINCT unnest(coalesce($11::text[], onboarding) || ARRAY['contract'])) ELSE coalesce($11::text[], onboarding) END,
       signed_at = CASE WHEN $13::boolean THEN coalesce(signed_at, now()) ELSE signed_at END,
-      status = CASE WHEN $12::boolean AND status = 'onboarding' THEN 'active' ELSE coalesce($7, status) END,
+      status = CASE WHEN $12::boolean AND $7::text IS NULL AND status = 'onboarding' THEN 'active' ELSE coalesce($7, status) END,
       updated_at = now()
     WHERE tenant_id = $1 AND user_id = $2 RETURNING user_id`,
     [tenant, id, name || null, title ?? null, department ?? null, body.employment ?? null, body.status ?? null, location ?? null,
@@ -138,7 +138,7 @@ export async function saveTeam(db: Client, tenant: string, actor: Actor, id: str
     if (existing) reject(409, 'team_exists');
     team = (await db.query('INSERT INTO dashboard.teams (tenant_id, name) VALUES ($1, $2) RETURNING id', [tenant, name])).rows[0].id as string;
   } else {
-    const { rowCount } = await db.query('SELECT 1 FROM dashboard.teams WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenant, team]);
+    const { rowCount } = await db.query('SELECT 1 FROM dashboard.teams WHERE tenant_id = $1 AND id = $2', [tenant, team]);
     if (!rowCount) reject(404, 'team_not_found');
     await db.query('DELETE FROM dashboard.team_members WHERE tenant_id = $1 AND team_id = $2 AND NOT (user_id = ANY($3::uuid[]))', [tenant, team, memberIds]);
   }
