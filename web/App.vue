@@ -25,6 +25,7 @@ import PlatformUsage from './PlatformUsage.vue';
 import NotificationBell from './NotificationBell.vue';
 import Dialer from './Dialer.vue';
 import DialerAdmin from './DialerAdmin.vue';
+import Finance from './Finance.vue';
 import { channel, connect, disconnect, isLive, listen, live, onResume, projectFloor, reauthorize, shareFloor, startPulse, stopPulse } from './realtime';
 import { follow, unfollow } from './notifications';
 import Messages from './Messages.vue';
@@ -130,7 +131,7 @@ const invitationToken = ref('');
 const bootstrapId = ref('');
 // The CRM module opens three pages; every other module is one page.
 const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'] };
-const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'members', 'general', 'integrations'];
+const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'quality', 'performance', 'points', 'quotes', 'rules', 'members', 'general', 'integrations'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 const sections = computed(() => [
   // The AI Layer is on every plan: everyone sees the agents they may use, and admins set them up.
@@ -138,6 +139,8 @@ const sections = computed(() => [
   // Every member can message the people in their workspace.
   ...(current.value ? ['messages'] : []),
   ...(current.value?.modules ?? []).flatMap((module) => moduleSections[module] ?? [module]),
+  // Finance users and admins: agents' qualifying points, incentive quotes and the point rules (web/Finance.vue).
+  ...(current.value?.permissions.includes('finance') ? ['points', 'quotes', 'rules'] : []),
   ...(current.value?.permissions.includes('members') ? ['members'] : []),
   // Tenant admins configure their own workspace under Settings.
   ...(current.value?.permissions.includes('settings') ? ['general', 'integrations'] : [])
@@ -155,7 +158,7 @@ function readPage(match: RegExpExecArray | null) {
   if (section.value === 'integrations') integrationTab.value = isIntegrationTab(part) ? part : 'assistant';
   return !part || !!itemId.value || (section.value === 'integrations' && isIntegrationTab(part));
 }
-const detailSections = ['campaigns', 'contacts', 'leads', 'members', 'messages', 'agents'];
+const detailSections = ['campaigns', 'contacts', 'leads', 'members', 'messages', 'agents', 'quotes'];
 const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members', 'agents'].includes(section.value));
 const crumb = ref('');
 const settingsDrawer = ref(false);
@@ -942,10 +945,11 @@ async function recheckAccess() {
 const filter = ref<'all'|'open'|'pending'|'closed'>('all');
 const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'performance'];
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
-const sectionLabels: Record<string, string> = { command: 'Command Center', agents: 'AI Layer', calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM' };
+const sectionLabels: Record<string, string> = { command: 'Command Center', agents: 'AI Layer', calls: 'Call dashboard', performance: 'Team performance', crm: 'CRM',
+  points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
 const moduleNames: Record<string, string> = { calls: 'Call dashboard', crm: 'CRM', performance: 'Team performance', exports: 'Reports' };
-const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer'];
+const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer', 'finance'];
 const roleLabels: Record<string, string> = { quality: 'Quality analyst' };
 const roleLabel = (value: string) => roleLabels[value] ?? title(value);
 const stateLabels: Record<string, string> = {
@@ -1061,13 +1065,14 @@ const syncNarrow = () => { narrow.value = narrowQuery.matches; if (!narrow.value
 const navGroups = [
   { key: 'crm', label: 'CRM', icon: 'crm', items: ['contacts', 'prospecting', 'leads'] },
   { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'quality', 'performance'] },
+  { key: 'finance', label: 'Finance', icon: 'finance', items: ['points', 'quotes', 'rules'] },
   { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations'] }
 ];
 // Campaigns sit on their own between CRM and Operations, because a campaign spans both.
 const grouped = [...navGroups.flatMap((group) => group.items), 'campaigns'];
 const visibleGroups = computed(() => navGroups.map((group) => ({ ...group, items: group.items.filter((item) => sections.value.includes(item)) }))
   .filter((group) => group.items.length));
-const groupsOpen = ref<Record<string, boolean>>({ crm: true, operations: true, settings: true });
+const groupsOpen = ref<Record<string, boolean>>({ crm: true, operations: true, finance: true, settings: true });
 // The plan card is for the people who manage the workspace; other roles cannot change the plan.
 const showPlan = computed(() => !!current.value?.permissions.includes('members'));
 // The Command Center chat belongs to one workspace: switching workspace or person starts a fresh one.
@@ -1253,6 +1258,9 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'campaigns' && current.role === 'agent'" class="subtitle">The campaigns you work, on your own or with your team.</p>
             <p v-else-if="section === 'campaigns'" class="subtitle">Inbound numbers that queue callers, and outbound lists that AI or human agents dial in bulk.</p>
             <p v-else-if="section === 'performance'" class="subtitle">Volume, resolution, handle time and quality for every agent.</p>
+            <p v-else-if="section === 'points'" class="subtitle">Qualifying points each human agent earned in a period, and the incentive they are worth.</p>
+            <p v-else-if="section === 'quotes'" class="subtitle">Incentive quotes for human agents. Drafts can be refreshed; approved quotes are final.</p>
+            <p v-else-if="section === 'rules'" class="subtitle">How many points each kind of work earns, what a point is worth, and when an agent qualifies.</p>
           </div>
           <a v-if="section === 'overview' && sections.includes('conversations')" class="text-action" :href="'/workspaces/' + current.id + '/conversations'" @click.prevent="navigate('/workspaces/' + current.id + '/conversations')">Open inbox <Icon name="arrow" /></a>
           <div v-else-if="section === 'contacts' && crmCanManage && !creating" class="actions">
@@ -1833,6 +1841,7 @@ onBeforeUnmount(() => {
 
         <AgentPage v-else-if="profile && section === 'agents'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
         <AiLayer v-else-if="section === 'agents'" :tenant="current.id" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
+        <Finance v-else-if="section === 'points' || section === 'quotes' || section === 'rules'" :tenant="current.id" :page="section" :item="itemId" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <Integrations v-else-if="section === 'integrations'" :tenant="current.id" :tab="integrationTab" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
 
         <template v-else-if="section === 'members'">

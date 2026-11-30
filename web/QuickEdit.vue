@@ -37,7 +37,7 @@ const changed = computed(() => Object.keys(form.value).filter((key) => form.valu
 const statusOptions: SelectOption[] = ['open', 'pending', 'closed'].map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1), dot: 'ink-' + value }));
 const leadOptions: SelectOption[] = Object.entries(leadLabels).map(([value, label]) => ({ value, label, dot: 'lead-' + value }));
 const segmentOptions: SelectOption[] = Object.entries(segmentLabels).map(([value, label]) => ({ value, label }));
-const roleOptions: SelectOption[] = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer'].map((value) => ({ value, label: roleLabel(value) }));
+const roleOptions: SelectOption[] = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer', 'finance'].map((value) => ({ value, label: roleLabel(value) }));
 const callableOptions: SelectOption[] = [{ value: 'ok', label: 'Callable', dot: 'ink-closed' }, { value: 'dnc', label: 'Do not call', dot: 'ink-open' }];
 
 function start(values: Record<string, string | boolean>) {
