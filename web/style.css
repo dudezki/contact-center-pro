@@ -1765,3 +1765,6 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
   .shift-cell:has(.shift-kind) .add-shift { display: none; }
   .shift-cell:hover .add-shift, .shift-cell:focus-within .add-shift { display: inline-grid; }
 }
+/* HR profile (web/HrProfile.vue): the onboarding checklist in the About column. */
+.onboarding-steps li { padding-block: 4px; }
+.onboarding-steps .check { font-weight: 500; }

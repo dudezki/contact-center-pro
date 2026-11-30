@@ -58,6 +58,23 @@ test('HR: directory, signing, team signing and shifts, with server-side role che
   assert.ok(profile.employee.onboarding.includes('contract'));
   assert.equal(profile.employee.title, 'Care agent');
 
+  // Person details (migration 026) and the field history and notes on the profile.
+  assert.equal((await call(T + '/hr-employees/' + ana.id, hr, 'PATCH', { firstName: 'Ana', email: 'not-an-email' })).status, 400);
+  const edited = await call(T + '/hr-employees/' + ana.id, hr, 'PATCH', { lastName: 'Cruz-Reyes', phone: '+63 917 555 0100', location: null });
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  assert.deepEqual([...edited.data.changed].sort(), ['last_name', 'location', 'phone']);
+  const history = (await call(T + '/hr-history/' + ana.id, hr)).data.changes;
+  assert.ok(history.some((change: { field: string; to: string }) => change.field === 'last_name' && change.to === 'Cruz-Reyes'));
+  assert.ok(history.some((change: { field: string; to: string | null }) => change.field === 'location' && change.to === null));
+  assert.equal((await call(T + '/hr-notes/' + ana.id, hr, 'POST', { body: 'Laptop ships Monday.' })).status, 200);
+  assert.equal((await call(T + '/hr-notes/' + ana.id, manager, 'POST', { body: 'x' })).status, 403);
+  const page = (await call(T + '/hr-employees/' + ana.slug, manager)).data;
+  assert.equal(page.employee.lastName, 'Cruz-Reyes');
+  assert.ok(page.activity.some((item: { kind: string; body?: string }) => item.kind === 'note' && item.body === 'Laptop ships Monday.'));
+  assert.equal((await call(T + '/hr-history/' + ana.id, agent)).status, 403);
+  const me = (await call('/me', hr)).data;
+  assert.equal(me.firstName, 'Hana');
+
   // Team signing: sign Ana onto the night desk, then take her off again.
   const night = directory.teams.find((team: { name: string }) => team.name === 'Night desk');
   assert.ok(night);

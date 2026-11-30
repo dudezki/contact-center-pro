@@ -3,6 +3,8 @@
 // permission, sent as canManage) get three actions on it: edit in place, clear (after a confirm) and the field's
 // change history. The actions appear on hover or keyboard focus, and stay visible on touch screens. The server
 // checks the permission and validates every value again; this component only offers what it would accept.
+// Other profile pages reuse it (the HR employee profile, web/HrProfile.vue) by passing their own patchUrl and
+// historyUrl; the history endpoint answers { changes } in the same shape.
 import { nextTick, ref } from 'vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
@@ -10,14 +12,14 @@ import { api, ApiError, type ContactField, type ContactFieldChange } from './api
 import { ago, stamp } from './labels';
 
 export type FieldDef = {
-  field: ContactField;
+  field: ContactField | (string & {});
   // The key PATCH /contacts/:id takes for this field.
   key: string;
   label: string;
   // The stored value, as the edit box starts with it; null when empty.
   raw: string | null;
   display: string;
-  input?: 'text' | 'email' | 'tel' | 'url' | 'select';
+  input?: 'text' | 'email' | 'tel' | 'url' | 'date' | 'select';
   options?: SelectOption[];
   clearable?: boolean;
   max?: number;
@@ -28,8 +30,10 @@ export type FieldDef = {
   format?: (value: string) => string;
 };
 
-const props = defineProps<{ def: FieldDef; canEdit: boolean; tenant: string; personId: string }>();
-const emit = defineEmits<{ saved: [field: ContactField, value: unknown] }>();
+const props = defineProps<{ def: FieldDef; canEdit: boolean; tenant: string; personId: string; patchUrl?: string; historyUrl?: string }>();
+const emit = defineEmits<{ saved: [field: FieldDef['field'], value: unknown] }>();
+const patchTo = () => props.patchUrl ?? `/api/tenants/${props.tenant}/contacts/${props.personId}`;
+const historyFrom = () => props.historyUrl ?? `/api/tenants/${props.tenant}/contacts/${props.personId}/history`;
 
 const editing = ref(false);
 const confirming = ref(false);
@@ -58,7 +62,7 @@ async function send(next: unknown) {
   busy.value = true; problem.value = '';
   try {
     const payload = props.def.field === 'do_not_call' ? next === 'true' : next;
-    await api(`/api/tenants/${props.tenant}/contacts/${props.personId}`, 'PATCH', { [props.def.key]: payload });
+    await api(patchTo(), 'PATCH', { [props.def.key]: payload });
     editing.value = false; confirming.value = false;
     if (historyOpen.value) void loadHistory();
     emit('saved', props.def.field, payload);
@@ -78,7 +82,7 @@ function onKey(event: KeyboardEvent) {
 async function loadHistory() {
   historyProblem.value = '';
   try {
-    const { changes } = await api<{ changes: ContactFieldChange[] }>(`/api/tenants/${props.tenant}/contacts/${props.personId}/history`);
+    const { changes } = await api<{ changes: ContactFieldChange[] }>(historyFrom());
     history.value = changes.filter((change) => change.field === props.def.field);
   } catch (reason) {
     historyProblem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';

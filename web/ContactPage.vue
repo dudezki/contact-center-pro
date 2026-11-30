@@ -87,7 +87,7 @@ const aboutFields = computed<FieldDef[]>(() => {
     display: person.linkedinUrl?.replace(/^https:\/\/(www\.)?linkedin\.com/, '') ?? empty.value }));
   return fields;
 });
-function fieldSaved(field: FieldKey, value: unknown) {
+function fieldSaved(field: FieldDef['field'], value: unknown) {
   notice.value = field === 'do_not_call' ? (value ? 'Marked do not call. They leave every campaign that has not reached them.' : 'They can be called again.') : '';
   void load();
 }
