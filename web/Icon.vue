@@ -25,6 +25,7 @@ const paths: Record<string, string> = {
   campaigns: 'M4 10v4h3l6 4V6l-6 4zM16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11',
   quality: 'M12 3.5l2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.6-4.8 2.6.9-5.4-3.9-3.8 5.4-.8z',
   performance: 'M4 17l5-5 4 3 7-8M15 7h5v5',
+  finance: 'M4 6.5h16v11H4zM12 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM7 9.5v.01M17 14.5v.01',
   inbound: 'M17 7 7 17m0 0h7m-7 0v-7',
   outbound: 'M7 17 17 7m0 0h-7m7 0v7',
   ai: 'M7 8h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM12 4v4M9.5 13h.01M14.5 13h.01',
