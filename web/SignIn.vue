@@ -20,6 +20,7 @@ const groups: { label: string; accounts: Account[] }[] = [
     { user: 'ns-manager', position: 'Manager', tenant: 'Northstar' },
     { user: 'ns-quality', position: 'Quality analyst', tenant: 'Northstar' },
     { user: 'ns-agent', position: 'Call agent', tenant: 'Northstar' },
+    { user: 'ns-hr', position: 'HR', tenant: 'Northstar' },
     { user: 'ns-admin', position: 'Administrator', tenant: 'Northstar' }
   ] },
   { label: 'Platform staff', accounts: [

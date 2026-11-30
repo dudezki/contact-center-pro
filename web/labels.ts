@@ -7,7 +7,7 @@ export const leadSources: Record<string, string> = { outbound_campaign: 'Outboun
 export const campaignLabels: Record<string, string> = { draft: 'Draft', active: 'Running', paused: 'Paused', completed: 'Completed' };
 export const enrichmentLabels: Record<EnrichmentField, string> = { email: 'Email', company: 'Company', title: 'Job title', location: 'Location',
   industry: 'Industry', company_size: 'Company size', linkedin_url: 'LinkedIn', website: 'Website' };
-export const roleLabel = (role: string) => role === 'quality' ? 'Quality analyst' : role ? role[0].toUpperCase() + role.slice(1) : '';
+export const roleLabel = (role: string) => role === 'quality' ? 'Quality analyst' : role === 'hr' ? 'HR' : role ? role[0].toUpperCase() + role.slice(1) : '';
 
 export const stamp = (value: string | null | undefined) =>
   value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '–';
