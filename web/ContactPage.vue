@@ -30,7 +30,6 @@ let controller = new AbortController();
 
 const base = () => `/api/tenants/${props.tenant}`;
 const page = (section: string, slug = '') => `/workspaces/${props.tenant}/${section}${slug ? '/' + slug : ''}`;
-const callableOptions: SelectOption[] = [{ value: 'ok', label: 'Callable', dot: 'ink-closed' }, { value: 'dnc', label: 'Do not call', dot: 'ink-open' }];
 const contactStatus: Record<string, string> = { pending: 'To dial', dialing: 'Dialing', connected: 'Reached', no_answer: 'No answer', skipped: 'Do not call' };
 const sourceLabels: Record<string, string> = { manual: 'Added by hand', import: 'Import', inbound_call: 'Inbound call', referral: 'Referral' };
 const callStatus: Record<string, string> = { queued: 'Waiting', ringing: 'Ringing', active: 'Live', hold: 'On hold', wrap_up: 'Wrap-up', ended: 'Ended', abandoned: 'Abandoned' };
@@ -137,11 +136,6 @@ async function act(work: () => Promise<string>) {
   catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
   finally { busy.value = false; }
 }
-const setCallable = (value: string) => act(async () => {
-  const doNotCall = value === 'dnc';
-  await api(`${base()}/contacts/${data.value!.person.id}`, 'PATCH', { doNotCall });
-  return doNotCall ? 'Marked do not call. They leave every campaign that has not reached them.' : 'They can be called again.';
-});
 const makeLead = () => act(async () => {
   await api(`${base()}/leads`, 'POST', { personId: data.value!.person.id });
   return `${data.value!.person.name} is now a lead.`;
@@ -202,9 +196,6 @@ onBeforeUnmount(() => controller.abort());
         <button v-if="data.canManage" class="ghost" type="button" @click="emit('edit', { kind: 'contact', slug: data.person.slug })"><Icon name="edit" />Edit</button>
         <button v-if="data.canManage" class="ghost" type="button" @click="emit('enrich', [{ id: data.person.id, name: data.person.name }])"><Icon name="enrich" />Enrich</button>
         <button v-if="data.canManage && !data.person.doNotCall && !data.leads.some((lead) => openLead(lead.status))" class="ghost" type="button" :disabled="busy" @click="makeLead">Make lead</button>
-        <span v-if="data.canManage" class="head-select with-dot" :class="data.person.doNotCall ? 'ink-open' : 'ink-closed'">
-          <UiSelect :model-value="data.person.doNotCall ? 'dnc' : 'ok'" :options="callableOptions" :disabled="busy" label="Calling preference" @change="setCallable" /></span>
-        <span v-else class="status" :class="data.person.doNotCall ? 'lead-lost' : 'lead-qualified'">{{ data.person.doNotCall ? 'Do not call' : 'Callable' }}</span>
       </div>
     </header>
 

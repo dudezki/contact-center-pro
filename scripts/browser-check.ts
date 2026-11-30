@@ -59,8 +59,12 @@ try {
   });
   await page.getByRole('link', { name: 'Conversations' }).click();
   await delayStarted;
-  await page.getByRole('combobox', { name: 'Switch workspace' }).click();
-  await page.getByRole('option', { name: /Atlas Support/ }).click();
+  // Workspaces are switched from the user menu: left-aligned items, the current workspace checked.
+  await page.locator('.user-trigger').click();
+  const atlas = page.getByRole('menuitemradio', { name: /Atlas Support/ });
+  assert.equal(await page.locator('#user-menu [role="menuitemradio"][aria-checked="true"]').count(), 1, 'the current workspace is checked');
+  assert.match(await atlas.evaluate((element) => getComputedStyle(element).justifyContent), /start/, 'menu items are left-aligned');
+  await atlas.click();
   await page.getByText('Agent · Starter').waitFor();
   releaseResponse();
   assert.equal(await page.getByText('Old tenant response').count(), 0);

@@ -1218,15 +1218,8 @@ onBeforeUnmount(() => {
       :role="narrow ? 'dialog' : undefined" :aria-modal="narrow && drawerOpen ? 'true' : undefined" :aria-label="narrow ? 'Menu' : undefined">
       <button v-if="narrow" type="button" class="ghost icon-button drawer-close" aria-label="Close menu" @click="closeDrawer()"><Icon name="close" /></button>
       <a class="wordmark rail-brand" href="/?choose=1" aria-label="Contact Center Pro, choose a workspace" @click.prevent="navigate('/?choose=1')"><BrandLogo /></a>
-      <div v-if="current" class="switcher">
-        <UiSelect variant="switcher" label="Switch workspace" :model-value="current.id" :options="workspaceOptions"
-          @change="(id) => navigate('/workspaces/' + id + '/command')" />
-      </div>
-      <div v-else-if="workspaces.length" class="switcher">
-        <UiSelect variant="switcher" label="Open a workspace" model-value="" placeholder="Platform console" :options="workspaceOptions"
-          @change="(id) => navigate('/workspaces/' + id + '/command')" />
-      </div>
-      <p v-else class="rail-scope"><Icon name="platform" />Platform console</p>
+      <!-- Workspaces are switched from the user menu at the bottom of the sidebar. -->
+      <p v-if="!current" class="rail-scope"><Icon name="platform" />Platform console</p>
       <nav v-if="!current" aria-label="Platform">
         <a v-for="page in platformPages" :key="page" :href="platformUrl(page)" :aria-current="view === 'platform' && platformPage === page ? 'page' : undefined"
           @click.prevent="navigate(platformUrl(page))"><Icon :name="platformIcons[page]" />{{ platformPageLabels[page] }}</a>
@@ -1259,6 +1252,8 @@ onBeforeUnmount(() => {
         <p v-else class="plan-meta">Every module is included.</p>
       </div>
       <UserMenu v-if="person" :subject="person.subject" :first-name="person.firstName" :busy="busy" :can-profile="!!current?.permissions.includes('members')"
+        :workspaces="workspaces.map((item) => ({ id: item.id, name: item.displayName, role: roleLabel(item.role), tone: tone(item.id) }))" :current-id="current?.id ?? null"
+        @workspace="(id) => navigate('/workspaces/' + id + '/command')"
         :can-settings="!!current?.permissions.includes('settings')" @profile="openOwnProfile" @settings="navigate('/workspaces/' + current!.id + '/general')" @sign-out="logout" />
     </aside>
 
