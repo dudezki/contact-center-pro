@@ -1211,7 +1211,7 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .field-pop-layer { position: fixed; inset: 0; z-index: 55; pointer-events: none; }
 .field-pop { position: fixed; width: 320px; max-width: calc(100vw - 16px); padding: 14px; border: 1px solid var(--line); border-radius: 12px;
   background: var(--surface); color: var(--ink); pointer-events: auto; transform-origin: top left;
-  box-shadow: 0 18px 44px rgba(18,20,23,.18), 0 3px 10px rgba(18,20,23,.08); }
+  box-shadow: 0 4px 12px rgba(18,20,23,.08), 0 1px 2px rgba(18,20,23,.06); }
 .field-pop form, .field-pop > div { display: grid; gap: 8px; }
 .field-pop-title { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .field-pop-text { margin: 0; font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
