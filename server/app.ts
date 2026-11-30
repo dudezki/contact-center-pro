@@ -13,7 +13,7 @@ import { inbox, send, thread } from './messages.ts';
 import { emit } from './outbox.ts';
 import { background, channels, realtimeAccess, realtimeEnabled, revokeTokens } from './realtime.ts';
 import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, saveCampaignSetup, updateCampaign } from './campaigns.ts';
-import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
+import { contactHistory, contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
 import { ask, assistantStatus, deleteChat, listChats, readChat, tools as dataTools } from './assistant.ts';
 import { agentProfile, createAgent, deleteAgent, listAgents, saveAiSettings, updateAgent } from './agents.ts';
@@ -344,7 +344,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (page === 'rules' && method === 'PUT' && !child) return saveRules(db, tenant, actor, body, correlation);
     }
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup|test-call|voice-agent))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|history|setup|test-call|voice-agent))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -388,6 +388,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'PATCH' && child) return updateContact(db, tenant, actor, uuid(child), body, correlation);
       }
       if (module === 'contacts' && child && suffix === 'notes' && method === 'POST') return addContactNote(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'contacts' && child && suffix === 'history' && method === 'GET') return contactHistory(db, tenant, actor, uuid(child));
       if (module === 'prospecting') {
         if (method === 'GET' && !child && !suffix) return prospecting(db, tenant, actor);
         if (method === 'GET' && child && !suffix) return listDetail(db, tenant, actor, uuid(child));

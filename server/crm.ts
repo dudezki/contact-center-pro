@@ -3,6 +3,7 @@
 // (calls, campaigns) see a masked number instead of the phone.
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
+import { history as enrichmentHistory } from './enrichment.ts';
 
 const segments = ['consumer', 'small_business', 'enterprise'] as const;
 const openLead = "('new', 'contacted', 'qualified')";
@@ -66,39 +67,48 @@ export async function createContact(db: Client, tenant: string, actor: Actor, bo
   return { id: row.id as string };
 }
 
-// Quick edit and the calling preference. Every field is optional, but at least one must be sent; each is
-// validated like createContact. Changing the name keeps the slug, so existing links still work.
+// Quick edit, inline edits on the contact page and the calling preference. Every field is optional, but at least
+// one must be sent; each is validated like createContact (the enrichment fields like their database checks).
+// Sending null or '' clears an optional field; name, phone, segment and the calling preference cannot be cleared.
+// Changing the name keeps the slug, so existing links still work. Each field that actually changed is recorded in
+// contact_field_changes with its old and new value, in the same transaction as the update.
+const companySizes = ['1-10', '11-50', '51-200', '201-1000', '1001+'];
+const linkedinPattern = /^https:\/\/([a-z]+\.)?linkedin\.com\/in\/[A-Za-z0-9_%-]+\/?$/;
+const websitePattern = /^https?:\/\/[A-Za-z0-9.-]+\.[A-Za-z]{2,}(\/\S*)?$/;
+const validPhone = (phone: string | null) => !!phone && /^\+?[\d\s().-]{7,30}$/.test(phone) && phone.replace(/\D/g, '').length >= 7;
+const optional = (max: number, pattern?: RegExp, code = 'invalid_contact') => (value: unknown) => {
+  const result = text(value, max);
+  return !result || !pattern || pattern.test(result) ? result : reject(400, code);
+};
+// Request key → [column, validator]. Column names come from this fixed list, never from the request.
+const editable: Record<string, [string, (value: unknown) => unknown]> = {
+  name: ['full_name', (value) => text(value, 120) ?? reject(400, 'invalid_name')],
+  phone: ['phone', (value) => { const phone = text(value, 30); return validPhone(phone) ? phone : reject(400, 'invalid_phone'); }],
+  email: ['email', optional(254, /^[^\s@]+@[^\s@]+$/, 'invalid_email')],
+  company: ['company', optional(120)],
+  title: ['title', optional(120)],
+  segment: ['segment', (value) => typeof value === 'string' && (segments as readonly string[]).includes(value) ? value : reject(400, 'invalid_segment')],
+  doNotCall: ['do_not_call', (value) => typeof value === 'boolean' ? value : reject(400, 'invalid_contact')],
+  location: ['location', optional(120)],
+  industry: ['industry', optional(80)],
+  companySize: ['company_size', (value) => { const size = text(value, 20); return !size || companySizes.includes(size) ? size : reject(400, 'invalid_contact'); }],
+  linkedinUrl: ['linkedin_url', optional(200, linkedinPattern, 'invalid_linkedin')],
+  website: ['website', optional(200, websitePattern, 'invalid_website')]
+};
+const stored = (value: unknown) => value === null || value === undefined ? null : String(value);
+
 export async function updateContact(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
   await context(db, tenant, actor.id, 'crm_manage');
-  // Column names come from this fixed list, never from the request.
-  const changes: [string, unknown][] = [];
-  if ('name' in body) {
-    const name = text(body.name, 120);
-    if (!name) reject(400, 'invalid_name');
-    changes.push(['full_name', name]);
-  }
-  let phone: string | null = null;
-  if ('phone' in body) {
-    phone = text(body.phone, 30);
-    if (!phone || !/^\+?[\d\s().-]{7,30}$/.test(phone) || phone.replace(/\D/g, '').length < 7) reject(400, 'invalid_phone');
-    changes.push(['phone', phone]);
-  }
-  if ('email' in body) {
-    const email = text(body.email, 254);
-    if (email && !/^[^\s@]+@[^\s@]+$/.test(email)) reject(400, 'invalid_email');
-    changes.push(['email', email]);
-  }
-  if ('company' in body) changes.push(['company', text(body.company, 120)]);
-  if ('title' in body) changes.push(['title', text(body.title, 120)]);
-  if ('segment' in body) {
-    if (typeof body.segment !== 'string' || !(segments as readonly string[]).includes(body.segment)) reject(400, 'invalid_segment');
-    changes.push(['segment', body.segment]);
-  }
-  const callable = 'doNotCall' in body;
-  if (callable && typeof body.doNotCall !== 'boolean') reject(400, 'invalid_contact');
-  if (callable) changes.push(['do_not_call', body.doNotCall]);
+  const changes: [string, unknown][] = Object.entries(editable).filter(([key]) => key in body)
+    .map(([key, [column, check]]) => [column, check(body[key])]);
   if (!changes.length) reject(400, 'invalid_contact');
+  const phone = changes.find(([column]) => column === 'phone')?.[1] as string | undefined;
+  const callable = 'doNotCall' in body;
   await enterTenant(db, tenant);
+  // The values before the change, locked so two edits at once record a consistent history.
+  const { rows: [before] } = await db.query(`SELECT ${changes.map(([column]) => column).join(', ')} FROM dashboard.people
+    WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenant, id]);
+  if (!before) reject(404, 'person_not_found');
   if (phone) {
     const { rows: [duplicate] } = await db.query(`SELECT 1 FROM dashboard.people WHERE tenant_id = $1 AND id <> $2
       AND regexp_replace(phone, '\\D', '', 'g') = regexp_replace($3, '\\D', '', 'g')`, [tenant, id, phone]);
@@ -107,7 +117,12 @@ export async function updateContact(db: Client, tenant: string, actor: Actor, id
   const sets = changes.map(([column], index) => `${column} = $${index + 3}`).join(', ');
   const { rows: [row] } = await db.query(`UPDATE dashboard.people SET ${sets}, updated_at = now()
     WHERE tenant_id = $1 AND id = $2 RETURNING do_not_call AS "doNotCall"`, [tenant, id, ...changes.map(([, value]) => value)]);
-  if (!row) reject(404, 'person_not_found');
+  const changed = changes.filter(([column, value]) => stored(before[column]) !== stored(value));
+  if (changed.length) {
+    await db.query(`INSERT INTO dashboard.contact_field_changes (tenant_id, person_id, field, old_value, new_value, changed_by, correlation_id)
+      SELECT $1, $2, c.field, c.old_value, c.new_value, $3, $4 FROM unnest($5::text[], $6::text[], $7::text[]) AS c(field, old_value, new_value)`,
+      [tenant, id, actor.id, correlation, changed.map(([column]) => column), changed.map(([column]) => stored(before[column])), changed.map(([, value]) => stored(value))]);
+  }
   // Do not call takes effect at once: the person leaves every campaign that has not dialed them yet.
   if (callable && body.doNotCall) {
     await db.query(`UPDATE dashboard.campaign_contacts SET status = 'skipped', updated_at = now()
@@ -116,7 +131,25 @@ export async function updateContact(db: Client, tenant: string, actor: Actor, id
   await enterControl(db);
   if (callable) await audit(db, actor.id, tenant, body.doNotCall ? 'person.do_not_call' : 'person.callable', correlation, id);
   if (changes.length > (callable ? 1 : 0)) await audit(db, actor.id, tenant, 'person.update', correlation, id);
-  return { id, doNotCall: row.doNotCall as boolean };
+  return { id, doNotCall: row.doNotCall as boolean, changed: changed.length };
+}
+
+// One contact's field history, newest first: edits from contact_field_changes and applied enrichment, which keeps
+// its own record. Anyone who can open the contact (the CRM permission) can read it, like the contact itself.
+export async function contactHistory(db: Client, tenant: string, actor: Actor, id: string) {
+  await context(db, tenant, actor.id, 'crm');
+  const owners = await names(db, tenant);
+  await enterTenant(db, tenant);
+  const { rowCount } = await db.query('SELECT 1 FROM dashboard.people WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+  if (!rowCount) reject(404, 'person_not_found');
+  const { rows: edits } = await db.query(`SELECT field, old_value AS "from", new_value AS "to", changed_by AS "byId", created_at AS at
+    FROM dashboard.contact_field_changes WHERE tenant_id = $1 AND person_id = $2 ORDER BY created_at DESC, id DESC LIMIT 300`, [tenant, id]);
+  const enriched = await enrichmentHistory(db, tenant, id);
+  const changes = [
+    ...edits.map((row) => ({ ...row, source: 'edit' as const, provider: null })),
+    ...enriched.map((row) => ({ field: row.field, from: row.from, to: row.to, byId: row.byId, at: row.at, source: 'enrichment' as const, provider: row.source }))
+  ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+  return { changes: changes.map(({ byId, ...row }) => ({ ...row, by: byId ? owners.get(byId) ?? 'Former member' : null })) };
 }
 
 export async function prospecting(db: Client, tenant: string, actor: Actor) {

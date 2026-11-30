@@ -1137,6 +1137,47 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .record-props { margin: 0; display: grid; gap: 12px; }
 .record-props dt { font-size: 12px; color: var(--muted); }
 .record-props dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+/* Editable basic details (web/ContactField.vue): actions show on hover or focus, and always on touch screens. */
+.prop-line { display: flex; align-items: flex-start; gap: 6px; }
+.prop-value { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.prop-value.muted { color: var(--muted); font-weight: 500; }
+.prop-actions { display: inline-flex; flex: none; gap: 2px; margin-top: -3px; opacity: 0; transition: opacity .12s; }
+.prop:hover .prop-actions, .prop:focus-within .prop-actions, .prop-open .prop-actions { opacity: 1; }
+@media (hover: none) { .prop-actions { opacity: 1; } }
+.prop-action { position: relative; display: inline-grid; place-items: center; width: 24px; height: 24px; min-height: 24px; padding: 0;
+  border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); }
+.prop-action:hover, .prop-action[aria-expanded="true"] { background: var(--sunk); border-color: var(--line); color: var(--ink); }
+.prop-action:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; color: var(--ink); }
+.prop-action .icon { width: 14px; height: 14px; }
+.prop-action::after { content: attr(data-tip); position: absolute; z-index: 5; right: 0; bottom: calc(100% + 4px);
+  padding: 3px 7px; border-radius: 5px; background: var(--ink); color: var(--on-ink); font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  pointer-events: none; opacity: 0; transition: opacity .12s; }
+.prop-action:hover::after, .prop-action:focus-visible::after { opacity: 1; }
+@media (hover: none) { .prop-action::after { display: none; } }
+@media (pointer: coarse) { .prop-action { width: 36px; height: 36px; min-height: 36px; } }
+@media (prefers-reduced-motion: reduce) { .prop-actions, .prop-action::after { transition: none; } }
+.prop-edit { display: grid; gap: 6px; margin-top: 2px; }
+.prop-edit input { width: 100%; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); font: inherit; font-weight: 500; }
+.prop-edit-actions { display: flex; gap: 6px; }
+.prop-confirm { display: grid; gap: 6px; margin-top: 6px; padding: 8px 10px; border-radius: var(--radius); background: var(--sunk); font-size: 13px; font-weight: 500; }
+.prop-problem { margin: 6px 0 0; font-size: 13px; font-weight: 500; }
+.prop-history { margin-top: 6px; font-size: 12.5px; font-weight: 500; }
+.prop-history .hint { margin: 0; }
+.prop-history ol { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.prop-history li { display: grid; gap: 2px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.prop-history .meta { flex-wrap: wrap; gap: 2px 8px; }
+/* Activity filter tabs (web/OverflowTabs.vue): one full-width row; tabs that do not fit go into the "…" menu. */
+.overflow-tabs { position: relative; width: 100%; margin-bottom: 10px; }
+.overflow-tabs > .filters { width: 100%; margin: 0; flex-wrap: nowrap; }
+.overflow-tabs .filter { flex: none; white-space: nowrap; }
+.overflow-tabs-measure { position: absolute; top: 0; left: 0; width: max-content; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; flex-wrap: nowrap; }
+.tab-more-button { letter-spacing: .08em; }
+.tab-more-list.overflow-tabs-menu { position: fixed; z-index: 60; }
+.overflow-tabs-menu button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; padding: 6px 10px;
+  border-radius: 6px; background: transparent; color: var(--ink); font-weight: 500; text-align: left; }
+.overflow-tabs-menu button:hover, .overflow-tabs-menu button:focus-visible { background: var(--sunk); }
+.overflow-tabs-menu button[aria-pressed="true"] { font-weight: 650; }
+.overflow-tabs-menu .count { color: var(--muted); font-variant-numeric: tabular-nums; }
 .related-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .related-list > li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .related-list > li > div { min-width: 0; }
@@ -1172,7 +1213,6 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
 .tl-detail { margin: 3px 0 0; color: var(--ink-2); font-size: 13px; }
 .tl-meta { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
 .timeline .view-button { margin-top: 1px; }
-.record-feed .filters { margin-bottom: 6px; }
 @media (min-width: 901px) {
   .page > .contact-profile {
     --contact-columns: calc(min(23%, 260px) + var(--gutter)) minmax(0, 1fr) calc(min(25%, 280px) + var(--gutter));
@@ -1203,7 +1243,6 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
   .record-props { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
   .record-feed { padding: 16px 0 24px; }
   .record-related { border-top: 1px solid var(--line); }
-  .record-feed .filters { width: 100%; }
 }
 
 /* Row cards (web/cards.ts): on phones each table row becomes a card, so no table scrolls sideways. The first
