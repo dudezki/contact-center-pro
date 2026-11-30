@@ -32,6 +32,8 @@ if (users) {
   if (added) console.log(`vercel-db: added ${added} sample Data Hub records.`);
   const agents = await (await import('./seed-ai-agents.ts')).seedAiAgents(db);
   if (agents) console.log(`vercel-db: added ${agents} sample AI Layer agents.`);
+  // The Finance demo account; on a public demo its password is replaced by the shared one below.
+  for (const account of await (await import('./seed-finance.ts')).seedFinance(db)) console.log(`vercel-db: added ${account.user}: ${account.password}`);
 }
 await db.end();
 if (users === 0) {

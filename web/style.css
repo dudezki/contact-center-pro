@@ -1694,3 +1694,19 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .record-access { display: grid; gap: 12px; align-content: start; }
 .record-access .access-line { color: var(--muted); }
 .record-access .sim-open { justify-self: start; }
+
+/* Finance (web/Finance.vue): a period and actions bar above the edge-to-edge tables, the rules form, quote lines. */
+.finance-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.finance-bar .filters { margin: 0; }
+.finance-bar .ui-select { min-width: 160px; }
+.finance-dates { display: flex; align-items: center; gap: 6px; }
+.finance-dates input { min-height: 34px; }
+.finance-row { cursor: pointer; }
+.finance-rules { max-width: 720px; }
+.finance-rules fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.finance-rules h3 + .rate-table, .finance-rules .pair { margin-bottom: 12px; }
+.quote-lines { width: 100%; margin: 14px 0; }
+@media (max-width: 720px) { .finance-bar { align-items: stretch; flex-direction: column; } }
+.finance-bar > .ui-select { width: 200px; }
+@media (max-width: 720px) { .finance-bar > .ui-select { width: 100%; } }
+.finance-rules input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; }

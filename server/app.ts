@@ -27,6 +27,7 @@ import { assignNumber, receiveWebhook, removeTelephony, sandboxEvent, saveTeleph
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
 import { agentVoice, createGatekeeper, revokeWorkerSecret, rotateWorkerSecret, saveAgentVoice, saveVoiceSettings, setCampaignVoiceAgent, simulateAgent, startAgentTest, startPhoneTest,
   startTestCall, voiceSettings, workerRequest } from './voice.ts';
+import { createQuotes, defaultPeriod, deleteQuote, periodSegment, points, quoteDetail, quotes, rules as financeRules, saveRules, updateQuote } from './finance.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
@@ -327,6 +328,20 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
 
     const evidencePath = /^\/api\/tenants\/([^/]+)\/quality\/([^/]+)\/evidence$/.exec(path);
     if (evidencePath && method === 'GET') return qualityEvidence(db, uuid(evidencePath[1]), actor, uuid(evidencePath[2]));
+
+    // Finance (server/finance.ts): agent points for a period (2026-11-01~2026-11-30), incentive quotes and point rules.
+    const financePath = /^\/api\/tenants\/([^/]+)\/finance\/(points|quotes|rules)(?:\/([^/]+))?$/.exec(path);
+    if (financePath) {
+      const [, id, page, child] = financePath;
+      const tenant = uuid(id);
+      if (page === 'points' && method === 'GET') return points(db, tenant, actor, child ? periodSegment(child) : defaultPeriod());
+      if (page === 'quotes' && method === 'GET') return child ? quoteDetail(db, tenant, actor, child) : quotes(db, tenant, actor);
+      if (page === 'quotes' && method === 'POST' && !child) return createQuotes(db, tenant, actor, body, correlation);
+      if (page === 'quotes' && method === 'PATCH' && child) return updateQuote(db, tenant, actor, uuid(child), body, correlation);
+      if (page === 'quotes' && method === 'DELETE' && child) return deleteQuote(db, tenant, actor, uuid(child), correlation);
+      if (page === 'rules' && method === 'GET' && !child) return financeRules(db, tenant, actor);
+      if (page === 'rules' && method === 'PUT' && !child) return saveRules(db, tenant, actor, body, correlation);
+    }
 
     const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|leads|team|contacts|notes|setup|test-call|voice-agent))?$/.exec(path);
     if (workspace) {
