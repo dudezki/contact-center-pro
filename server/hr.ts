@@ -16,10 +16,16 @@ const employment = ['full_time', 'part_time', 'contractor'];
 const statuses = ['onboarding', 'active', 'on_leave', 'offboarded'];
 const kinds = ['shift', 'training', 'leave'];
 
-type Member = { id: string; subject: string; slug: string | null; role: string; active: boolean };
+// A member with their person record (db/migrations/026_persons.sql). Read as the control role, after the
+// caller's membership and permission were checked; persons are not visible to the tenant role.
+export type Person = { personId: string | null; fullName: string | null; firstName: string | null; lastName: string | null; email: string | null; phone: string | null; avatarUrl: string | null };
+type Member = { id: string; subject: string; slug: string | null; role: string; active: boolean; reportsTo: string | null } & Person;
 async function roster(db: Client, tenant: string) {
-  const { rows } = await db.query(`SELECT m.user_id AS id, u.subject, m.slug, m.role, m.active FROM dashboard.memberships m
-    JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1 ORDER BY u.subject`, [tenant]);
+  const { rows } = await db.query(`SELECT m.user_id AS id, u.subject, m.slug, m.role, m.active, m.reports_to AS "reportsTo",
+      u.person_id AS "personId", p.full_name AS "fullName", p.first_name AS "firstName", p.last_name AS "lastName",
+      p.email, p.phone, p.avatar_url AS "avatarUrl"
+    FROM dashboard.memberships m JOIN dashboard.users u ON u.id = m.user_id LEFT JOIN dashboard.persons p ON p.id = u.person_id
+    WHERE m.tenant_id = $1 ORDER BY coalesce(p.full_name, u.subject)`, [tenant]);
   return rows as Member[];
 }
 // A readable name for a member without an HR record: maya.reyes becomes Maya Reyes.
@@ -52,7 +58,8 @@ async function teamRows(db: Client, tenant: string) {
 function employee(member: Member, record: Record<string, unknown> | undefined, teams: { id: string; name: string; memberIds: string[] }[]) {
   return {
     id: member.id, slug: member.slug, subject: member.subject, role: member.role, active: member.active,
-    name: (record?.name as string) ?? nameFrom(member.subject),
+    name: member.fullName ?? (record?.name as string) ?? nameFrom(member.subject),
+    firstName: member.firstName, lastName: member.lastName, email: member.email, phone: member.phone, avatarUrl: member.avatarUrl,
     title: (record?.title as string) ?? '', department: (record?.department as string) ?? '',
     employment: (record?.employment as string) ?? null, status: record ? record.status as string : 'not_on_file',
     location: (record?.location as string) ?? '', startDate: (record?.startDate as string) ?? null,
@@ -77,50 +84,149 @@ export async function directory(db: Client, tenant: string, actor: Actor) {
   };
 }
 
+// Fields the profile shows and changes, with where each lives: the person (shared with the sign-in) or the
+// workspace's HR record. History rows use these keys (hr_field_changes.field).
+const personFields = { full_name: 'fullName', first_name: 'firstName', last_name: 'lastName', email: 'email', phone: 'phone' } as const;
+const recordFields = { title: 'title', department: 'department', employment: 'employment', status: 'status', location: 'location', start_date: 'startDate' } as const;
+type Snapshot = Record<string, string | null>;
+async function snapshot(db: Client, tenant: string, id: string): Promise<Snapshot> {
+  const member = (await roster(db, tenant)).find((row) => row.id === id)!;
+  await enterTenant(db, tenant);
+  const record = (await records(db, tenant)).get(id);
+  await enterControl(db);
+  const value = (v: unknown) => v === undefined || v === null || v === '' ? null : String(v);
+  return {
+    full_name: value(member.fullName), first_name: value(member.firstName), last_name: value(member.lastName), email: value(member.email), phone: value(member.phone),
+    title: value(record?.title), department: value(record?.department), employment: value(record?.employment), status: value(record?.status),
+    location: value(record?.location), start_date: value(record?.startDate),
+    signed: record?.signedAt ? 'Signed' : null, onboarding: record ? `${(record.onboarding as string[]).length}/${onboardingSteps.length}` : null
+  };
+}
+
 export async function employeeProfile(db: Client, tenant: string, actor: Actor, slug: string) {
   const workspace = await context(db, tenant, actor.id, 'hr');
   const members = await roster(db, tenant);
   const member = members.find((row) => row.slug === slug);
   if (!member) return reject(404, 'employee_not_found');
+  const nameOf = (id: string | null) => { const m = members.find((row) => row.id === id); return m ? m.fullName ?? nameFrom(m.subject) : null; };
+  const ref = (id: string | null) => { const m = members.find((row) => row.id === id); return m ? { name: m.fullName ?? nameFrom(m.subject), slug: m.slug } : null; };
   await enterTenant(db, tenant);
   const [files, teams] = [await records(db, tenant), await teamRows(db, tenant)];
-  const { rows: shifts } = await db.query(`SELECT id, day::text, to_char(starts, 'HH24:MI') AS starts, to_char(ends, 'HH24:MI') AS ends, kind
-    FROM dashboard.hr_shifts WHERE tenant_id = $1 AND user_id = $2 AND day >= current_date - 7 ORDER BY day, starts LIMIT 40`, [tenant, member.id]);
-  return { canManage: workspace.permissions.includes('hr_manage'), steps: onboardingSteps, employee: employee(member, files.get(member.id), teams), shifts };
+  const { rows: shifts } = await db.query(`SELECT id, day::text, to_char(starts, 'HH24:MI') AS starts, to_char(ends, 'HH24:MI') AS ends, kind,
+      created_by AS "createdBy", created_at AS "createdAt"
+    FROM dashboard.hr_shifts WHERE tenant_id = $1 AND user_id = $2 AND day >= current_date - 14 ORDER BY day, starts LIMIT 60`, [tenant, member.id]);
+  const { rows: changes } = await db.query(`SELECT id, field, old_value AS "from", new_value AS "to", changed_by AS "by", created_at AS at
+    FROM dashboard.hr_field_changes WHERE tenant_id = $1 AND user_id = $2 ORDER BY created_at DESC LIMIT 100`, [tenant, member.id]);
+  const { rows: notes } = await db.query(`SELECT id, body, author_id AS "by", created_at AS at FROM dashboard.hr_notes
+    WHERE tenant_id = $1 AND user_id = $2 ORDER BY created_at DESC LIMIT 100`, [tenant, member.id]);
+  const { rows: campaigns } = await db.query(`SELECT c.name, c.slug, c.status, c.manager_id = $2 AS manages FROM dashboard.campaigns c
+    WHERE c.tenant_id = $1 AND (c.manager_id = $2
+      OR EXISTS (SELECT FROM dashboard.campaign_agents x WHERE (x.tenant_id, x.campaign_id) = (c.tenant_id, c.id) AND x.user_id = $2)
+      OR EXISTS (SELECT FROM dashboard.campaign_teams ct JOIN dashboard.team_members tm ON (tm.tenant_id, tm.team_id) = (ct.tenant_id, ct.team_id)
+        WHERE (ct.tenant_id, ct.campaign_id) = (c.tenant_id, c.id) AND tm.user_id = $2))
+    ORDER BY c.status = 'completed', c.name`, [tenant, member.id]);
+  const record = files.get(member.id);
+  // The activity feed: notes, field changes, the signature, shifts added and when they joined.
+  const activity = [
+    ...notes.map((note) => ({ kind: 'note', id: note.id, at: note.at, title: 'Note', body: note.body, by: nameOf(note.by) })),
+    ...changes.map((change) => ({ kind: 'change', id: String(change.id), at: change.at, title: change.field, from: change.from, to: change.to, by: nameOf(change.by) })),
+    ...(record?.signedAt ? [{ kind: 'signed', id: 'signed', at: record.signedAt, title: 'Agreement signed', by: null }] : []),
+    ...shifts.map((shift) => ({ kind: 'shift', id: shift.id, at: shift.createdAt, title: shift.kind, day: shift.day, starts: shift.starts, ends: shift.ends, by: nameOf(shift.createdBy) })),
+    ...(record?.startDate ? [{ kind: 'started', id: 'started', at: record.startDate + 'T09:00:00Z', title: 'Started', by: null }] : [])
+  ].sort((x, y) => Date.parse(String(y.at)) - Date.parse(String(x.at)));
+  return {
+    canManage: workspace.permissions.includes('hr_manage'), steps: onboardingSteps,
+    employee: employee(member, record, teams),
+    reportsTo: ref(member.reportsTo),
+    reports: members.filter((row) => row.reportsTo === member.id).map((row) => ({ name: row.fullName ?? nameFrom(row.subject), slug: row.slug, role: row.role })),
+    shifts: shifts.map(({ createdBy, createdAt, ...shift }) => shift),
+    campaigns, activity
+  };
 }
 
-// Creates or updates a member's HR record. `sign: true` records the signed agreement and ticks that step.
+// One employee's field history, newest first, for the history button on each field.
+export async function employeeHistory(db: Client, tenant: string, actor: Actor, id: string) {
+  await context(db, tenant, actor.id, 'hr');
+  const members = await roster(db, tenant);
+  if (!members.some((row) => row.id === id)) return reject(404, 'employee_not_found');
+  await enterTenant(db, tenant);
+  const { rows } = await db.query(`SELECT field, old_value AS "from", new_value AS "to", changed_by AS "by", created_at AS at
+    FROM dashboard.hr_field_changes WHERE tenant_id = $1 AND user_id = $2 ORDER BY created_at DESC LIMIT 200`, [tenant, id]);
+  const name = (by: string) => { const m = members.find((row) => row.id === by); return m ? m.fullName ?? nameFrom(m.subject) : 'Former member'; };
+  return { changes: rows.map((row) => ({ ...row, by: name(row.by), source: 'edit', provider: null })) };
+}
+
+export async function addNote(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+  await context(db, tenant, actor.id, 'hr_manage');
+  if (!(await roster(db, tenant)).some((row) => row.id === id)) return reject(404, 'employee_not_found');
+  const note = typeof body.body === 'string' ? body.body.trim() : '';
+  if (!note || note.length > 2000) return reject(400, 'invalid_note');
+  await enterTenant(db, tenant);
+  const { rows: [row] } = await db.query('INSERT INTO dashboard.hr_notes (tenant_id, user_id, author_id, body) VALUES ($1, $2, $3, $4) RETURNING id', [tenant, id, actor.id, note]);
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'hr.note', correlation, id);
+  return { id: row.id as string };
+}
+
+// Creates or updates a member's HR record and person details. `sign: true` records the signed agreement and ticks
+// that step. A field sent as null or '' is cleared, except the name. Every change lands in hr_field_changes.
 export async function updateEmployee(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
   await context(db, tenant, actor.id, 'hr_manage');
   const member = (await roster(db, tenant)).find((row) => row.id === id);
   if (!member) return reject(404, 'employee_not_found');
-  const name = text(body.name, 80), title = text(body.title, 80), department = text(body.department, 60), location = text(body.location, 80);
-  if (name !== undefined && !name) reject(400, 'invalid_name');
-  if (body.employment !== undefined && !employment.includes(body.employment as string)) reject(400, 'invalid_employment');
-  if (body.status !== undefined && !statuses.includes(body.status as string)) reject(400, 'invalid_status');
-  if (body.startDate !== undefined && body.startDate !== null && !isDate(body.startDate)) reject(400, 'invalid_date');
+  const clean = (value: unknown, max: number) => value === undefined ? undefined : value === null ? null : (text(value, max) || null);
+  const name = clean(body.name, 80);
+  if (body.name !== undefined && !name) reject(400, 'invalid_name');
+  const person: Record<string, string | null | undefined> = {
+    full_name: name, first_name: clean(body.firstName, 40), last_name: clean(body.lastName, 40), email: clean(body.email, 254), phone: clean(body.phone, 40)
+  };
+  if (person.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(person.email)) reject(400, 'invalid_email');
+  if (person.phone && !/^\+?[0-9 ().-]{3,40}$/.test(person.phone)) reject(400, 'invalid_phone');
+  const fields: Record<string, unknown> = {
+    title: clean(body.title, 80), department: clean(body.department, 60), location: clean(body.location, 80),
+    employment: body.employment, status: body.status, start_date: body.startDate === '' ? null : body.startDate
+  };
+  if (fields.employment !== undefined && !employment.includes(fields.employment as string)) reject(400, 'invalid_employment');
+  if (fields.status !== undefined && !statuses.includes(fields.status as string)) reject(400, 'invalid_status');
+  if (fields.start_date !== undefined && fields.start_date !== null && !isDate(fields.start_date)) reject(400, 'invalid_date');
   let onboarding: string[] | undefined;
   if (body.onboarding !== undefined) {
     if (!Array.isArray(body.onboarding) || !body.onboarding.every((step) => stepKeys.includes(step))) reject(400, 'invalid_onboarding');
     onboarding = [...new Set(body.onboarding as string[])];
   }
+  const before = await snapshot(db, tenant, id);
+  // The person, as the control role. A sign-in made before migration 026 always has one now (the trigger and backfill).
+  const personSet = Object.entries(person).filter(([, value]) => value !== undefined);
+  if (personSet.length && member.personId) {
+    await db.query(`UPDATE dashboard.persons SET ${personSet.map(([key], i) => `${key} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`,
+      [member.personId, ...personSet.map(([, value]) => value)]);
+  }
   await enterTenant(db, tenant);
-  await db.query(`INSERT INTO dashboard.hr_employees (tenant_id, user_id, full_name) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-    [tenant, id, name || nameFrom(member.subject)]);
-  const { rows: [row] } = await db.query(`UPDATE dashboard.hr_employees SET
-      full_name = coalesce($3, full_name), title = coalesce($4, title), department = coalesce($5, department),
-      employment = coalesce($6, employment), location = coalesce($8, location),
-      start_date = CASE WHEN $9::boolean THEN $10::date ELSE start_date END,
-      onboarding = CASE WHEN $13::boolean THEN array(SELECT DISTINCT unnest(coalesce($11::text[], onboarding) || ARRAY['contract'])) ELSE coalesce($11::text[], onboarding) END,
-      signed_at = CASE WHEN $13::boolean THEN coalesce(signed_at, now()) ELSE signed_at END,
-      status = CASE WHEN $12::boolean AND $7::text IS NULL AND status = 'onboarding' THEN 'active' ELSE coalesce($7, status) END,
-      updated_at = now()
-    WHERE tenant_id = $1 AND user_id = $2 RETURNING user_id`,
-    [tenant, id, name || null, title ?? null, department ?? null, body.employment ?? null, body.status ?? null, location ?? null,
-     body.startDate !== undefined, body.startDate ?? null, onboarding ?? null, body.activate === true, body.sign === true]);
+  await db.query(`INSERT INTO dashboard.hr_employees (tenant_id, user_id, full_name, person_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+    [tenant, id, name || member.fullName || nameFrom(member.subject), member.personId]);
+  const recordSet = Object.entries(fields).filter(([, value]) => value !== undefined)
+    .map(([key, value]) => [key, key === 'title' || key === 'department' || key === 'location' ? value ?? '' : value] as const);
+  if (name) recordSet.push(['full_name', name]);
+  await db.query(`UPDATE dashboard.hr_employees SET ${recordSet.map(([key], i) => `${key} = $${i + 3}`).concat([
+      `onboarding = CASE WHEN $${recordSet.length + 4}::boolean THEN array(SELECT DISTINCT unnest(coalesce($${recordSet.length + 3}::text[], onboarding) || ARRAY['contract'])) ELSE coalesce($${recordSet.length + 3}::text[], onboarding) END`,
+      `signed_at = CASE WHEN $${recordSet.length + 4}::boolean THEN coalesce(signed_at, now()) ELSE signed_at END`,
+      `status = CASE WHEN $${recordSet.length + 5}::boolean AND status = 'onboarding' THEN 'active' ELSE status END`,
+      'updated_at = now()']).join(', ')}
+    WHERE tenant_id = $1 AND user_id = $2`,
+    [tenant, id, ...recordSet.map(([, value]) => value), onboarding ?? null, body.sign === true, body.activate === true && body.status === undefined]);
   await enterControl(db);
-  await audit(db, actor.id, tenant, body.sign === true ? 'hr.sign' : 'hr.employee_update', correlation, row.user_id);
-  return { id };
+  const after = await snapshot(db, tenant, id);
+  const changed = Object.keys(after).filter((key) => before[key] !== after[key]);
+  if (changed.length) {
+    await enterTenant(db, tenant);
+    for (const key of changed) {
+      await db.query('INSERT INTO dashboard.hr_field_changes (tenant_id, user_id, field, old_value, new_value, changed_by) VALUES ($1, $2, $3, $4, $5, $6)',
+        [tenant, id, key, before[key]?.slice(0, 254) ?? null, after[key]?.slice(0, 254) ?? null, actor.id]);
+    }
+    await enterControl(db);
+  }
+  await audit(db, actor.id, tenant, body.sign === true ? 'hr.sign' : 'hr.employee_update', correlation, id);
+  return { id, changed };
 }
 
 // Signs agents onto a team: replaces the team's members, or creates the team when there is no id.
@@ -208,6 +314,8 @@ export async function hrRoute(db: Client, tenant: string, actor: Actor, method: 
     if (method === 'GET' && child) return employeeProfile(db, tenant, actor, child);
     if (method === 'PATCH' && child) return updateEmployee(db, tenant, actor, uuid(child), body, correlation);
   }
+  if (module === 'hr-history' && method === 'GET' && child) return employeeHistory(db, tenant, actor, uuid(child));
+  if (module === 'hr-notes' && method === 'POST' && child) return addNote(db, tenant, actor, uuid(child), body, correlation);
   if (module === 'hr-teams') {
     if (method === 'POST' && !child) return saveTeam(db, tenant, actor, null, body, correlation);
     if (method === 'PUT' && child) return saveTeam(db, tenant, actor, uuid(child), body, correlation);

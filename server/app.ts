@@ -13,7 +13,7 @@ import { inbox, send, thread } from './messages.ts';
 import { emit } from './outbox.ts';
 import { background, channels, realtimeAccess, realtimeEnabled, revokeTokens } from './realtime.ts';
 import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, saveCampaignSetup, updateCampaign } from './campaigns.ts';
-import { contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
+import { contactHistory, contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
 import { ask, assistantStatus, deleteChat, listChats, readChat, tools as dataTools } from './assistant.ts';
 import { agentProfile, createAgent, deleteAgent, listAgents, saveAiSettings, updateAgent } from './agents.ts';
@@ -245,7 +245,10 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     }
     if (method === 'GET' && path === '/api/me') {
       const grants = await db.query('SELECT role FROM dashboard.platform_grants WHERE user_id=$1 AND active', [actor.id]);
-      return { ...actor, platform: grants.rows.map(({ role }) => role as string) };
+      // The person behind the sign-in (db/migrations/026_persons.sql): the sidebar greets people by first name.
+      const { rows: [person] } = await db.query(`SELECT p.full_name AS "fullName", p.first_name AS "firstName", p.avatar_url AS "avatarUrl"
+        FROM dashboard.users u JOIN dashboard.persons p ON p.id = u.person_id WHERE u.id = $1`, [actor.id]);
+      return { ...actor, fullName: person?.fullName ?? null, firstName: person?.firstName ?? null, avatarUrl: person?.avatarUrl ?? null, platform: grants.rows.map(({ role }) => role as string) };
     }
     if (method === 'GET' && path === '/api/me/tenants') {
       const { rows } = await db.query(`SELECT t.id,t.display_name AS "displayName",m.role,
@@ -370,7 +373,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (page === 'rules' && method === 'PUT' && !child) return saveRules(db, tenant, actor, body, correlation);
     }
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|barge-audio|leads|team|contacts|notes|setup|test-call|voice-agent))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|barge-audio|leads|team|contacts|notes|history|setup|test-call|voice-agent))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -415,6 +418,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'PATCH' && child) return updateContact(db, tenant, actor, uuid(child), body, correlation);
       }
       if (module === 'contacts' && child && suffix === 'notes' && method === 'POST') return addContactNote(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'contacts' && child && suffix === 'history' && method === 'GET') return contactHistory(db, tenant, actor, uuid(child));
       if (module === 'prospecting') {
         if (method === 'GET' && !child && !suffix) return prospecting(db, tenant, actor);
         if (method === 'GET' && child && !suffix) return listDetail(db, tenant, actor, uuid(child));

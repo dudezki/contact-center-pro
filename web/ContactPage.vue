@@ -2,12 +2,16 @@
 // A CRM contact's record page at /workspaces/:workspace/contacts/:slug. Only CRM roles can open it (the server
 // checks). Three columns on wide screens: the contact's details on the left, the activity timeline with notes in
 // the middle, and related records (leads, campaigns, lists) on the right. They stack on narrow screens.
+// The timeline's filter tabs sit in a full-width row at the top of the middle header column, above the note box;
+// tabs that do not fit move into a "…" menu. Basic details are edited in place (ContactField) by managers.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import ProfileState from './ProfileState.vue';
+import OverflowTabs from './OverflowTabs.vue';
+import ContactField, { type FieldDef } from './ContactField.vue';
 import type { QuickTarget } from './QuickDetails.vue';
-import { api, ApiError, type ContactActivity, type ContactProfile } from './api';
+import { api, ApiError, type ContactActivity, type ContactField as FieldKey, type ContactProfile } from './api';
 import { ago, campaignLabels, enrichmentLabels, leadLabels, leadSources, segmentLabels, stamp } from './labels';
 
 const props = defineProps<{ tenant: string; slug: string }>();
@@ -41,6 +45,53 @@ const filters = computed(() => ([['all', 'All'], ['notes', 'Notes'], ['calls', '
   .map(([key, label]) => ({ key, label, count: count(key) })));
 const count = (key: typeof filter.value) => (data.value?.activity ?? []).filter((item) => !groups[key] || groups[key]!.includes(item.kind)).length;
 const shown = computed(() => (data.value?.activity ?? []).filter((item) => !groups[filter.value] || groups[filter.value]!.includes(item.kind)));
+const setFilter = (key: string) => { filter.value = key as typeof filter.value; };
+
+// The basic details, in the order they show. Only fields the server lets a manager change get actions.
+const segmentOptions: SelectOption[] = Object.entries(segmentLabels).map(([value, label]) => ({ value, label }));
+const sizeOptions: SelectOption[] = ['1-10', '11-50', '51-200', '201-1000', '1001+'].map((value) => ({ value, label: `${value} employees` }));
+const callingOptions: SelectOption[] = [{ value: 'false', label: 'Callable', dot: 'ink-closed' }, { value: 'true', label: 'Do not call', dot: 'ink-open' }];
+const empty = computed(() => data.value?.canManage ? 'Add' : '–');
+const textField = (field: FieldKey, key: string, label: string, raw: string | null, extra: Partial<FieldDef> = {}): FieldDef =>
+  ({ field, key, label, raw, display: raw ?? empty.value, clearable: true, max: 120, ...extra });
+const contactFields = computed<FieldDef[]>(() => {
+  const person = data.value?.person;
+  if (!person) return [];
+  return [
+    textField('phone', 'phone', 'Phone', person.phone, { input: 'tel', clearable: false, max: 30, mono: true }),
+    textField('email', 'email', 'Email', person.email, { input: 'email', max: 254 }),
+  ];
+});
+const aboutFields = computed<FieldDef[]>(() => {
+  const person = data.value?.person;
+  if (!person) return [];
+  const manage = data.value!.canManage;
+  const fields: FieldDef[] = [
+    textField('company', 'company', 'Company', person.company),
+    textField('title', 'title', 'Job title', person.title),
+    { field: 'segment', key: 'segment', label: 'Segment', raw: person.segment, display: segmentLabels[person.segment], input: 'select', options: segmentOptions,
+      format: (value) => segmentLabels[value as keyof typeof segmentLabels] ?? value },
+    { field: 'do_not_call', key: 'doNotCall', label: 'Calling', raw: String(person.doNotCall), display: person.doNotCall ? 'Do not call' : 'Callable',
+      input: 'select', options: callingOptions, format: (value) => value === 'true' ? 'Do not call' : 'Callable' },
+  ];
+  // Enriched fields show when they hold a value, or always for managers so they can fill them in.
+  if (manage || person.location) fields.push(textField('location', 'location', 'Location', person.location));
+  if (manage || person.industry) fields.push(textField('industry', 'industry', 'Industry', person.industry, { max: 80 }));
+  if (manage || person.companySize) fields.push({ field: 'company_size', key: 'companySize', label: 'Company size', raw: person.companySize,
+    display: person.companySize ? `${person.companySize} employees` : empty.value, input: 'select', options: sizeOptions, clearable: true,
+    format: (value) => `${value} employees` });
+  if (manage || person.website) fields.push(textField('website', 'website', 'Website', person.website, { input: 'url', max: 200, placeholder: 'https://example.com',
+    href: person.website ?? undefined, display: person.website?.replace(/^https?:\/\//, '') ?? empty.value }));
+  if (manage || person.linkedinUrl) fields.push(textField('linkedin_url', 'linkedinUrl', 'LinkedIn', person.linkedinUrl, { input: 'url', max: 200,
+    placeholder: 'https://www.linkedin.com/in/name', href: person.linkedinUrl ?? undefined,
+    display: person.linkedinUrl?.replace(/^https:\/\/(www\.)?linkedin\.com/, '') ?? empty.value }));
+  return fields;
+});
+function fieldSaved(field: FieldDef['field'], value: unknown) {
+  notice.value = field === 'do_not_call' ? (value ? 'Marked do not call. They leave every campaign that has not reached them.' : 'They can be called again.') : '';
+  void load();
+}
+
 const initials = computed(() => (data.value?.person.name ?? '').split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join(''));
 const lastTouch = computed(() => data.value?.activity.find((item) => item.kind === 'call' || item.kind === 'conversation'));
 
@@ -131,13 +182,13 @@ onBeforeUnmount(() => controller.abort());
           </div>
         </div>
         <dl v-if="data" class="record-basics">
-          <div><dt>Phone</dt><dd class="mono">{{ data.person.phone }}</dd></div>
-          <div><dt>Email</dt><dd class="wrap">{{ data.person.email ?? '–' }}</dd></div>
+          <ContactField v-for="def in contactFields" :key="def.field" :def="def" :can-edit="data.canManage" :tenant="tenant" :person-id="data.person.id" @saved="fieldSaved" />
         </dl>
       </div>
-      <section v-if="data?.canNote" class="record-compose" aria-label="Add activity">
-        <h2 class="record-label">Activity</h2>
-        <form class="note-compose" @submit.prevent="addNote">
+      <section v-if="data" class="record-compose" aria-label="Activity">
+        <h2 class="sr-only">Activity</h2>
+        <OverflowTabs :items="filters" :model-value="filter" label="Show activity" @update:model-value="setFilter" />
+        <form v-if="data.canNote" class="note-compose" @submit.prevent="addNote">
           <label class="sr-only" for="contact-note">Add a note</label>
           <textarea id="contact-note" v-model="draft" :maxlength="noteLimit" rows="2" placeholder="Add a note about this contact…" @keydown="noteKey"></textarea>
           <div class="note-compose-foot">
@@ -164,19 +215,11 @@ onBeforeUnmount(() => controller.abort());
       <section class="record-about" aria-labelledby="record-about" tabindex="0">
         <h2 id="record-about" class="record-label">About</h2>
         <dl class="record-props">
-          <div><dt>Company</dt><dd>{{ data.person.company ?? '–' }}</dd></div>
-          <div><dt>Job title</dt><dd>{{ data.person.title ?? '–' }}</dd></div>
-          <div><dt>Segment</dt><dd>{{ segmentLabels[data.person.segment] }}</dd></div>
-          <div><dt>Owner</dt><dd>{{ data.person.owner ?? 'Unassigned' }}</dd></div>
-          <div><dt>Calling</dt><dd>{{ data.person.doNotCall ? 'Do not call' : 'Callable' }}</dd></div>
-          <div><dt>Source</dt><dd>{{ sourceLabels[data.person.source] ?? data.person.source }}</dd></div>
-          <div><dt>Last contact</dt><dd>{{ lastTouch ? ago(lastTouch.at) : 'Never' }}</dd></div>
-          <div><dt>Created</dt><dd>{{ stamp(data.person.createdAt) }}</dd></div>
-          <div v-if="data.person.location"><dt>Location</dt><dd>{{ data.person.location }}</dd></div>
-          <div v-if="data.person.industry"><dt>Industry</dt><dd>{{ data.person.industry }}</dd></div>
-          <div v-if="data.person.companySize"><dt>Company size</dt><dd>{{ data.person.companySize }} employees</dd></div>
-          <div v-if="data.person.website"><dt>Website</dt><dd class="history-change"><a :href="data.person.website" target="_blank" rel="noopener noreferrer">{{ data.person.website.replace(/^https?:\/\//, '') }}</a></dd></div>
-          <div v-if="data.person.linkedinUrl"><dt>LinkedIn</dt><dd class="history-change"><a :href="data.person.linkedinUrl" target="_blank" rel="noopener noreferrer">{{ data.person.linkedinUrl.replace(/^https:\/\/(www\.)?linkedin\.com/, '') }}</a></dd></div>
+          <ContactField v-for="def in aboutFields" :key="def.field" :def="def" :can-edit="data.canManage" :tenant="tenant" :person-id="data.person.id" @saved="fieldSaved" />
+          <div class="prop"><dt>Owner</dt><dd>{{ data.person.owner ?? 'Unassigned' }}</dd></div>
+          <div class="prop"><dt>Source</dt><dd>{{ sourceLabels[data.person.source] ?? data.person.source }}</dd></div>
+          <div class="prop"><dt>Last contact</dt><dd>{{ lastTouch ? ago(lastTouch.at) : 'Never' }}</dd></div>
+          <div class="prop"><dt>Created</dt><dd>{{ stamp(data.person.createdAt) }}</dd></div>
         </dl>
         <template v-if="data.enrichment.length">
           <div class="record-label-row section-gap"><h2 class="record-label">Enrichment history</h2><span>{{ data.person.enrichedAt ? ago(data.person.enrichedAt) : '' }}</span></div>
@@ -191,9 +234,6 @@ onBeforeUnmount(() => controller.abort());
       </section>
 
       <section class="record-feed" aria-label="Activity timeline">
-        <div class="filters" role="group" aria-label="Show activity">
-          <button v-for="item in filters" :key="item.key" type="button" class="filter" :aria-pressed="filter === item.key" @click="filter = item.key">{{ item.label }} <span>{{ item.count }}</span></button>
-        </div>
         <ol v-if="shown.length" class="timeline">
           <li v-for="item in shown" :key="item.kind + item.id" :class="'tl-' + item.kind">
             <span class="tl-mark" aria-hidden="true"><Icon :name="icon(item)" /></span>

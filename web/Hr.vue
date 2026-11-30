@@ -5,6 +5,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
+import HrProfile from './HrProfile.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError } from './api';
 import { roleLabel } from './labels';
@@ -51,8 +52,7 @@ async function load() {
   const signal = controller.signal;
   try {
     if (props.page === 'directory' && props.slug) {
-      profile.value = await api<Profile>(`${base.value}/hr-employees/${props.slug}`, 'GET', {}, signal);
-      emit('title', profile.value.employee.name);
+      return;
     } else if (props.page === 'schedule') {
       schedule.value = await api<Schedule>(`${base.value}/hr-shifts/${week.value}`, 'GET', {}, signal);
     } else {
@@ -159,46 +159,8 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value), (open) => em
 </script>
 
 <template>
-  <!-- Employee profile -->
-  <template v-if="page === 'directory' && slug">
-    <div class="page-head">
-      <div>
-        <p class="back"><a :href="pageUrl('directory')" @click.prevent="emit('navigate', pageUrl('directory'))">← Directory</a></p>
-        <h1>{{ profile?.employee.name ?? 'Employee' }}</h1>
-        <p v-if="profile" class="subtitle">{{ profile.employee.title || roleLabel(profile.employee.role) }}{{ profile.employee.department ? ' · ' + profile.employee.department : '' }}</p>
-      </div>
-      <div v-if="profile" class="actions">
-        <button v-if="profile.canManage" class="ghost" type="button" @click="openEmployee(profile.employee)"><Icon name="edit" />Edit</button>
-        <span class="status" :class="statusClass[profile.employee.status]">{{ statusLabels[profile.employee.status] }}</span>
-      </div>
-    </div>
-    <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" @click="load">Retry</button></p>
-    <div v-else-if="!profile" class="skeleton" role="status"><span class="sr-only">Loading employee…</span><i></i><i></i></div>
-    <template v-if="profile">
-      <dl class="facts">
-        <div><dt>Workspace role</dt><dd>{{ roleLabel(profile.employee.role) }}</dd></div>
-        <div><dt>Employment</dt><dd>{{ profile.employee.employment ? employmentLabels[profile.employee.employment] : '–' }}</dd></div>
-        <div><dt>Start date</dt><dd>{{ profile.employee.startDate ?? '–' }}</dd></div>
-        <div><dt>Location</dt><dd>{{ profile.employee.location || '–' }}</dd></div>
-        <div><dt>Agreement</dt><dd><span v-if="profile.employee.signedAt" class="status is-closed">Signed {{ new Date(profile.employee.signedAt).toLocaleDateString() }}</span><span v-else class="status is-pending">Not signed</span></dd></div>
-        <div><dt>Teams</dt><dd>{{ profile.employee.teams.map((team) => team.name).join(', ') || 'None' }}</dd></div>
-      </dl>
-      <div class="block-head section-gap"><h2>Onboarding</h2><span>{{ progress(profile.employee, profile.steps) }} done</span></div>
-      <ul class="rows bleed">
-        <li v-for="step in profile.steps" :key="step.key"><span class="row-main">
-          <span class="status" :class="profile.employee.onboarding.includes(step.key) ? 'is-closed' : 'muted-status'">{{ profile.employee.onboarding.includes(step.key) ? 'Done' : 'To do' }}</span><strong>{{ step.label }}</strong></span></li>
-      </ul>
-      <div class="block-head section-gap"><h2>Upcoming shifts</h2><span>{{ profile.shifts.length }}</span></div>
-      <div v-if="profile.shifts.length" class="table-wrap bleed"><table v-cards class="inbox">
-        <thead><tr><th scope="col">Day</th><th scope="col">Time</th><th scope="col">Type</th></tr></thead>
-        <tbody><tr v-for="shift in profile.shifts" :key="shift.id">
-          <td>{{ dayLabel(shift.day) }}</td><td class="mono">{{ shift.starts }}–{{ shift.ends }}</td>
-          <td><span class="shift-kind" :class="'kind-' + shift.kind">{{ kindLabels[shift.kind] }}</span></td>
-        </tr></tbody>
-      </table></div>
-      <p v-else class="hint section-note">No shifts scheduled.</p>
-    </template>
-  </template>
+  <!-- Employee profile: the contact profile layout (web/HrProfile.vue) -->
+  <HrProfile v-if="page === 'directory' && slug" :tenant="tenant" :slug="slug" @navigate="(url) => emit('navigate', url)" @title="(name) => emit('title', name)" />
 
   <!-- Directory and Teams share one read -->
   <template v-else-if="page === 'directory' || page === 'teams'">

@@ -198,6 +198,8 @@ export type ContactProfile = {
   canNote: boolean;
   activity: ContactActivity[];
 };
+export type ContactField = 'full_name' | 'phone' | 'email' | 'company' | 'title' | 'segment' | 'do_not_call' | EnrichmentField;
+export type ContactFieldChange = { field: ContactField; from: string | null; to: string | null; source: 'edit' | 'enrichment'; provider: string | null; by: string | null; at: string };
 export type ContactActivity = {
   kind: 'note' | 'call' | 'conversation' | 'campaign' | 'lead' | 'created'; id: string; at: string; title: string;
   detail: string | null; by: string | null; status: string | null; body?: string; score?: number | null;
@@ -316,6 +318,8 @@ const messages: Record<string,string> = {
   invalid_prospect_list: 'Choose a prospect list.',
   invalid_phone: 'Enter a phone number of at least 7 digits, using digits, spaces, brackets or dashes.',
   invalid_email: 'Enter a valid email address or leave it empty.',
+  invalid_linkedin: 'Enter a LinkedIn profile address, like https://www.linkedin.com/in/name.',
+  invalid_website: 'Enter a full website address, like https://example.com.',
   invalid_contact: 'Check the contact details and try again.',
   invalid_note: 'Write a note of up to 2,000 characters.',
   invalid_segment: 'Choose a segment.',
