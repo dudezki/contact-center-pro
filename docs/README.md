@@ -28,3 +28,4 @@ Specification package for a multi-tenant contact center demo. One identity can b
 Target directory observed during planning is `/Volumes/MACBAK/Projects/contact-center-pro`. It contained no project files. The separate CONNECT. project at `/Users/dudezkie/Projects/contact-center-demo` documents a Vue 3/Vite/Tailwind frontend, FastAPI token endpoint and LiveKit agent workers. Treat it as a reference and evaluate any reuse before copying. This package makes no changes to either project.
 
 Tenant means a client organization and is the isolation boundary. One client maps to one tenant for v1. Example roles, plan names, limits, and module assignments below are proposed demo defaults. Confirm them during kickoff.
+- [19 HR basics](19-hr.md): directory, onboarding and signing, team signing and weekly schedules.

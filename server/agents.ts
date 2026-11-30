@@ -24,7 +24,7 @@ const AGENT_STEPS = 6;
 const RUN_TOKENS = 400_000;
 export const DEFAULT_TOKEN_CAP = 2_000_000;
 const REPLY_CHARS = 8_000;
-const ROLES = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer'] as const;
+const ROLES = ['admin', 'manager', 'supervisor', 'quality', 'agent', 'viewer', 'finance'] as const;
 
 // A read-only data tool from the Command Center's catalog (server/assistant.ts).
 export type DataTool = {
