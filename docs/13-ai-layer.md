@@ -176,3 +176,21 @@ hand-offs as agent runs that open into their model calls and data tool reads, it
 with field names and version but never the text, voice profile saved, campaign assigned or removed) and, for admins,
 its test and phone calls. Admins see every entry; other members see setup changes and only their own hand-offs.
 `dashboard.ai_layer_agent_events` (migration 023) is still written and feeds the log through a trigger.
+
+## Nicknames and avatars
+
+- **Nickname** (migration 033): a short first name people call an agent by, such as "Cara" for the Campaign analyst. It
+  starts with a letter and has up to 30 letters, spaces, apostrophes, dots or hyphens, and is unique in the workspace
+  ignoring case (`nickname_taken`). The Command Center's hand-off tool lists each agent with its nickname, so "ask
+  Cara…" reaches the right agent, and the agent's own prompt says what people call it. Admins set it on the profile
+  (Agent identity) or in the editor drawer; a save without the field keeps it. The migration named existing agents:
+  the demo agents their usual names, a voice agent its voice name, others the next free name from a fixed list.
+- **Avatar** (migration 032, `server/agent-avatars.ts`): an optional picture, shown in the AI Layer list, on the profile,
+  in the campaign voice agent picker, the campaign header and the simulator; `web/AgentAvatar.vue` shows initials
+  without one. Admins click the profile picture to upload; the browser crops and scales it to 256×256 WebP (PNG as a
+  fallback). The server accepts only PNG, JPEG or WebP by content (never SVG), up to 256 KB, and serves it with a
+  sandbox CSP and nosniff. The URL carries the picture's hash, so a new picture is fetched at once.
+- **Sample agents** (`scripts/seed-ai-agents.ts`): besides the first four, the demo adds an HR coordinator (Hana),
+  Operations audit (Oscar), Lead qualifier (Leo) and Customer care advisor (Sofia) to Northstar, and Operations audit
+  to Beacon, once each (an `ai_agent.sample:<key>` audit entry records it, so a deleted sample is not re-added). They
+  use the existing data tools; there is no HR data tool yet.

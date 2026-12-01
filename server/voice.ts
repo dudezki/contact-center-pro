@@ -11,6 +11,7 @@
 // who gets a single-use start token that travels to the worker inside LiveKit's agent dispatch. A phone call is
 // matched to a workspace by the number that was dialed. All writes run under the tenant role, so RLS keeps them
 // in that one workspace.
+import { avatarUrl } from './agent-avatars.ts';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { audit, enterControl, enterTenant, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
@@ -119,18 +120,6 @@ export function voiceModels(language: string, own: Partial<VoiceProfile['models'
   };
 }
 
-// A campaign without an AI Layer voice agent uses its own persona instructions and call-specific setup.
-export function profileFromSetup(setup: CampaignSetup): { profile: VoiceProfile; instructions: string } {
-  const profile = defaultProfile(setup.personaName || 'the assistant', '');
-  return {
-    profile: {
-      ...profile, language: setup.personaLanguage || 'English', tone: setup.personaTone, disclosure: setup.disclosure,
-      inbound: { greeting: setup.opening }, outbound: { ...profile.outbound, opening: setup.opening },
-    },
-    instructions: setup.personaInstructions,
-  };
-}
-
 // ---- Who takes a call -------------------------------------------------------------------------------------------
 type VoiceAgentRow = { id: string; name: string; slug: string; direction: VoiceDirection | null; profile: unknown; active: boolean; instructions: string };
 
@@ -154,7 +143,8 @@ export async function settingsRow(db: Client, tenant: string) {
 
 // The agent for a call: the one the session names (an AI Layer test), else the campaign's own, else the
 // Gatekeeper for inbound calls. Outbound calls never fall back to a workspace default: they belong to a campaign.
-// Undefined means the campaign's Setup persona speaks. Only an active agent whose profile covers the direction counts.
+// Undefined means no agent can take the call (refused: campaigns have no persona of their own). Only an active agent
+// whose profile covers the direction counts.
 export async function resolveAgent(db: Client, tenant: string, direction: CallDirection, sessionAgent: string | null, campaignAgent: string | null) {
   const usable = (row?: VoiceAgentRow) => row && row.active && covers(row.direction, direction) ? row : undefined;
   const own = usable(await voiceAgent(db, tenant, sessionAgent ?? campaignAgent));
@@ -199,8 +189,10 @@ export async function startTestCall(db: Client, tenant: string, actor: Actor, id
   await enterTenant(db, tenant);
   const settings = await settingsRow(db, tenant);
   await editable(db, tenant, actor, workspace.role, id);
-  const { rows: [campaign] } = await db.query('SELECT agent_mode, direction FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+  const { rows: [campaign] } = await db.query('SELECT agent_mode, direction, voice_agent_id FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
   if (campaign.agent_mode === 'human') reject(409, 'campaign_has_no_ai');
+  // Campaigns have no persona of their own: an AI Layer agent (picked, or the Gatekeeper inbound) must speak.
+  if (!await resolveAgent(db, tenant, campaign.direction, null, campaign.voice_agent_id)) reject(409, 'voice_agent_required');
   return openBrowserSession(db, tenant, actor, { campaign: id, agent: null, direction: campaign.direction }, 'voice.test_call', correlation, forceLiveKit ? { ...settings, backend: 'livekit' } : settings);
 }
 
@@ -258,7 +250,8 @@ export async function startPhoneTest(tenant: string, actor: Actor, id: string, b
     if (campaign.agent_mode === 'human') reject(409, 'campaign_has_no_ai');
     await phoneTestLimits(db, tenant, actor, number);
     const agent = await resolveAgent(db, tenant, 'outbound', null, campaign.voice_agent_id);
-    const minutes = agent ? readProfile(agent.profile, agent.name).limits.maxCallMinutes : 10;
+    if (!agent) reject(409, 'voice_agent_required');
+    const minutes = readProfile(agent!.profile, agent!.name).limits.maxCallMinutes;
     const { rows: [session] } = await db.query(`INSERT INTO dashboard.voice_sessions (tenant_id, campaign_id, direction, channel, room, started_by, caller)
       VALUES ($1, $2, 'outbound', 'phone_out', 'cc-dial-' || gen_random_uuid(), $3, $4) RETURNING id, room`, [tenant, id, actor.id, maskNumber(number)]);
     await enterControl(db);
@@ -465,6 +458,8 @@ export async function simulateAgent(tenant: string, actor: Actor, id: string, bo
   onStream?: (event: SimulationStreamEvent) => void) {
   const direction = callDirection(body.direction);
   const campaignId = body.campaignId === undefined ? undefined : uuid(body.campaignId);
+  // preview: return the compiled prompt (exactly what a call or simulation gets) without asking a model.
+  const preview = body.preview === true;
   const turns = (body.turns ?? []) as Turn[];
   if (!Array.isArray(turns) || turns.length > SIM_TURNS || !turns.every((turn) => turn && typeof turn === 'object' && (turn.role === 'user' || turn.role === 'assistant')
     && typeof turn.content === 'string' && turn.content.trim() && turn.content.length <= 2000)) reject(400, 'invalid_turns');
@@ -487,12 +482,12 @@ export async function simulateAgent(tenant: string, actor: Actor, id: string, bo
         effectiveAgent = usable(await voiceAgent(db, tenant, (await settingsRow(db, tenant)).inboundAgentId));
       }
       if (effectiveAgent?.id !== id) reject(409, 'voice_agent_not_selected');
-      campaign = { name: campaignRow.name, setup: await readSetup(db, tenant, campaignId, new Map()) };
+      campaign = { name: campaignRow.name, setup: await readSetup(db, tenant, campaignId, new Map(), true) };
     }
     const agent = await testableAgent(db, tenant, id, direction);
     const { rows: [row] } = await db.query('SELECT models FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2', [tenant, id]);
     const limits = await todayUsage(db, tenant);
-    if (limits.used >= limits.cap) reject(429, 'ai_budget_exhausted');
+    if (!preview && limits.used >= limits.cap) reject(429, 'ai_budget_exhausted');
     const compiled = compileProfile(readProfile(agent.profile, agent.name), agent.instructions, direction, workspace.displayName, campaign);
     const models = (row.models ?? []) as AgentModel[];
     await enterControl(db);
@@ -502,6 +497,7 @@ export async function simulateAgent(tenant: string, actor: Actor, id: string, bo
     return { compiled, config };
   });
   const { compiled, config } = prepared;
+  if (preview) return { instructions: compiled.instructions, greeting: compiled.greeting, characters: compiled.instructions.length };
   // The agent speaks first on every call; the opening line is the first turn.
   if (!turns.length) {
     onStream?.({ type: 'text', text: compiled.greeting });
@@ -553,11 +549,22 @@ export async function campaignVoice(db: Client, tenant: string, campaign: { id: 
   const effective = selected?.active && covers(selected.direction, campaign.direction)
     ? selected
     : gatekeeper ? await voiceAgent(db, tenant, gatekeeper.id) : undefined;
+  // For the picker's cards: each agent's persona name, the voice adapter that runs its calls and the model it speaks with
+  // (its linked Vapi assistant on Vapi, else its LiveKit language model).
+  const { rows: cards } = await db.query(`SELECT id, voice_profile AS profile, vapi_assistant_name AS assistant, avatar_hash, nickname FROM dashboard.ai_layer_agents
+    WHERE tenant_id = $1`, [tenant]);
+  const card = (id: string, name: string) => {
+    const row = cards.find((item) => item.id === id);
+    const profile = readProfile(row?.profile ?? {}, name);
+    const adapter: 'livekit' | 'vapi' = profile.talkProvider === 'vapi' || (profile.talkProvider === 'workspace' && settings.backend === 'vapi') ? 'vapi' : 'livekit';
+    return { persona: profile.identity.name, adapter, model: adapter === 'vapi' ? (row?.assistant as string | null) ?? null : voiceModels(profile.language, profile.models).llm,
+      avatar: avatarUrl(tenant, id, (row?.avatar_hash as string | null) ?? null), nickname: (row?.nickname as string | null) ?? null };
+  };
   const talkProvider = effective ? readProfile(effective.profile, effective.name).talkProvider : 'workspace';
   const simulationProvider = talkProvider === 'vapi' || (talkProvider === 'workspace' && settings.backend === 'vapi') ? 'vapi' : 'livekit';
   return {
     agentId: row?.id ?? null, gatekeeper: gatekeeper && { id: gatekeeper.id, name: gatekeeper.name, slug: gatekeeper.slug },
-    options: agents.map(({ id, name, slug, active }) => ({ id, name, slug, active })),
+    options: agents.map(({ id, name, slug, active }) => ({ id, name, slug, active, ...card(id, name) })),
     // `trunk`: a phone can be rung. On Vapi the campaign's (or the default) Vapi number places it, so no SIP trunk is needed.
     phoneTest: campaign.direction === 'outbound' && role === 'admin', trunk: settings.backend === 'vapi' || !!settings.outboundTrunk,
     backend: settings.backend, simulationProvider,
@@ -657,12 +664,12 @@ export async function workerStart(body: Record<string, unknown>, scope: string |
       WHERE v.tenant_id = $1 AND v.id = $2`, [tenant, session]);
     const direction = info.direction as CallDirection;
     const agent = await resolveAgent(db, tenant, direction, info.agent_id, info.voice_agent_id);
-    if (!agent && !info.campaign_id) reject(409, 'voice_agent_unavailable');
-    const setup = info.campaign_id ? await readSetup(db, tenant, info.campaign_id, new Map()) : undefined;
+    // Every AI call is taken by an AI Layer agent; campaigns no longer have a persona to fall back to.
+    if (!agent) reject(409, 'voice_agent_unavailable');
+    const setup = info.campaign_id ? await readSetup(db, tenant, info.campaign_id, new Map(), true) : undefined;
     const campaign = setup ? { name: info.campaign_name as string, setup } : undefined;
-    const fallback = agent ? undefined : profileFromSetup(setup!);
-    const profile = agent ? readProfile(agent.profile, agent.name) : fallback!.profile;
-    const instructions = agent ? agent.instructions : fallback!.instructions;
+    const profile = readProfile(agent!.profile, agent!.name);
+    const instructions = agent!.instructions;
     // The queue the call shows under: the campaign's, else the number's (a Gatekeeper call).
     const queue = (info.queue_id ?? numberQueue) as string | null;
     // A real or campaign test call shows on the floor as one of the workspace's AI agents: the campaign's own, else

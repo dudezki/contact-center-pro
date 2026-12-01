@@ -1,17 +1,20 @@
 <script setup lang="ts">
 // An AI Layer agent's profile at /workspaces/:workspace/agents/:slug. Editors change canonical settings directly
 // in this view; other members see the same profile read-only. The server decides access and validates every save.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import AgentSimulator from './AgentSimulator.vue';
 import AgentVoice from './AgentVoice.vue';
 import Icon from './Icon.vue';
 import ProfileState from './ProfileState.vue';
 import QuickView from './QuickView.vue';
-import { api, ApiError, type AiAgent, type AiLayerView, type LogRun } from './api';
+import { api, ApiError, uploadAgentAvatar, type AiAgent, type AiLayerView, type LogRun } from './api';
+import AgentAvatar from './AgentAvatar.vue';
 import RunLog from './RunLog.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { ago } from './labels';
 import { render } from './markdown';
+// Loaded on demand: the editor (TipTap/ProseMirror) is only needed by people who edit prompts.
+const MarkdownEditor = defineAsyncComponent(() => import('./MarkdownEditor.vue'));
 
 // `access` comes from the server: what this person may do with the agent. Each action's endpoint checks again.
 type Profile = AiLayerView & { agent: AiAgent; daily: { day: string; runs: number; tokens: number }[]; handsTo: { slug: string; name: string }[];
@@ -31,46 +34,38 @@ const saveProblem = ref('');
 const voiceRevision = ref(0);
 const voiceDirty = ref(false);
 type AgentDraft = {
-  name: string; purpose: string; instructions: string; tools: string[]; allowedRoles: string[];
+  nickname: string; name: string; purpose: string; instructions: string; tools: string[]; allowedRoles: string[];
   canDelegate: boolean; models: { provider: AiAgent['models'][number]['provider']; model: string }[]; active: boolean;
 };
 const draft = ref<AgentDraft>();
-const promptInput = ref<HTMLTextAreaElement>();
-const promptPreview = ref(false);
-watch(() => props.slug, () => { promptPreview.value = false; });
 const promptLimit = 40000;
-const promptFormats = [
-  { label: 'Heading', prefix: '## ', line: true },
-  { label: 'Bold', prefix: '**', suffix: '**' },
-  { label: 'Italic', prefix: '*', suffix: '*' },
-  { label: 'Bulleted list', prefix: '- ', line: true },
-  { label: 'Numbered list', prefix: '1. ', line: true },
-  { label: 'Inline code', prefix: '`', suffix: '`' },
-];
-function formatPrompt(format: typeof promptFormats[number]) {
-  const input = promptInput.value;
-  if (!input || !draft.value) return;
-  const { value, selectionStart, selectionEnd } = input;
-  const start = format.line && selectionStart > 0 ? value.lastIndexOf('\n', selectionStart - 1) + 1 : selectionStart;
-  const lineEnd = value.indexOf('\n', selectionEnd > start && value[selectionEnd - 1] === '\n' ? selectionEnd - 1 : selectionEnd);
-  const end = format.line ? (lineEnd < 0 ? value.length : lineEnd) : selectionEnd;
-  const selected = value.slice(start, end) || format.label;
-  const replacement = format.line
-    ? selected.split('\n').map(line => format.prefix + line).join('\n')
-    : format.prefix + selected + format.suffix;
-  if (value.length - (end - start) + replacement.length > promptLimit) return;
-  input.setRangeText(replacement, start, end, 'select');
-  draft.value.instructions = input.value;
-  markAgentDirty();
-  input.focus();
-  if (!format.line || start === end) input.setSelectionRange(start + format.prefix.length, start + replacement.length - (format.suffix?.length ?? 0));
+// An agent's display name: its nickname, else its role title.
+const displayName = (agent: Pick<AiAgent, 'name' | 'nickname'>) => agent.nickname || agent.name;
+// The agent's picture: upload (cropped and scaled to 256×256 in the browser) and removal; applies right away.
+const avatarInput = ref<HTMLInputElement>();
+const avatarBusy = ref(false);
+async function changeAvatar() {
+  const file = avatarInput.value?.files?.[0];
+  if (avatarInput.value) avatarInput.value.value = '';
+  if (!file || !data.value) return;
+  avatarBusy.value = true; problem.value = '';
+  try { data.value.agent.avatar = await uploadAgentAvatar(props.tenant, data.value.agent.id, file); notice.value = 'Picture updated.'; }
+  catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  finally { avatarBusy.value = false; }
+}
+async function removeAvatar() {
+  if (!data.value || !window.confirm('Remove this agent’s picture? Its initials show instead.')) return;
+  avatarBusy.value = true; problem.value = '';
+  try { await api(`/api/tenants/${props.tenant}/ai-agents/${data.value.agent.id}/avatar`, 'DELETE'); data.value.agent.avatar = null; }
+  catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  finally { avatarBusy.value = false; }
 }
 let controller = new AbortController();
 const page = (slug = '') => `/workspaces/${props.tenant}/agents${slug ? '/' + slug : ''}`;
 
 function draftFrom(agent: AiAgent): AgentDraft {
   return {
-    name: agent.name, purpose: agent.purpose, instructions: agent.instructions ?? '', tools: [...agent.tools],
+    nickname: agent.nickname ?? '', name: agent.name, purpose: agent.purpose, instructions: agent.instructions ?? '', tools: [...agent.tools],
     allowedRoles: [...agent.allowedRoles], canDelegate: agent.canDelegate,
     models: agent.models.map((item) => ({ provider: item.provider, model: item.model ?? '' })), active: agent.active,
   };
@@ -91,7 +86,7 @@ async function load(resetDraft = true) {
   controller.abort(); controller = new AbortController();
   try {
     data.value = await api<Profile>(`/api/tenants/${props.tenant}/ai-agents/${props.slug}`, 'GET', {}, controller.signal);
-    emit('title', data.value.agent.name);
+    emit('title', displayName(data.value.agent));
     if (resetDraft && data.value.access.edit) setDraft(data.value.agent);
     else if (!data.value.access.edit) {
       draft.value = undefined;
@@ -152,7 +147,7 @@ async function saveAgent() {
       ...value, models: value.models.map((item) => ({ provider: item.provider, model: item.model.trim() || null })), version: current.version,
     });
     data.value.agent = { ...current, ...saved };
-    emit('title', saved.name);
+    emit('title', displayName(saved));
     setDraft(saved);
     notice.value = `${saved.name} saved.`;
     voiceRevision.value++;
@@ -280,15 +275,28 @@ onBeforeUnmount(() => controller.abort());
       <div class="record-title">
         <p class="back"><a :href="page()" @click.prevent="emit('navigate', page())">← AI Layer</a></p>
         <div class="record-name">
+          <!-- The agent's picture: admins click it to upload a new one (cropped and scaled in the browser). -->
+          <template v-if="data">
+            <button v-if="data.access.edit" type="button" class="agent-avatar-edit" :disabled="avatarBusy" aria-label="Change picture" data-tip="Change picture"
+              @click="avatarInput?.click()"><AgentAvatar :name="displayName(data.agent)" :src="data.agent.avatar" size="lg" /><span class="agent-avatar-badge" aria-hidden="true"><Icon name="edit" /></span></button>
+            <AgentAvatar v-else :name="displayName(data.agent)" :src="data.agent.avatar" size="lg" />
+            <input v-if="data.access.edit" ref="avatarInput" type="file" class="sr-only" accept="image/png,image/jpeg,image/webp" tabindex="-1" aria-hidden="true" @change="changeAvatar">
+          </template>
           <div>
-            <h1 v-if="data?.access.edit && draft && tab === 'agent'">
-              <input form="agent-config-form" aria-label="Agent name" v-model="draft.name" required maxlength="60" autocomplete="off" :disabled="savingAgent" @input="markAgentDirty">
-            </h1>
-            <h1 v-else>{{ data?.agent.name ?? 'Agent' }}</h1>
+            <!-- The nickname is the agent's display name; its role ("Campaign analyst") is the line under it. -->
+            <template v-if="data?.access.edit && draft && tab === 'agent'">
+              <h1><input form="agent-config-form" aria-label="Nickname" v-model="draft.nickname" maxlength="30" autocomplete="off" :placeholder="draft.name || 'Nickname'" :disabled="savingAgent" @input="markAgentDirty"></h1>
+              <p class="agent-role-line"><input form="agent-config-form" aria-label="Role" v-model="draft.name" required maxlength="60" autocomplete="off" placeholder="Role, such as Campaign analyst" :disabled="savingAgent" @input="markAgentDirty"></p>
+            </template>
+            <template v-else>
+              <h1>{{ data ? displayName(data.agent) : 'Agent' }}</h1>
+              <p v-if="data?.agent.nickname" class="agent-role-line">{{ data.agent.name }}</p>
+            </template>
             <p v-if="data" class="assistant-identity">
               <span>{{ (draft?.active ?? data.agent.active) ? 'Active' : 'Off' }}</span>
               <span v-if="data.agent.voice.vapiAssistantName">{{ data.agent.voice.vapiAssistantName }}</span>
               <span v-if="data.connections.voice.gatekeeper">Inbound Gatekeeper</span>
+              <button v-if="data.access.edit && data.agent.avatar" type="button" class="text-button" :disabled="avatarBusy" @click="removeAvatar">Remove picture</button>
             </p>
           </div>
         </div>
@@ -331,18 +339,10 @@ onBeforeUnmount(() => controller.abort());
               <h2 id="agent-instructions-title" class="record-label">System prompt</h2>
               <span class="hint">Shared across this agent's channels</span>
             </div>
-            <div v-if="data.access.edit && draft" class="prompt-toolbar" role="group" aria-label="System prompt formatting">
-              <div class="prompt-formats">
-                <button v-for="format in promptFormats" :key="format.label" class="ghost small" type="button"
-                  :disabled="savingAgent || promptPreview" @click="formatPrompt(format)">{{ format.label }}</button>
-              </div>
-              <button class="ghost small" type="button" :aria-pressed="promptPreview" @click="promptPreview = !promptPreview">Preview</button>
-            </div>
-            <label v-if="data.access.edit && draft" v-show="!promptPreview" class="agent-instructions-field">
-              <span class="sr-only">System prompt</span>
-              <textarea ref="promptInput" v-model="draft.instructions" rows="14" :maxlength="promptLimit" placeholder="Behavior, rules and response guidance for this agent" :disabled="savingAgent"></textarea>
-            </label>
-            <div v-if="promptPreview || !data.access.edit" class="prompt-preview" aria-label="Formatted system prompt">
+            <!-- The shared Markdown editor: formatted or Markdown view; the saved value stays Markdown. -->
+            <MarkdownEditor v-if="data.access.edit && draft" v-model="draft.instructions" label="System prompt" :maxlength="promptLimit" :min-rows="14"
+              placeholder="Behavior, rules and response guidance for this agent" :disabled="savingAgent" @update:model-value="markAgentDirty" />
+            <div v-if="!data.access.edit" class="prompt-preview" aria-label="Formatted system prompt">
               <div v-if="(draft?.instructions ?? data.agent.instructions)?.trim()" class="cc-text" v-html="render(draft?.instructions ?? data.agent.instructions ?? '')"></div>
               <p v-else class="empty">No system prompt yet.</p>
             </div>
@@ -499,7 +499,7 @@ onBeforeUnmount(() => controller.abort());
     </Transition>
   </Teleport>
 
-  <AgentSimulator v-if="data?.access.edit" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :name="data.agent.name"
+  <AgentSimulator v-if="data?.access.edit" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :name="displayName(data.agent)" :avatar="data.agent.avatar"
     :revision="voiceRevision" :dirty="voiceDirty || agentDirty" :open="simOpen" :action-problem="problem"
     @setup="setupVoice" @delete="remove" @close="closeSimulator" @drawer="(open) => emit('drawer', open)" />
 

@@ -105,7 +105,7 @@ export async function callPlan(db: Client, tenant: string, agent: Linked, direct
   const { rows: [workspace] } = await db.query('SELECT display_name FROM dashboard.tenants WHERE id = $1', [tenant]);
   await enterTenant(db, tenant);
   const { rows: [campaign] } = campaignId ? await db.query('SELECT name FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, campaignId]) : { rows: [] };
-  const setup = campaignId ? await readSetup(db, tenant, campaignId, new Map()) : undefined;
+  const setup = campaignId ? await readSetup(db, tenant, campaignId, new Map(), true) : undefined;
   const context = setup && campaign ? { name: campaign.name as string, setup } : undefined;
   return {
     assistant: agent.assistant,

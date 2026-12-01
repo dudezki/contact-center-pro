@@ -1,33 +1,39 @@
 <script setup lang="ts">
-// A campaign's voice agent, inside its Setup tab's AI persona section. The campaign either picks an AI Layer agent
-// with a voice profile for its direction, or leaves it on the default: the workspace's Gatekeeper for inbound
-// calls, else the persona fields of this Setup tab. Outbound calling happens only inside campaigns, so this is the
-// only place an outbound agent is chosen. Saving the choice is immediate; the server checks it (server/voice.ts).
+// A campaign's voice agent, inside its Setup tab's AI agent section. The campaign picks an AI Layer agent with a
+// voice profile for its direction, or leaves it on the default: the workspace's Gatekeeper for inbound calls.
+// Campaigns have no persona of their own, so without an agent its AI calls are refused. Outbound calling happens
+// only inside campaigns, so this is the only place an outbound agent is chosen. Saving the choice is immediate; the
+// server checks it (server/voice.ts). The agent is simulated from the campaign's header (CampaignHead.vue).
 import { computed, ref } from 'vue';
-import AgentSimulator from './AgentSimulator.vue';
-import TestCall from './TestCall.vue';
-import UiSelect, { type SelectOption } from './UiSelect.vue';
+import AvatarPicker, { type AvatarOption } from './AvatarPicker.vue';
 import { api, ApiError, type CampaignVoice } from './api';
 
 const props = defineProps<{ tenant: string; campaign: string; campaignName: string; direction: 'inbound' | 'outbound'; voice: CampaignVoice;
-  unsaved: boolean; persona: string; canSimulate: boolean }>();
+  unsaved: boolean }>();
 const emit = defineEmits<{ changed: [voice: CampaignVoice]; navigate: [url: string]; drawer: [open: boolean] }>();
 
 const problem = ref('');
 const busy = ref(false);
-const simOpen = ref(false);
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 
 const chosen = computed(() => props.voice.options.find((item) => item.id === props.voice.agentId) ?? null);
 // The AI Layer agent that actually speaks, when one does.
 const speaking = computed(() => chosen.value?.active ? chosen.value : props.voice.gatekeeper);
-const options = computed<SelectOption[]>(() => [
-  props.voice.gatekeeper
-    ? { value: '', label: `Workspace default: ${props.voice.gatekeeper.name}`, detail: 'The Gatekeeper answers' }
-    : { value: '', label: 'This campaign’s persona', detail: 'The fields below' },
-  ...props.voice.options.filter((item) => item.active || item.id === props.voice.agentId)
-    .map((item) => ({ value: item.id, label: item.name, detail: item.active ? 'AI Layer agent' : 'Off' })),
-]);
+// The picker's cards: the default (the Gatekeeper, or none) and each AI Layer agent, with its persona name, the voice
+// adapter that runs its calls and the model it speaks with.
+const adapterName = (adapter: 'livekit' | 'vapi') => adapter === 'vapi' ? 'Vapi' : 'LiveKit';
+const options = computed<AvatarOption[]>(() => {
+  const gatekeeper = props.voice.gatekeeper && props.voice.options.find((item) => item.id === props.voice.gatekeeper!.id);
+  return [
+    gatekeeper
+      ? { value: '', label: 'Workspace default', detail: `${gatekeeper.nickname || gatekeeper.name} answers`, initials: 'GK', image: gatekeeper.avatar, tags: [adapterName(gatekeeper.adapter), gatekeeper.model ?? 'No assistant'] }
+      : { value: '', label: 'No agent yet', detail: 'AI calls are refused until one is picked', icon: 'minus' },
+    ...props.voice.options.filter((item) => item.active || item.id === props.voice.agentId).map((item) => ({
+      value: item.id, label: item.nickname || item.name, image: item.avatar, detail: item.active ? (item.nickname ? item.name : `Speaks as ${item.persona}`) : 'Off in the AI Layer',
+      tags: [adapterName(item.adapter), item.model ?? (item.adapter === 'vapi' ? 'No assistant linked' : 'Default model')], disabled: !item.active,
+    })),
+  ];
+});
 const agentPage = (slug: string) => `/workspaces/${props.tenant}/agents/${slug}`;
 
 async function choose(value: string) {
@@ -55,25 +61,20 @@ async function callPhone() {
 
 <template>
   <div class="campaign-voice">
-    <label>Voice agent
-      <UiSelect :model-value="voice.agentId ?? ''" label="Voice agent" :options="options" :disabled="busy" @update:model-value="choose" />
-    </label>
+    <div class="campaign-voice-pick">
+      <span class="campaign-voice-label" aria-hidden="true">Voice agent</span>
+      <AvatarPicker :model-value="voice.agentId ?? ''" label="Voice agent" :options="options" :disabled="busy" @change="choose" />
+    </div>
     <p class="hint">
       <template v-if="speaking">
         <a class="row-link" :href="agentPage(speaking.slug)" @click.prevent="emit('navigate', agentPage(speaking.slug))">{{ speaking.name }}</a>
-        speaks from its own voice profile, with this campaign’s script and customer profile as context. The persona fields below are not used.
+        speaks from its own voice profile, with this campaign’s script, knowledge and customer profile as context. Simulate it from the campaign’s header.
       </template>
-      <template v-else-if="direction === 'outbound'">Outbound calls use this campaign’s persona below, or an AI Layer agent with an outbound voice profile.</template>
-      <template v-else>The persona below answers. Make an AI Layer agent the Gatekeeper on its page, or pick one here.</template>
+      <template v-else-if="direction === 'outbound'">Pick the AI Layer agent that places this campaign’s calls: one with an outbound voice profile.</template>
+      <template v-else>Pick the AI Layer agent that answers, or make one the Gatekeeper on its page.</template>
     </p>
     <p v-if="problem" class="hint warn" role="alert">{{ problem }}</p>
-    <div v-if="canSimulate && speaking" class="campaign-simulation">
-      <button class="ghost small" type="button" @click="simOpen = true">Simulate in campaign</button>
-    </div>
-    <TestCall v-if="!speaking" :endpoint="`/api/tenants/${tenant}/campaigns/${campaign}/test-call`" :unsaved="unsaved" :agent="persona"
-      :title="direction === 'outbound' ? 'Test outbound call' : 'Test call'"
-      :intro="direction === 'outbound' ? `${persona} calls you in the browser and opens the call, as it would with a contact.` : ''" />
-    <div v-if="voice.phoneTest" class="phone-test">
+    <div v-if="voice.phoneTest && speaking" class="phone-test">
       <label>Call my phone
         <input v-model="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="+1 555 010 2030" :disabled="!voice.trunk || dialing" @keydown.enter.prevent="callPhone">
       </label>
@@ -83,8 +84,5 @@ async function callPhone() {
         : 'Add a SIP outbound trunk in Settings → Integrations → Telephony to ring a real phone.' }}</p>
       <p v-if="dialed" class="hint" role="status">{{ dialed }}</p>
     </div>
-    <AgentSimulator v-if="canSimulate && speaking" :tenant="tenant" :campaign-id="campaign" :agent-id="speaking.id" :name="speaking.name"
-      :campaign-name="campaignName" :campaign-direction="direction" :provider="voice.simulationProvider" :revision="0" :dirty="unsaved" :open="simOpen"
-      @close="simOpen = false" @drawer="(open) => emit('drawer', open)" />
   </div>
 </template>

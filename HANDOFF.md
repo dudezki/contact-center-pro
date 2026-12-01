@@ -6,6 +6,8 @@ Two standing references sit beside this file: [docs/UI-STANDARDS.md](docs/UI-STA
 
 ## Current state and open PRs
 
+**2026-12-01 (branch `codex/ai-layer-adapters`):** campaign knowledge and documents (031), agent avatars (032) and nicknames as the agents' display names (033), with more demo agents (Olivia, an outbound caller to link to a Vapi assistant); campaign header and "Staffed by" grid; Markdown editor for instructions; Lume logo and favicon; collapsible sidebar (icon rail with hover flyout menus, overlay scrollbar); one **New campaign** button with a channel menu (`web/campaign-channels.ts`: email, SMS and social are "Coming soon"); create forms in drawers; on/off switches (`web/UiSwitch.vue`) for "Who dials"; Chats drawer as edge-to-edge rows. UI rules added to docs/UI-STANDARDS.md: no inline forms, switches instead of tabs in forms.
+
 Merged to `main` on 2026-11-30: sidebar plan card and first-name user menu (#38), HR basics (#39), contact page inline edit, field history and overflow tabs (#40), Finance incentives (#41), HR profile and the central `persons` table (#42), plus Codex's Vapi assistants, call samples, Quality clips and Call records (direct commits).
 
 Open, none touches migrations. Merge in this order, each after pulling `main`:
@@ -31,7 +33,7 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 
 - Vue 3 + Vite + Tailwind (`web/`), no Pinia: state lives in components and `web/api.ts`. No native `<select>`: use `web/UiSelect.vue`.
 - Node 24 TypeScript API run directly by node (`server/*.ts`, no build step on the server). `server/app.ts` is the router; `server/vercel.ts` wraps it for Vercel.
-- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **031** (027 configures the Vapi SIP bridge; 028 adds temporary persona fields; 029 consolidates behavior into one shared AI Layer instruction and removes Vapi prompt modes; 030 adds the unified AI and platform log, `dashboard.runs`). Open PRs #43 and #44 add none. Shared prefixes are fine; never renumber a pushed one.
+- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **034** (027 configures the Vapi SIP bridge; 028 adds temporary persona fields; 029 consolidates behavior into one shared AI Layer instruction and removes Vapi prompt modes; 030 adds the unified AI and platform log, `dashboard.runs`; 031 campaign knowledge and documents; 032 agent avatars; 033 agent nicknames). `db/schema.sql` is the full schema after the last migration: regenerate it with `npm run db:snapshot` after adding one. Open PRs #43 and #44 add none. Shared prefixes are fine; never renumber a pushed one.
 - Voice worker: `agent/` (LiveKit Agents for Node, its own package and Dockerfile).
 
 ## Architecture

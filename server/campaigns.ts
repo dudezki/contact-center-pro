@@ -36,6 +36,12 @@ export async function editable(db: Client, tenant: string, actor: Actor, role: s
   if (role !== 'admin' && campaign.manager_id !== actor.id) reject(403, 'not_campaign_manager');
   return campaign as { direction: string; status: string; queue_id: string; manager_id: string };
 }
+// Whether this person can open the campaign (agents: only campaigns they are assigned to), under the tenant role.
+export async function campaignReadable(db: Client, tenant: string, actor: Actor, role: string, id: string) {
+  const { rows: [row] } = await db.query(`SELECT 1 FROM dashboard.campaigns c WHERE c.tenant_id = $1 AND c.id = $2
+    AND ($3::boolean IS FALSE OR ${assignedTo('c', '$4::uuid')})`, [tenant, id, role === 'agent', actor.id]);
+  if (!row) reject(404, 'campaign_not_found');
+}
 export async function campaigns(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'campaigns');
   const names = new Map((await roster(db, tenant)).map((row) => [row.id, row.subject]));
@@ -297,8 +303,10 @@ export async function createTeam(db: Client, tenant: string, actor: Actor, body:
   return { id: team.id as string, members: members.length };
 }
 
-// Campaign setup: the script agents follow, the AI persona and the campaign's ideal customer profile.
-// Everyone who can open the campaign reads it; its manager and admins change it.
+// Campaign setup: the script agents follow, the campaign's knowledge (the client account it works: company details,
+// products and pricing, policies, FAQs, rules and documents) and its ideal customer profile. Everyone who can open
+// the campaign reads it; its manager and admins change it. The old persona fields are kept in the table but no longer
+// written or used: AI calls are always taken by an AI Layer agent (migration 031).
 export const tones = ['professional', 'friendly', 'consultative', 'direct', 'empathetic'] as const;
 export const companySizes = ['1-10', '11-50', '51-200', '201-1000', '1001-5000', '5000+'] as const;
 const setupLimits = {
@@ -309,27 +317,62 @@ const setupLists = { questions: [12, 200], industries: [20, 60], regions: [20, 6
 type Objection = { objection: string; response: string };
 export type CampaignSetup = { -readonly [K in keyof typeof setupLimits]: string } & { -readonly [K in keyof typeof setupLists]: string[] } & {
   objections: Objection[]; personaTone: typeof tones[number]; companySizes: string[];
+  knowledge: Knowledge; documents: KnowledgeDocument[];
+  // Only when read for a call or simulation: each document's extracted text.
+  documentText?: { name: string; content: string }[];
   version: number; updatedBy: string | null; updatedAt: string | null;
 };
+
+// The campaign's knowledge: what an agent knows about the client account. Every field is optional.
+const knowledgeLimits = { companyName: 120, website: 200, industry: 80, description: 2000, hours: 300, contact: 300,
+  products: 4000, pricing: 4000, policies: 6000, rulesDo: 2000 } as const;
+export type Knowledge = { -readonly [K in keyof typeof knowledgeLimits]: string } & { faqs: { question: string; answer: string }[] };
+export type KnowledgeDocument = { id: string; name: string; type: string; size: number; pages: number | null; uploadedAt: string };
+const blankKnowledge = (): Knowledge => ({ companyName: '', website: '', industry: '', description: '', hours: '', contact: '',
+  products: '', pricing: '', policies: '', rulesDo: '', faqs: [] });
 
 const blankSetup = (): CampaignSetup => ({
   objective: '', opening: '', script: '', questions: [], objections: [], closing: '', disclosure: '',
   personaName: '', personaTone: 'professional', personaLanguage: 'English', personaInstructions: '', guardrails: '', handoff: '',
   industries: [], companySizes: [], regions: [], jobTitles: [], painPoints: '', valueProposition: '', disqualifiers: '',
-  version: 0, updatedBy: null, updatedAt: null
+  knowledge: blankKnowledge(), documents: [], version: 0, updatedBy: null, updatedAt: null
 });
 
 const setupColumns = `objective, opening, script, questions, objections, closing, disclosure,
   persona_name AS "personaName", persona_tone AS "personaTone", persona_language AS "personaLanguage",
   persona_instructions AS "personaInstructions", guardrails, handoff, industries, company_sizes AS "companySizes",
   regions, job_titles AS "jobTitles", pain_points AS "painPoints", value_proposition AS "valueProposition",
-  disqualifiers, version, updated_by AS "updatedBy", updated_at AS "updatedAt"`;
+  disqualifiers, knowledge, version, updated_by AS "updatedBy", updated_at AS "updatedAt"`;
 
 // Reads under the tenant role; the caller has already been authorized for the campaign.
-export async function readSetup(db: Client, tenant: string, campaign: string, names: Map<string, string>): Promise<CampaignSetup> {
+// `withText`: also the documents' extracted text, for a call or simulation's context (never sent to the browser).
+export async function readSetup(db: Client, tenant: string, campaign: string, names: Map<string, string>, withText = false): Promise<CampaignSetup> {
   const { rows: [row] } = await db.query(`SELECT ${setupColumns} FROM dashboard.campaign_setups WHERE tenant_id = $1 AND campaign_id = $2`, [tenant, campaign]);
-  if (!row) return blankSetup();
-  return { ...row, updatedBy: names.get(row.updatedBy) ?? 'Former member' };
+  const { rows: documents } = await db.query(`SELECT id, name, media_type AS type, size, pages, created_at AS "uploadedAt"${withText ? ', content' : ''}
+    FROM dashboard.campaign_documents WHERE tenant_id = $1 AND campaign_id = $2 ORDER BY created_at`, [tenant, campaign]);
+  const meta = documents.map(({ content: _content, ...item }) => item as KnowledgeDocument);
+  const text = withText ? { documentText: documents.map((item) => ({ name: item.name as string, content: item.content as string })) } : {};
+  if (!row) return { ...blankSetup(), documents: meta, ...text };
+  return { ...row, knowledge: { ...blankKnowledge(), ...row.knowledge }, documents: meta, ...text, updatedBy: names.get(row.updatedBy) ?? 'Former member' };
+}
+
+// The knowledge document, validated field by field like the rest of the setup.
+function parseKnowledge(value: unknown, field: (value: unknown, max: number, code: string) => string): Knowledge {
+  if (value === undefined || value === null) return blankKnowledge();
+  if (typeof value !== 'object' || Array.isArray(value)) return reject(400, 'invalid_knowledge');
+  const body = value as Record<string, unknown>;
+  const out = blankKnowledge();
+  for (const [key, max] of Object.entries(knowledgeLimits) as [keyof typeof knowledgeLimits, number][]) out[key] = field(body[key], max, 'invalid_knowledge');
+  if (out.website && !/^https?:\/\/[^\s]+$/i.test(out.website)) reject(400, 'invalid_website');
+  const faqs = body.faqs ?? [];
+  if (!Array.isArray(faqs) || faqs.length > 30) reject(400, 'invalid_faqs');
+  out.faqs = (faqs as unknown[]).map((item) => {
+    if (!item || typeof item !== 'object') return reject(400, 'invalid_faqs');
+    const pair = item as Record<string, unknown>;
+    return { question: field(pair.question, 300, 'invalid_faqs'), answer: field(pair.answer, 1500, 'invalid_faqs') };
+  }).filter((pair) => pair.question || pair.answer);
+  if (out.faqs.some((pair) => !pair.question || !pair.answer)) reject(400, 'invalid_faqs');
+  return out;
 }
 
 // Validates the whole setup document. Text is trimmed; anything too long is refused rather than cut.
@@ -368,6 +411,7 @@ function parseSetup(body: Record<string, unknown>) {
     return { objection: field(pair.objection, 300, 'invalid_objections'), response: field(pair.response, 1000, 'invalid_objections') };
   }).filter((pair) => pair.objection || pair.response);
   if (out.objections.some((pair) => !pair.objection || !pair.response)) reject(400, 'invalid_objections');
+  out.knowledge = parseKnowledge(body.knowledge, field);
   return out;
 }
 
@@ -383,17 +427,16 @@ export async function saveCampaignSetup(db: Client, tenant: string, actor: Actor
   const { rows: [current] } = await db.query('SELECT version FROM dashboard.campaign_setups WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
   if ((current?.version ?? 0) !== expected) reject(409, 'setup_changed');
   const values = [tenant, id, setup.objective, setup.opening, setup.script, setup.questions, JSON.stringify(setup.objections),
-    setup.closing, setup.disclosure, setup.personaName, setup.personaTone, setup.personaLanguage, setup.personaInstructions,
-    setup.guardrails, setup.handoff, setup.industries, setup.companySizes, setup.regions, setup.jobTitles, setup.painPoints,
-    setup.valueProposition, setup.disqualifiers, actor.id];
+    setup.closing, setup.disclosure, setup.guardrails, setup.handoff, setup.industries, setup.companySizes, setup.regions,
+    setup.jobTitles, setup.painPoints, setup.valueProposition, setup.disqualifiers, JSON.stringify(setup.knowledge), actor.id];
+  // The persona columns are left as they are: no longer edited or used (migration 031).
   const { rows: [saved] } = await db.query(`INSERT INTO dashboard.campaign_setups (tenant_id, campaign_id, objective, opening, script,
-      questions, objections, closing, disclosure, persona_name, persona_tone, persona_language, persona_instructions, guardrails,
-      handoff, industries, company_sizes, regions, job_titles, pain_points, value_proposition, disqualifiers, updated_by)
-    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+      questions, objections, closing, disclosure, guardrails, handoff, industries, company_sizes, regions, job_titles, pain_points,
+      value_proposition, disqualifiers, knowledge, updated_by)
+    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19::jsonb, $20)
     ON CONFLICT (tenant_id, campaign_id) DO UPDATE SET objective = EXCLUDED.objective, opening = EXCLUDED.opening,
       script = EXCLUDED.script, questions = EXCLUDED.questions, objections = EXCLUDED.objections, closing = EXCLUDED.closing,
-      disclosure = EXCLUDED.disclosure, persona_name = EXCLUDED.persona_name, persona_tone = EXCLUDED.persona_tone,
-      persona_language = EXCLUDED.persona_language, persona_instructions = EXCLUDED.persona_instructions,
+      disclosure = EXCLUDED.disclosure, knowledge = EXCLUDED.knowledge,
       guardrails = EXCLUDED.guardrails, handoff = EXCLUDED.handoff, industries = EXCLUDED.industries,
       company_sizes = EXCLUDED.company_sizes, regions = EXCLUDED.regions, job_titles = EXCLUDED.job_titles,
       pain_points = EXCLUDED.pain_points, value_proposition = EXCLUDED.value_proposition, disqualifiers = EXCLUDED.disqualifiers,

@@ -18,14 +18,19 @@ a one-off copy of these styles; if a shared piece lacks something, extend it in 
 | Need | Use | Notes |
 |---|---|---|
 | Side drawer (details, settings, adapters, editors, simulator) | `web/QuickView.vue` inside `<Teleport to="body"><Transition name="slide"><div v-if class="panel-layer">` | Slide-in, backdrop, Escape, focus in and back, `wide` for wider content. Emit `drawer` (true/false) so App.vue makes the page inert. Reference: `web/Integrations.vue` |
+| Popover surface (menus, dropdown lists, pickers, field popovers, notifications) | The shared popover rule at the end of `web/style.css` (`--shadow-pop`, `--radius-pop`, line border, short entrance) | Add a new popover's class to that rule; never give a popover its own shadow, radius or keyframes |
+| On/off choice in a form | `web/UiSwitch.vue` (native checkbox, `role="switch"`), several under one legend in `.switch-group` | No tabs, pill groups or big option cards for data entry. A choice among many is a `UiSelect`. Reference: "Who dials" in New campaign (two switches over one `agentMode` field; one always stays on) |
+| Create forms (New contact, New campaign, any "New …") | The shared drawer (`web/QuickView.vue`) with the form's submit and Cancel in its footer (`form="…-create-form"`), or a page of its own when the form is long | Never inline above a list. Reference: New campaign and New contact in `web/App.vue` |
+| Expand-in-place sections | Don't: settings open in the drawer (`web/QuickView.vue`) from a summary card with an Edit button | No `<details>` fold-outs for forms (the Campaign persona is the reference) |
 | Dropdown | `web/UiSelect.vue` | Never a native `<select>`; cell variant in tables, chip variant inside another control |
+| Prompt or instruction text (Markdown) | `web/MarkdownEditor.vue` (TipTap, loaded on demand) | Formatted and Markdown views of one Markdown value, toolbar, character count. Use it for any AI prompt or instruction field |
 | Chat or message input | `web/ChatInput.vue` | One rounded box, the text on top and the controls inside it underneath: attach and model picker on the left, microphone and Send (icon buttons) on the right. Never a text box followed by separate buttons. `compact` (one row) for small chat windows |
 | Edit, clear or history of one field | `web/ContactField.vue` popover | Anchored popover on desktop, bottom sheet on phone |
 | Tabs that may overflow | `web/OverflowTabs.vue` | Overflow goes into a More menu |
 | Loading, error, not found on a page | `web/ProfileState.vue`, the `.skeleton` block | |
 | Status pills | `.status` with `is-ready`, `is-open`, `is-pending`, `lead-lost`, `muted-status` | |
 | Icons | `web/Icon.vue` | Add a path there, not an inline SVG |
-| Product logo and favicon | `web/BrandLogo.vue`; favicons in `index.html` | Web-sized copies of `assets/images/logo.png` and `favicon.png` in `assets/images/web/` (light and dark logo). Regenerate them when the originals change; never ship the full-size originals |
+| Product logo and favicon | `web/BrandLogo.vue`; favicons in `index.html` | Web-sized copies of `assets/images/logo-new.png` and `favicon-new.png` in `assets/images/web/` (light and dark logo). Regenerate them when the originals change; never ship the full-size originals |
 | Motion | the `slide` transition and the existing keyframes in `web/style.css` | Short, purposeful, with a `prefers-reduced-motion` fallback |
 
 ## Layout and density
@@ -62,6 +67,16 @@ a one-off copy of these styles; if a shared piece lacks something, extend it in 
 
 - **Sidebar by role** (docs/10-navigation-by-role.md). Groups such as CRM and Operations collapse; the brand stays
   at the top and the nav scrolls between them.
+- **Collapsible sidebar (wide screens).** The round hamburger button on the sidebar's border, level with the top bar, switches
+  between the full sidebar (248px) and an icon rail (72px); it turns into an arrow on hover to show the direction. The choice
+  is remembered per browser (`cc:rail-collapsed` in localStorage). In the icon rail the brand shows the mark, links show icons
+  with their name as a tooltip, a group's icon is marked when one of its pages is open, the plan card hides, and the user menu opens beside the rail. The width animates through the registered
+  `--rail-w` property; every transition is off under reduced motion. A group's icon opens a **flyout menu** of its pages
+  (`web/RailFlyout.vue`, on the shared popover surface): on hover after a short pause, closing about 280ms after the
+  pointer leaves the icon and every panel; a click pins it until a press outside or Escape; from the keyboard Enter opens
+  it with focus inside, arrows move, Right opens and Left closes a submenu, Escape returns to the icon. Items with
+  `children` open their own flyout beside them, so menus nest to any depth. Phones keep the drawer. Code: `web/App.vue`
+  (`railCollapsed`, `.rail-toggle`), `web/style.css` ("Collapsible sidebar").
 - **The user menu is pinned to the bottom of the sidebar** and shows the person's first name (`firstName` from
   `/api/me`, falling back to the sign-in name). It opens a dropdown with My profile, Workspace settings, the theme
   switch and Sign out (`web/UserMenu.vue`).

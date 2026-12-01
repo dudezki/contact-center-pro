@@ -26,6 +26,8 @@ import { agentVapi, browserTest, phoneTest, saveAgentVapi, saveVapiNumber, vapiS
 import { bargeTrack, removeBridge, setupBridge } from './vapi-bridge.ts';
 import { systemLogs, traceDetail } from './traces.ts';
 import { transcribe } from './dictation.ts';
+import { downloadDocument, removeDocument, uploadDocument } from './campaign-docs.ts';
+import { removeAvatar, serveAvatar, uploadAvatar } from './agent-avatars.ts';
 import { chooseAssistant, draftConfig, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { listProviders, platformUsage, providerVersions, rollbackProvider, saveProvider, setProviderActive } from './providers.ts';
 import { probe, ProviderError } from './llm.ts';
@@ -78,6 +80,18 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   if (write && (!origins.has(req.headers.origin ?? '') || req.headers['x-dashboard-action'] !== '1')) reject(403, 'invalid_origin');
   const assistantPath = /^\/api\/tenants\/([^/]+)\/assistant$/.exec(path);
   // An attachment is the raw request body (not JSON), so it is read before the JSON parser below.
+  // An agent's avatar picture is the raw body too (server/agent-avatars.ts).
+  const avatarUpload = /^\/api\/tenants\/([^/]+)\/ai-agents\/([^/]+)\/avatar$/.exec(path);
+  if (avatarUpload && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    return uploadAvatar(req, uuid(avatarUpload[1]), actor, uuid(avatarUpload[2]), correlation);
+  }
+  // A campaign knowledge document is the raw body too (server/campaign-docs.ts).
+  const documentUpload = /^\/api\/tenants\/([^/]+)\/campaigns\/([^/]+)\/documents$/.exec(path);
+  if (documentUpload && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    return uploadDocument(req, uuid(documentUpload[1]), actor, uuid(documentUpload[2]), correlation);
+  }
   // Dictation: the recording is the raw body too (server/dictation.ts).
   const dictationPath = /^\/api\/tenants\/([^/]+)\/assistant\/transcribe$/.exec(path);
   if (dictationPath && method === 'POST') {
@@ -356,6 +370,17 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (kind === 'runs' && method === 'POST' && child && suffix) return applyEnrichment(db, tenant, actor, uuid(child), body, correlation);
     }
 
+    const avatarPath = /^\/api\/tenants\/([^/]+)\/ai-agents\/([^/]+)\/avatar$/.exec(path);
+    if (avatarPath) {
+      if (method === 'GET') return serveAvatar(db, res, uuid(avatarPath[1]), actor, uuid(avatarPath[2]));
+      if (method === 'DELETE') return removeAvatar(db, uuid(avatarPath[1]), actor, uuid(avatarPath[2]), correlation);
+    }
+    const documentPath = /^\/api\/tenants\/([^/]+)\/campaigns\/([^/]+)\/documents\/([^/]+)$/.exec(path);
+    if (documentPath) {
+      const [, id, campaign, document] = documentPath;
+      if (method === 'GET') return downloadDocument(db, res, uuid(id), actor, uuid(campaign), uuid(document));
+      if (method === 'DELETE') return removeDocument(db, uuid(id), actor, uuid(campaign), uuid(document), correlation);
+    }
     const filePath = /^\/api\/tenants\/([^/]+)\/assistant\/files\/([^/]+)$/.exec(path);
     if (filePath) {
       const [, id, file] = filePath;

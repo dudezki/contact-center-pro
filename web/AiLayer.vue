@@ -3,6 +3,7 @@
 // Everyone sees the agents they may invoke and what each one can read for them. Admins create and edit agents,
 // see their instructions and usage, and set the workspace's daily token cap. The server checks all of that.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import AgentAvatar from './AgentAvatar.vue';
 import Icon from './Icon.vue';
 import AgentEditor from './AgentEditor.vue';
 import { api, ApiError, type AiAgent, type AiLayerView, type VoiceSettingsView } from './api';
@@ -104,10 +105,12 @@ onBeforeUnmount(() => controller.abort());
         <th scope="col" class="view-col"><span class="sr-only">Actions</span></th>
       </tr></thead>
       <tbody><tr v-for="agent in view.agents" :key="agent.id">
-        <td><a class="subject row-link" :href="profileUrl(agent)" @click.prevent="emit('navigate', profileUrl(agent))">{{ agent.name }}</a>
+        <td><div class="agent-cell"><AgentAvatar :name="agent.nickname || agent.name" :src="agent.avatar" size="md" />
+          <div class="agent-cell-text"><a class="subject row-link" :href="profileUrl(agent)" @click.prevent="emit('navigate', profileUrl(agent))">{{ agent.nickname || agent.name }}</a>
+          <span v-if="agent.nickname" class="agent-role">{{ agent.name }}</span>
           <span v-if="voiceLabel(agent)" class="voice-chip" :class="{ gatekeeper: agent.voice.gatekeeper }" :data-tip="voiceTip(agent)"><Icon name="calls" />{{ voiceLabel(agent) }}</span>
           <span v-if="agent.voice.vapiAssistantName" class="meta"><span>Linked Vapi assistant · {{ agent.voice.vapiAssistantName }}</span></span>
-          <span class="meta"><span>{{ agent.purpose }}</span></span></td>
+          <span class="meta"><span>{{ agent.purpose }}</span></span></div></div></td>
         <td><span class="tool-list">{{ (view.canManage ? agent.tools : agent.yourTools).map(toolLabel).join(', ') || 'None' }}</span>
           <span v-if="agent.canDelegate" class="meta"><span>Can hand tasks to other agents</span></span></td>
         <td class="hide-sm">{{ agent.allowedRoles.length ? agent.allowedRoles.map(roleLabel).join(', ') : 'Everyone' }}</td>

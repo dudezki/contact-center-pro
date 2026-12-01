@@ -8,6 +8,14 @@ Each campaign page has a **Setup** tab (Overview · Setup · Contacts · Team) t
 | AI persona | Name, tone (professional, friendly, consultative, direct, empathetic), language, instructions, guardrails, when to hand off to a human. Shown only when the campaign uses AI or blended agents; saved values are kept if the mode changes later |
 | Ideal customer profile | Industries, regions and job titles (up to 20 each), company size bands, pain points, value proposition, disqualifiers |
 
+## Creating a campaign: channels
+
+The Campaigns list has one **New campaign** button (`web/NewCampaignMenu.vue`). It opens a menu of channels from
+`web/campaign-channels.ts`: Inbound calls and Outbound calls can be created; Email marketing, SMS and Social media are
+listed as "Coming soon" for a later phase and cannot be chosen. The create form's type picker reads the same list.
+To add a channel: build its create form and server support (`server/campaigns.ts`, which today accepts only
+`inbound` and `outbound`), then set `available: true` for it.
+
 ## Access
 
 - Read: everyone who can open the campaign. Agents see it as a read-only **call guide** on the campaigns they work.

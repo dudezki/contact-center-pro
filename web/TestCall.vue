@@ -9,9 +9,9 @@ import { api, ApiError } from './api';
 import type { Room } from 'livekit-client';
 import type Vapi from '@vapi-ai/web';
 
-const props = withDefaults(defineProps<{ endpoint: string; body?: Record<string, unknown>; unsaved: boolean; agent: string; title?: string; intro?: string; controlsAtBottom?: boolean;
+const props = withDefaults(defineProps<{ endpoint: string; body?: Record<string, unknown>; unsaved: boolean; agent: string; title?: string; intro?: string; controlsAtBottom?: boolean; hideControls?: boolean; headless?: boolean;
   startRequest?: number; hideStartControl?: boolean; hideTranscript?: boolean }>(),
-  { body: () => ({}), title: 'Test call', intro: '', controlsAtBottom: false, startRequest: 0, hideStartControl: false, hideTranscript: false });
+  { body: () => ({}), title: 'Test call', intro: '', controlsAtBottom: false, hideControls: false, headless: false, startRequest: 0, hideStartControl: false, hideTranscript: false });
 
 // partial: still being spoken. Its text is replaced in place until the final transcript of the segment arrives.
 type Line = { id: string; speaker: 'caller' | 'agent'; text: string; partial?: boolean };
@@ -33,7 +33,8 @@ const stateLabel = computed(() => ({ listening: 'Listening', thinking: 'Thinking
 const live = computed(() => ['connecting', 'waiting', 'live'].includes(phase.value));
 
 watch(phase, (value) => emit('phase', value), { immediate: true });
-watch(() => props.startRequest, (value) => { if (value > 0) void start(); }, { immediate: true });
+// A new start request starts a call. Never on mount: a remounted component (a reopened drawer) must not dial again.
+watch(() => props.startRequest, (value, previous) => { if (value > (previous ?? 0)) void start(); });
 
 function upsert(id: string, speaker: Line['speaker'], text: string, partial = false) {
   const eventId = `${callId}:${id}`;
@@ -158,17 +159,21 @@ async function hangUp() {
 }
 
 onBeforeUnmount(() => { void hangUp(); });
+// A host with its own call buttons (the simulator's chat input) hides ours and drives the call through these.
+defineExpose({ start, hangUp, toggleMute, muted, stateLabel });
 </script>
 
 <template>
-  <section class="test-call" :class="{ 'test-call-bottom-controls': controlsAtBottom }" aria-labelledby="test-call-title">
+  <!-- headless: the host shows the call's status itself (the simulator's header); only a problem shows here. -->
+  <p v-if="headless && problem" class="hint warn test-call-problem" role="alert">{{ problem }}</p>
+  <section v-if="!headless" class="test-call" :class="{ 'test-call-bottom-controls': controlsAtBottom }" aria-labelledby="test-call-title">
     <div class="test-call-head">
       <div>
         <h3 id="test-call-title"><span v-if="live" class="live-dot" :class="{ off: phase !== 'live' }" aria-hidden="true"></span>{{ title }}</h3>
         <p class="hint">{{ phase === 'live' ? `${agent} · ${stateLabel}` : phase === 'waiting' ? 'Waiting for the agent to pick up…'
           : phase === 'connecting' ? 'Connecting…' : intro || `Talk to ${agent} from your browser, using the saved setup.` }}</p>
       </div>
-      <div v-if="!controlsAtBottom" class="test-call-actions">
+      <div v-if="!controlsAtBottom && !hideControls" class="test-call-actions">
         <template v-if="live">
           <button type="button" class="ghost small" :aria-pressed="muted" :disabled="phase === 'connecting'" @click="toggleMute">{{ muted ? 'Unmute' : 'Mute' }}</button>
           <button type="button" class="barge small" @click="hangUp"><Icon name="out" />Hang up</button>
@@ -185,7 +190,7 @@ onBeforeUnmount(() => { void hangUp(); });
       </li>
     </ol>
     <p v-else-if="phase === 'live' && !hideTranscript" class="hint">Say hello. The transcript appears here as you talk.</p>
-    <footer v-if="controlsAtBottom" class="test-call-footer">
+    <footer v-if="controlsAtBottom && !hideControls" class="test-call-footer">
       <div class="test-call-actions">
         <template v-if="live">
           <button type="button" class="ghost small" :aria-pressed="muted" :disabled="phase === 'connecting'" @click="toggleMute">{{ muted ? 'Unmute' : 'Mute' }}</button>

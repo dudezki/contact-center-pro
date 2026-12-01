@@ -13,15 +13,22 @@
     "local:db": "docker compose up -d db",
     "local:setup": "node scripts/local-setup.ts",
     "local": "npm run local:db && npm run local:setup && npm run build && npm start",
-    "local:reset": "docker compose down -v"
+    "local:reset": "docker compose down -v",
+    "db:snapshot": "bash scripts/schema-snapshot.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
+    "@tiptap/extension-placeholder": "3.33.1",
+    "@tiptap/markdown": "3.33.1",
+    "@tiptap/pm": "3.33.1",
+    "@tiptap/starter-kit": "3.33.1",
+    "@tiptap/vue-3": "3.33.1",
     "@vapi-ai/web": "3.1.1",
     "ably": "2.30.0",
     "livekit-client": "^2.24.0",
     "livekit-server-sdk": "^2.19.3",
     "pg": "^8.16.3",
+    "unpdf": "2.1.0",
     "vue": "3.5.46",
     "wavesurfer.js": "8.1.1"
   },

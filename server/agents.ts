@@ -15,6 +15,7 @@ import { agentProvider, savedProviders, type AssistantConfig } from './integrati
 import { ProviderError, startAgentChat, type Chat, type Prompt, type ToolCall, type ToolOutcome, type ToolSpec, type Usage } from './llm.ts';
 import type { AgentExecutionRequest } from './agent-contract.ts';
 import { agentRuns, type Trace } from './traces.ts';
+import { avatarUrl } from './agent-avatars.ts';
 
 export const MAX_AGENTS = 20;
 export const MAX_MODELS = 4;
@@ -36,11 +37,13 @@ export type DataTool = {
 
 export type Agent = {
   id: string; slug: string; name: string; purpose: string; instructions: string; tools: string[];
-  allowedRoles: string[]; canDelegate: boolean; models: AgentModel[]; active: boolean; version: number;
+  allowedRoles: string[]; canDelegate: boolean; models: AgentModel[]; active: boolean; version: number; avatarHash: string | null;
+  // The short first name people call it by ("Cara"); unique in the workspace, ignoring case (migration 033).
+  nickname: string | null;
 };
 
 const columns = `id, slug, name, purpose, instructions, tools, allowed_roles AS "allowedRoles", can_delegate AS "canDelegate",
-  models, active, version, updated_at AS "updatedAt"`;
+  models, active, version, nickname, avatar_hash AS "avatarHash", updated_at AS "updatedAt"`;
 
 // ---- Settings API --------------------------------------------------------------------------------------------
 
@@ -92,8 +95,9 @@ export async function listAgents(db: Client, tenant: string, actor: Actor, catal
     limits: { dailyTokenCap: limits.cap, usedToday: manage ? limits.used : null },
     command: manage ? byAgent.get('command') ?? { runs: 0, tokens: 0 } : null,
     usage: manage ? { byModel, byPerson } : null,
-    agents: visible.map((agent) => ({
+    agents: visible.map(({ avatarHash, ...agent }) => ({
       ...agent,
+      avatar: avatarUrl(tenant, agent.id, avatarHash),
       instructions: manage ? agent.instructions : undefined,
       // What the agent can read when this person asks: its tools intersected with this person's.
       yourTools: agent.tools.filter((name) => mine.has(name)),
@@ -163,7 +167,15 @@ function agentFields(body: Record<string, unknown>, catalog: DataTool[]) {
   if (new Set(list.map((item) => item.provider + '/' + item.model)).size !== list.length) reject(400, 'invalid_models');
   if (body.canDelegate !== undefined && typeof body.canDelegate !== 'boolean') reject(400, 'invalid_can_delegate');
   if (body.active !== undefined && typeof body.active !== 'boolean') reject(400, 'invalid_active');
+  // Nickname: optional; absent keeps the saved one, empty clears it. Letters first, then letters, spaces, ' . -.
+  let nickname: string | null | undefined;
+  if (body.nickname !== undefined) {
+    if (body.nickname !== null && typeof body.nickname !== 'string') reject(400, 'invalid_nickname');
+    nickname = typeof body.nickname === 'string' ? body.nickname.trim().replace(/\s+/g, ' ') || null : null;
+    if (nickname && !/^\p{L}[\p{L} '.-]{0,29}$/u.test(nickname)) reject(400, 'invalid_nickname');
+  }
   return {
+    nickname,
     name: text(body.name, 'name', 60), purpose: text(body.purpose, 'purpose', 300),
     instructions: body.instructions === undefined ? '' : text(body.instructions, 'instructions', 40000, 0),
     tools: [...new Set(tools as string[])], allowedRoles: [...new Set(roles as string[])],
@@ -190,7 +202,7 @@ export async function agentEvent(db: Client, tenant: string, agent: string, kind
     [tenant, agent, kind, actor, summary.slice(0, 400), JSON.stringify(detail)]);
 }
 
-const fieldLabels: Record<string, string> = { name: 'name', purpose: 'purpose', instructions: 'instructions', tools: 'data tools',
+const fieldLabels: Record<string, string> = { nickname: 'nickname', name: 'name', purpose: 'purpose', instructions: 'instructions', tools: 'data tools',
   allowedRoles: 'who can use it', canDelegate: 'hand-offs', models: 'models', active: 'status' };
 
 export async function createAgent(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, catalog: DataTool[], correlation: string) {
@@ -200,10 +212,11 @@ export async function createAgent(db: Client, tenant: string, actor: Actor, body
   await tenantAction(db, tenant, actor.id, 'ai_manage');
   const { rows: [count] } = await db.query('SELECT count(*)::int AS n FROM dashboard.ai_layer_agents WHERE tenant_id=$1', [tenant]);
   if (count.n >= MAX_AGENTS) reject(409, 'agent_limit_reached');
+  await nicknameFree(db, tenant, fields.nickname, null);
   const { rows: [row] } = await db.query(`INSERT INTO dashboard.ai_layer_agents
-      (tenant_id, name, purpose, instructions, tools, allowed_roles, can_delegate, models, active, created_by, updated_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) RETURNING ${columns}`,
-    [tenant, fields.name, fields.purpose, fields.instructions, fields.tools, fields.allowedRoles, fields.canDelegate, JSON.stringify(fields.models), fields.active, actor.id]);
+      (tenant_id, name, purpose, instructions, tools, allowed_roles, can_delegate, models, active, nickname, created_by, updated_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11) RETURNING ${columns}`,
+    [tenant, fields.name, fields.purpose, fields.instructions, fields.tools, fields.allowedRoles, fields.canDelegate, JSON.stringify(fields.models), fields.active, fields.nickname ?? null, actor.id]);
   await agentEvent(db, tenant, row.id, 'created', actor.id, `Created ${row.name}`, { version: row.version });
   await enterControl(db);
   await audit(db, actor.id, tenant, 'ai_agent.create', correlation, row.id);
@@ -218,10 +231,12 @@ export async function updateAgent(db: Client, tenant: string, actor: Actor, id: 
   await checkModels(db, tenant, fields.models);
   await tenantAction(db, tenant, actor.id, 'ai_manage');
   const { rows: [before] } = await db.query(`SELECT ${columns} FROM dashboard.ai_layer_agents WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, [tenant, id]);
+  const nickname = fields.nickname === undefined ? before?.nickname ?? null : fields.nickname;
+  await nicknameFree(db, tenant, nickname, id);
   const { rows: [row] } = await db.query(`UPDATE dashboard.ai_layer_agents SET name=$3, purpose=$4, instructions=$5, tools=$6, allowed_roles=$7,
-      can_delegate=$8, models=$9, active=$10, updated_by=$11, updated_at=now(), version=version+1
+      can_delegate=$8, models=$9, active=$10, nickname=$13, updated_by=$11, updated_at=now(), version=version+1
     WHERE tenant_id=$1 AND id=$2 AND version=$12 RETURNING ${columns}`,
-    [tenant, id, fields.name, fields.purpose, fields.instructions, fields.tools, fields.allowedRoles, fields.canDelegate, JSON.stringify(fields.models), fields.active, actor.id, body.version]);
+    [tenant, id, fields.name, fields.purpose, fields.instructions, fields.tools, fields.allowedRoles, fields.canDelegate, JSON.stringify(fields.models), fields.active, actor.id, body.version, nickname]);
   if (!row) {
     const { rowCount } = await db.query('SELECT 1 FROM dashboard.ai_layer_agents WHERE tenant_id=$1 AND id=$2', [tenant, id]);
     return reject(rowCount ? 409 : 404, rowCount ? 'agent_changed' : 'agent_not_found');
@@ -234,6 +249,14 @@ export async function updateAgent(db: Client, tenant: string, actor: Actor, id: 
   await enterControl(db);
   await audit(db, actor.id, tenant, 'ai_agent.update', correlation, id);
   return row;
+}
+
+// A nickname names one agent per workspace, ignoring case.
+async function nicknameFree(db: Client, tenant: string, nickname: string | null | undefined, self: string | null) {
+  if (!nickname) return;
+  const { rowCount } = await db.query('SELECT 1 FROM dashboard.ai_layer_agents WHERE tenant_id=$1 AND lower(nickname)=lower($2) AND id IS DISTINCT FROM $3',
+    [tenant, nickname, self]);
+  if (rowCount) reject(409, 'nickname_taken');
 }
 
 export async function deleteAgent(db: Client, tenant: string, actor: Actor, id: string, correlation: string) {
@@ -309,7 +332,8 @@ export function delegateTool(run: Run, chain: string[]): ToolSpec | undefined {
     name: DELEGATE,
     description: `Hand a task to one of this workspace's AI agents and get its answer back. Use it when a question fits an agent's purpose. `
       + `The agent reads the same workspace data, limited to what the signed-in person may see. Several agents can work at once: call this tool more than once in a turn. `
-      + `Agents:\n${available.map((agent) => `- ${agent.slug}: ${agent.name}. ${agent.purpose}`).join('\n')}`,
+      + `People may ask for an agent by its nickname (in quotes below); use its slug in the call. `
+      + `Agents:\n${available.map((agent) => `- ${agent.slug}: ${agent.name}${agent.nickname ? ` ("${agent.nickname}")` : ''}. ${agent.purpose}`).join('\n')}`,
     parameters: {
       type: 'object',
       properties: {
@@ -352,7 +376,7 @@ export async function saveUsage(run: Run) {
 export const recordCommand = (run: Run, chat: Chat) => record(run, usageKey('command', run.command), chat.usage, 1);
 
 function agentPrompt(run: Run, agent: Agent, tools: DataTool[]): Prompt {
-  const stable = `You are "${agent.name}", an AI agent inside a contact center dashboard. The Command Center assistant hands you one task at a time and passes your reply on to the person who asked.
+  const stable = `You are "${agent.name}"${agent.nickname ? ` (people call you ${agent.nickname})` : ''}, an AI agent inside a contact center dashboard. The Command Center assistant hands you one task at a time and passes your reply on to the person who asked.
 
 How to work:
 - Answer from the tools. Call them for any fact about the workspace, and never invent numbers, names or trends. If the tools do not cover the task, say so plainly.
@@ -388,13 +412,15 @@ async function delegate(run: Run, call: ToolCall, chain: string[], parent: strin
 
   const id = `h${run.handoffs.length + 1}-${Math.random().toString(36).slice(2, 8)}`;
   const started = Date.now();
-  run.events?.started?.({ id, parent, agent: agent.slug, agentName: agent.name, task });
-  const span = run.trace?.start('agent', agent.name, (parent && run.spans?.get(parent)) || run.traceParent || null, { agentId: agent.id, input: task });
+  // Shown by its nickname ("Asking Cara"), else its role title.
+  const agentName = agent.nickname || agent.name;
+  run.events?.started?.({ id, parent, agent: agent.slug, agentName, task });
+  const span = run.trace?.start('agent', agentName, (parent && run.spans?.get(parent)) || run.traceParent || null, { agentId: agent.id, input: task });
   if (span) (run.spans ??= new Map()).set(id, span.id);
   const finish = (status: Handoff['status'], reply: string, sources: string[], tokens: number, model: string, skipped: string[]): ToolOutcome => {
     span?.end(status === 'done' ? 'success' : 'error', { output: reply, model: model || null, error: status === 'failed' ? reply : null,
       metadata: { tokens, sources, ...(skipped.length ? { skipped } : {}), nested: !!parent } });
-    const handoff: Handoff = { id, parent, agent: agent.slug, agentName: agent.name, task, status, reply, sources, tokens, durationMs: Date.now() - started,
+    const handoff: Handoff = { id, parent, agent: agent.slug, agentName, task, status, reply, sources, tokens, durationMs: Date.now() - started,
       model, ...(skipped.length ? { skipped } : {}) };
     run.handoffs.push(handoff);
     run.events?.finished?.(handoff);

@@ -3,6 +3,20 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
+// A one-page PDF with a line of text, with a correct cross-reference table, for the knowledge document test.
+function tinyPdf(text: string) {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${`BT /F1 18 Tf 72 720 Td (${text}) Tj ET`.length} >>\nstream\nBT /F1 18 Tf 72 720 Td (${text}) Tj ET\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((body, index) => { const at = pdf.length; pdf += `${index + 1} 0 obj\n${body}\nendobj\n`; return at; });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => String(at).padStart(10, '0') + ' 00000 n \n').join('')}`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, 'latin1');
+}
+
 const origin = process.env.CHECK_URL ?? 'http://127.0.0.1:4173';
 if (!process.env.TEST_CREDENTIALS) throw new Error('Use scripts/check-local.sh to create disposable demo credentials');
 const credentials = JSON.parse(await readFile(process.env.TEST_CREDENTIALS, 'utf8')) as { user: string; password: string }[];
@@ -268,9 +282,9 @@ test('call center modules, roles and isolation', async () => {
   const renewalDetail = (await call(N + '/campaigns/' + renewal.slug, agent)).data;
   assert.equal(renewalDetail.canEdit, false);
   assert.ok(renewalDetail.contacts.every((item: { phone: string }) => /^•••-•••-\d{4}$/.test(item.phone)));
-  // Campaign setup: agents who work a campaign read its script and persona; only its manager or an admin changes it.
+  // Campaign setup: agents who work a campaign read its script and knowledge; only its manager or an admin changes it.
   assert.equal(renewalDetail.setup.version, 1);
-  assert.equal(renewalDetail.setup.personaName, 'Ava');
+  assert.deepEqual(renewalDetail.setup.documents, []);
   assert.ok(renewalDetail.setup.companySizes.includes('51-200'));
   const setupOf = (detail: { setup: Record<string, unknown> }) => { const { updatedBy: _b, updatedAt: _a, ...rest } = detail.setup; return rest; };
   const renewalSetup = setupOf(renewalDetail);
@@ -279,21 +293,54 @@ test('call center modules, roles and isolation', async () => {
   assert.equal((await call(N + '/campaigns/' + renewal.id + '/setup', manager, 'PUT', renewalSetup)).status, 403, 'not their campaign');
   const hotlineSetup = setupOf((await call(N + '/campaigns/' + hotlineRow.slug, manager)).data);
   const setupPath = N + '/campaigns/' + hotlineRow.id + '/setup';
-  for (const bad of [{ personaTone: 'pushy' }, { script: 'x'.repeat(8001) }, { companySizes: ['2-3'] }, { industries: 'Retail' },
+  for (const bad of [{ knowledge: { website: 'ftp://northstar.example' } }, { knowledge: { faqs: [{ question: 'Hours?', answer: '' }] } },
+    { knowledge: { products: 'x'.repeat(4001) } }, { knowledge: 'Northstar' }, { script: 'x'.repeat(8001) }, { companySizes: ['2-3'] }, { industries: 'Retail' },
     { objections: [{ objection: 'Too expensive', response: '' }] }, { questions: Array(13).fill('Why?') }, { version: '1' }]) {
     assert.equal((await call(setupPath, manager, 'PUT', { ...hotlineSetup, ...bad })).status, 400, JSON.stringify(bad).slice(0, 80));
   }
   assert.equal((await call(setupPath, manager, 'PUT', { ...hotlineSetup, version: 0 })).status, 409, 'stale version is refused');
+  // The campaign's knowledge saves with the setup; the old persona fields are no longer written, whatever is sent.
   const savedSetup = (await call(setupPath, manager, 'PUT', { ...hotlineSetup, personaName: '  Billie ', industries: ['Retail', 'Retail', ' '],
+    knowledge: { companyName: '  Northstar Telecom ', website: 'https://northstar.example', pricing: 'Basic plan: $20 a month.',
+      faqs: [{ question: 'Can I keep my number?', answer: 'Yes, porting takes a day.' }, { question: '', answer: '' }] },
     companySizes: ['5000+', '1-10'], objections: [{ objection: 'Too expensive', response: 'Walk through the invoice line by line.' }] })).data;
   assert.equal(savedSetup.version, 2);
   const reread = (await call(N + '/campaigns/' + hotlineRow.slug, manager)).data.setup;
-  assert.equal(reread.personaName, 'Billie');
+  assert.equal(reread.personaName, hotlineSetup.personaName, 'the persona is not written any more');
+  assert.equal(reread.knowledge.companyName, 'Northstar Telecom');
+  assert.deepEqual(reread.knowledge.faqs, [{ question: 'Can I keep my number?', answer: 'Yes, porting takes a day.' }]);
   assert.deepEqual(reread.industries, ['Retail']);
   assert.deepEqual(reread.companySizes, ['1-10', '5000+']);
   assert.equal(reread.objections.length, 1);
   assert.equal((await call(setupPath, manager, 'PUT', { ...hotlineSetup, version: 1 })).status, 409, 'someone else saved first');
   assert.ok([403, 404].includes((await call(B + '/campaigns/' + hotlineRow.id + '/setup', jordan, 'PUT', { ...hotlineSetup, version: 2 })).status));
+
+  // Knowledge documents: PDF or UTF-8 text, recognised by content, text extracted on upload; editors add and remove.
+  const docs = N + '/campaigns/' + hotlineRow.id + '/documents';
+  const upload = (cookie: string, name: string, body: Buffer | string, path = docs) => fetch(origin + '/api' + path, { method: 'POST',
+    headers: { cookie, origin, 'x-dashboard-action': '1', 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(name) }, body });
+  const policy = await upload(manager, 'refund policy.txt', 'Refunds: a full refund within 30 days of purchase.\nCancellations: anytime.');
+  assert.equal(policy.status, 200, await policy.clone().text());
+  const policyDoc = await policy.json();
+  assert.deepEqual([policyDoc.name, policyDoc.type], ['refund policy.txt', 'text/plain']);
+  const pdf = await upload(manager, 'price sheet.pdf', tinyPdf('Premium plan costs 45 dollars a month'));
+  assert.equal(pdf.status, 200, await pdf.clone().text());
+  assert.equal((await pdf.json()).pages, 1);
+  assert.equal((await upload(manager, 'again.txt', 'Refunds: a full refund within 30 days of purchase.\nCancellations: anytime.')).status, 409, 'the same file twice');
+  assert.equal((await upload(manager, 'photo.txt', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).status, 415, 'type comes from the content');
+  assert.equal((await upload(manager, 'scan.pdf', '%PDF-1.4 not really a pdf')).status, 422);
+  assert.equal((await upload(agent, 'notes.txt', 'Agents cannot add documents.')).status, 403);
+  assert.ok([403, 404].includes((await upload(jordan, 'x.txt', 'Other workspace', B + '/campaigns/' + hotlineRow.id + '/documents')).status));
+  const listed = (await call(N + '/campaigns/' + hotlineRow.slug, manager)).data.setup.documents;
+  assert.deepEqual(listed.map((item: { name: string }) => item.name), ['refund policy.txt', 'price sheet.pdf']);
+  assert.ok(!JSON.stringify(listed).includes('Refunds:'), 'the page gets the list, never the text');
+  const download = await fetch(origin + '/api' + docs + '/' + policyDoc.id, { headers: { cookie: manager } });
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get('content-disposition') ?? '', /attachment/);
+  assert.match(await download.text(), /full refund within 30 days/);
+  const extraDoc = await upload(manager, 'extra.md', '# Temporary');
+  assert.equal((await call(docs + '/' + (await extraDoc.json()).id, agent, 'DELETE')).status, 403);
+  assert.equal((await call(docs + '/' + randomUUID(), manager, 'DELETE')).status, 404);
   assert.equal(renewal.agentMode, 'ai');
   assert.ok(renewal.contacts > renewal.pending && renewal.live >= 1);
   const tech = plan.queues.find((queue: { name: string }) => queue.name === 'Tech support line').id;
@@ -1058,7 +1105,9 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   // Admins see and manage every agent; others see only the agents they may invoke, without instructions.
   const full = (await call(N + '/ai-agents', admin)).data;
   assert.equal(full.canManage, true);
-  assert.deepEqual(full.agents.map((item: { slug: string }) => item.slug).sort(), ['campaign-analyst', 'floor-monitor', 'qa-reviewer']);
+  assert.deepEqual(full.agents.map((item: { slug: string }) => item.slug).sort(),
+    ['campaign-analyst', 'customer-care-advisor', 'floor-monitor', 'hr-coordinator', 'lead-qualifier', 'operations-audit', 'outbound-caller', 'qa-reviewer']);
+  assert.deepEqual(full.agents.map((item: { nickname: string }) => item.nickname).sort(), ['Cara', 'Hana', 'Leo', 'Max', 'Olivia', 'Oscar', 'Quinn', 'Sofia'], 'seeded with nicknames');
   assert.equal(full.catalog.length, 9);
   assert.ok(full.agents.every((item: { instructions?: string }) => typeof item.instructions === 'string'));
   const forAgent = (await call(N + '/ai-agents', agent)).data;
@@ -1106,6 +1155,41 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.deepEqual([log1[0].type, log1[0].status, log1[0].output], ['event', 'success', 'Changed purpose']);
   assert.deepEqual(log1[0].metadata, { version: created.data.version + 1, fields: ['purpose'] });
   assert.equal(log1[0].by.name, 'ns-admin');
+  // Nicknames: letters first, unique in the workspace ignoring case; absent keeps it, empty clears it.
+  const scout = (await call(N + '/ai-agents', admin)).data.agents.find((item: { id: string }) => item.id === created.data.id);
+  const patchScout = async (nickname: unknown) => call(N + '/ai-agents/' + created.data.id, admin, 'PATCH',
+    { ...(await call(N + '/ai-agents', admin)).data.agents.find((item: { id: string }) => item.id === created.data.id), nickname });
+  assert.equal((await patchScout('1st scout')).data.code, 'invalid_nickname');
+  assert.equal((await patchScout('<b>Scout</b>')).data.code, 'invalid_nickname');
+  assert.equal((await patchScout('cara')).data.code, 'nickname_taken', 'the Campaign analyst is already Cara');
+  const named = await patchScout('  Scout ');
+  assert.equal(named.status, 200, JSON.stringify(named.data));
+  assert.equal(named.data.nickname, 'Scout');
+  const { nickname: _keep, ...withoutNickname } = (await call(N + '/ai-agents', admin)).data.agents.find((item: { id: string }) => item.id === created.data.id);
+  assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'PATCH', withoutNickname)).data.nickname, 'Scout', 'absent keeps it');
+  assert.equal(scout.nickname, null);
+
+  // Avatars: admins upload a PNG, JPEG or WebP picture (never SVG), up to 256 KB; the workspace sees it; initials without one.
+  const avatarPath = N + '/ai-agents/' + created.data.id + '/avatar';
+  const postAvatar = (cookie: string, body: Buffer | string, path = avatarPath) => fetch(origin + '/api' + path, { method: 'POST',
+    headers: { cookie, origin, 'x-dashboard-action': '1', 'content-type': 'application/octet-stream' }, body });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  assert.equal((await call(N + '/ai-agents', admin)).data.agents.find((item: { id: string }) => item.id === created.data.id).avatar, null);
+  assert.equal((await postAvatar(admin, '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')).status, 415, 'no SVG');
+  assert.equal((await postAvatar(admin, Buffer.alloc(300 * 1024, 1))).status, 413);
+  assert.equal((await postAvatar(manager, png)).status, 403, 'only AI Layer admins');
+  const uploaded = await postAvatar(admin, png);
+  assert.equal(uploaded.status, 200, await uploaded.clone().text());
+  const avatarUrl = (await uploaded.json()).avatar as string;
+  assert.match(avatarUrl, new RegExp(`/ai-agents/${created.data.id}/avatar\\?v=[0-9a-f]{16}$`));
+  assert.equal((await call(N + '/ai-agents', admin)).data.agents.find((item: { id: string }) => item.id === created.data.id).avatar, avatarUrl);
+  const picture = await fetch(origin + avatarUrl, { headers: { cookie: manager } });
+  assert.equal(picture.status, 200, 'the workspace can see it');
+  assert.equal(picture.headers.get('content-type'), 'image/png');
+  assert.equal(picture.headers.get('x-content-type-options'), 'nosniff');
+  assert.ok([403, 404].includes((await fetch(origin + avatarUrl, { headers: { cookie: beaconAdmin } })).status), 'another workspace cannot see it');
+  assert.equal((await call(avatarPath, admin, 'DELETE')).data.avatar, null);
+  assert.equal((await fetch(origin + avatarUrl, { headers: { cookie: admin } })).status, 404);
   assert.equal((await call(N + '/ai-agents/' + created.data.id, manager, 'DELETE')).status, 403);
   assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'DELETE')).status, 200);
   assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'DELETE')).status, 404);
@@ -1135,6 +1219,7 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.match(JSON.stringify(agentRequests.at(-1)!.system), /role \\"agent\\"/);
   const command = log.filter((item) => item.tools?.some((tool: { name: string }) => tool.name === 'delegate_to_agent')).at(-1)!;
   assert.deepEqual(command.tools.find((tool: { name: string }) => tool.name === 'delegate_to_agent').input_schema.properties.agent.enum, ['campaign-analyst']);
+  assert.match(command.tools.find((tool: { name: string }) => tool.name === 'delegate_to_agent').description, /campaign-analyst: Campaign analyst \("Cara"\)/, 'agents are offered with their nicknames');
   // The saved chat keeps the sub-thread.
   // The hand-off is an agent run in the agent's Logs for the person who asked and for admins, never for other members.
   const asked = (await call(N + '/ai-agents/campaign-analyst', agent)).data.logs.find((item: { type: string }) => item.type === 'agent');
@@ -1310,7 +1395,8 @@ test('model providers: platform admins edit versioned definitions, roll back, te
   await setAgents(northstar.id, admin, () => false);
   assert.equal((await call(N + '/assistant', admin, 'POST', { messages: [{ role: 'user', content: 'Hello' }] })).status, 200);
   const mockLog = async () => (await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()) as Record<string, any>[];
-  assert.equal((await mockLog()).at(-1)!.temperature, 0.2);
+  // The latest OpenAI-format request (Ollama's): other requests to the shared stand-in may land in between.
+  assert.equal((await mockLog()).filter((item) => item.format === 'openai').at(-1)!.temperature, 0.2);
   const back = await call('/platform/model-providers/ollama/rollback', platformAdmin, 'POST', { version: ollama.version });
   assert.equal(back.data.provider.version, ollama.version);
   assert.equal((await call('/platform/model-providers/ollama/rollback', platformAdmin, 'POST', { version: 999 })).status, 404);
@@ -1454,6 +1540,20 @@ test('voice agent: managers start browser test calls; the worker reads setups an
     return { status: res.status, data: await res.json() };
   };
 
+  // Campaigns have no persona: without an AI Layer agent (picked, or the Gatekeeper inbound) the test call is refused.
+  const settingsBefore = (await call(N + '/voice/settings', manager)).data;
+  if (!settingsBefore.inboundAgentId) {
+    assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')).data.code, 'voice_agent_required');
+  }
+  const agentNamed = async () => (await call(N + '/ai-agents', manager)).data.agents.find((item: { slug: string }) => item.slug === 'campaign-analyst');
+  const analyst = await agentNamed();
+  // Only an active agent takes calls; earlier tests may have switched this one off.
+  if (!analyst.active) assert.equal((await call(N + '/ai-agents/' + analyst.id, manager, 'PATCH', { ...analyst, active: true })).status, 200);
+  const analystVoice = (await call(N + `/ai-agents/${analyst.id}/voice`, manager)).data;
+  const inboundVoice = await call(N + `/ai-agents/${analyst.id}/voice`, manager, 'PUT', { direction: 'inbound', profile: analystVoice.profile, version: analystVoice.version });
+  assert.equal(inboundVoice.status, 200, JSON.stringify(inboundVoice.data));
+  assert.equal((await call(N + '/voice/settings', manager, 'PUT', { inboundAgentId: analyst.id })).status, 200);
+
   // Only the campaign's manager or an admin may start one, and only in their own workspace.
   assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, agent, 'POST')).status, 403);
   assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, quality, 'POST')).status, 403);
@@ -1489,6 +1589,11 @@ test('voice agent: managers start browser test calls; the worker reads setups an
   assert.equal(session.data.sessionId, started.data.sessionId);
   assert.match(session.data.agent.instructions, /Billing hotline/);
   assert.match(session.data.agent.instructions, /Northstar Contact Solutions/);
+  // The campaign's knowledge and its documents' text are the agent's context (saved by the setup test above).
+  assert.match(session.data.agent.instructions, /Northstar Telecom/);
+  assert.match(session.data.agent.instructions, /Can I keep my number\?/);
+  assert.match(session.data.agent.instructions, /full refund within 30 days/);
+  assert.match(session.data.agent.instructions, /Premium plan costs 45 dollars/, 'text extracted from the PDF');
   assert.equal(session.data.agent.models.stt, 'deepgram/nova-3');
   assert.ok(session.data.agent.greeting.length > 0);
   assert.equal((await worker('/sessions', { voiceToken, room: started.data.room })).status, 409, 'a start token works once');
@@ -1534,6 +1639,11 @@ test('voice agent: managers start browser test calls; the worker reads setups an
     const begun = await worker('/sessions', { voiceToken: token, room: item.data.room });
     assert.equal((await worker(`/sessions/${begun.data.sessionId}/events`, { events: [{ type: 'end', reason: 'hung_up' }] }, { 'x-voice-session': begun.data.sessionToken })).status, 200);
   }
+  // Put the Gatekeeper and the agent's voice back as they were for the later tests.
+  assert.equal((await call(N + '/voice/settings', manager, 'PUT', { inboundAgentId: settingsBefore.inboundAgentId ?? null })).status, 200);
+  const restored = (await call(N + `/ai-agents/${analyst.id}/voice`, manager)).data;
+  assert.equal((await call(N + `/ai-agents/${analyst.id}/voice`, manager, 'PUT', { direction: analystVoice.direction, profile: analystVoice.profile, version: restored.version })).status, 200);
+  if (!analyst.active) assert.equal((await call(N + '/ai-agents/' + analyst.id, manager, 'PATCH', { ...(await agentNamed()), active: false })).status, 200);
 });
 
 test('global dialer: admins assign caller IDs and credit, the server enforces countries and balance, per workspace', async () => {
@@ -1730,6 +1840,13 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
     script: 'Ask how quickly the caller reached the right team.' };
   assert.equal((await call(N + `/campaigns/${simulationCampaign.id}/setup`, manager, 'PUT', simulationSetup)).status, 200);
   assert.equal((await call(N + `/campaigns/${simulationCampaign.id}/voice-agent`, manager, 'PUT', { agentId: gatekeeper })).status, 200);
+  // The simulator's "View prompt": the one compiled prompt a call gets, without a model call.
+  const compiledPrompt = await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, manager, 'POST',
+    { campaignId: simulationCampaign.id, direction: 'inbound', turns: [], preview: true });
+  assert.equal(compiledPrompt.status, 200, JSON.stringify(compiledPrompt.data));
+  assert.match(compiledPrompt.data.instructions, /Collect feedback about the new support process/);
+  assert.match(compiledPrompt.data.greeting, /Gwen/);
+  assert.equal(compiledPrompt.data.reply, undefined);
   const campaignOpening = await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, manager, 'POST',
     { campaignId: simulationCampaign.id, direction: 'inbound', turns: [] });
   assert.equal(campaignOpening.status, 200, JSON.stringify(campaignOpening.data));
@@ -1799,7 +1916,7 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
   assert.equal((await call(N + `/campaigns/${outbound.id}/phone-test`, admin, 'POST', { phone: '+15550100000' })).data.code, 'outbound_trunk_missing');
   assert.equal((await call(N + `/campaigns/${hotline.id}/phone-test`, admin, 'POST', { phone: '+15550100000' })).data.code, 'outbound_trunk_missing');
 
-  // Clean up: the campaign goes back to its persona.
+  // Clean up: the campaign goes back to the workspace default.
   assert.equal((await call(N + `/campaigns/${outbound.id}/voice-agent`, admin, 'PUT', { agentId: null })).data.agentId, null);
 
   // Settings saves are partial: saving the Gatekeeper leaves the agent name alone, and the other way round.
@@ -2009,7 +2126,7 @@ test('vapi: a workspace links its own Vapi assistants; numbers, webhooks and pho
   assert.equal((await call(N + '/voice/vapi-bridge', admin, 'DELETE')).status, 200);
   assert.equal((await call(voicePath, admin)).data.vapiBridge, false);
 
-  // Clean up: back to LiveKit, the campaign to its persona, the agent unlinked, the connection removed.
+  // Clean up: back to LiveKit, the campaign to the default, the agent unlinked, the connection removed.
   assert.equal((await call(N + `/campaigns/${outbound.id}/voice-agent`, admin, 'PUT', { agentId: null })).status, 200);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/vapi`, admin, 'PUT', { assistantId: null })).data.assistantId, null);
   assert.equal((await call(N + '/voice/vapi', admin, 'PUT', { numberId: null })).data.defaultNumberId, null);

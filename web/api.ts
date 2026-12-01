@@ -50,14 +50,22 @@ export type CampaignDetail = {
 // the campaign's own Setup persona.
 export type CampaignVoice = {
   agentId: string | null; gatekeeper: { id: string; name: string; slug: string } | null;
-  options: { id: string; name: string; slug: string; active: boolean }[]; phoneTest: boolean; trunk: boolean; backend: string;
+  // Each agent as a card in the picker: its persona name, voice adapter and model.
+  options: { id: string; name: string; slug: string; active: boolean; persona: string; adapter: 'livekit' | 'vapi'; model: string | null; avatar: string | null; nickname: string | null }[];
+  phoneTest: boolean; trunk: boolean; backend: string;
   simulationProvider: 'livekit' | 'vapi';
 };
+// The AI Layer agent that speaks on a campaign's AI calls: the one picked on it if still active, otherwise the
+// Gatekeeper (inbound). Null when the campaign's own Setup persona answers. Shared by the header, Setup and voice section.
+export function speakingAgent(voice: CampaignVoice) {
+  const chosen = voice.options.find((item) => item.id === voice.agentId);
+  return chosen?.active ? chosen : voice.gatekeeper;
+}
 export type VoiceDirection = 'inbound' | 'outbound' | 'both';
 // The standard voice agent profile, cc.voice-agent/v1 (server/voice-profile.ts).
 export type VoiceProfile = {
   talkProvider: 'workspace' | 'livekit' | 'vapi';
-  schema: 'cc.voice-agent/v1'; identity: { name: string; role: string }; language: string; tone: CampaignSetup['personaTone'];
+  schema: 'cc.voice-agent/v1'; identity: { name: string; role: string }; language: string; tone: 'professional' | 'friendly' | 'consultative' | 'direct' | 'empathetic';
   disclosure: string; inbound: { greeting: string }; outbound: { opening: string; voicemail: 'hang_up' | 'leave_message'; voicemailMessage: string };
   goal: string; instructions: string; knowledge: string; guardrails: string; handoff: string; closing: string;
   limits: { maxCallMinutes: number }; models: { stt: string | null; llm: string | null; tts: string | null; voice: string | null };
@@ -83,12 +91,19 @@ export type VoiceSettingsView = {
 export type CampaignSetup = {
   objective: string; opening: string; script: string; questions: string[]; objections: { objection: string; response: string }[];
   closing: string; disclosure: string;
-  personaName: string; personaTone: 'professional' | 'friendly' | 'consultative' | 'direct' | 'empathetic'; personaLanguage: string;
-  personaInstructions: string; guardrails: string; handoff: string;
+  // guardrails ("Never do") and handoff are part of the knowledge's Rules. Campaigns have no persona of their own.
+  guardrails: string; handoff: string;
   industries: string[]; companySizes: string[]; regions: string[]; jobTitles: string[];
   painPoints: string; valueProposition: string; disqualifiers: string;
+  knowledge: CampaignKnowledge; documents: KnowledgeDocument[];
   version: number; updatedBy: string | null; updatedAt: string | null;
 };
+// What AI agents know about the client account a campaign works (server/campaigns.ts).
+export type CampaignKnowledge = {
+  companyName: string; website: string; industry: string; description: string; hours: string; contact: string;
+  products: string; pricing: string; policies: string; rulesDo: string; faqs: { question: string; answer: string }[];
+};
+export type KnowledgeDocument = { id: string; name: string; type: string; size: number; pages: number | null; uploadedAt: string };
 export type Segment = 'consumer' | 'small_business' | 'enterprise';
 export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'converted' | 'lost';
 export type Person = {
@@ -147,6 +162,8 @@ export type AiAgent = {
   id: string; slug: string; name: string; purpose: string; instructions?: string; tools: string[]; allowedRoles: string[];
   canDelegate: boolean; models: AgentModel[]; active: boolean; version: number; updatedAt: string;
   yourTools: string[]; usage?: { runs: number; tokens: number };
+  // The agent's picture (server/agent-avatars.ts), or null for initials; and the short name people call it by.
+  avatar: string | null; nickname: string | null;
   // Phone calls: the saved voice direction (null when voice is off) and whether it is the workspace Gatekeeper.
   voice: { direction: 'inbound' | 'outbound' | 'both' | null; gatekeeper: boolean; vapiAssistantName: string | null };
 };
@@ -372,6 +389,22 @@ const messages: Record<string,string> = {
   assistant_rate_limited: 'That’s a lot of questions in a minute. Wait a moment and ask again.',
   assistant_busy: 'The assistant is busy right now. Try again in a moment.',
   invalid_model_choice: 'Choose a model from the list.',
+  avatar_too_large: 'That picture is too large. Try a smaller image.',
+  avatar_type_not_allowed: 'Use a PNG, JPEG or WebP picture.',
+  avatar_empty: 'That picture is empty.',
+  invalid_nickname: 'A nickname starts with a letter and has up to 30 letters, spaces, apostrophes, dots or hyphens.',
+  nickname_taken: 'Another agent in this workspace already has that nickname.',
+  voice_agent_required: 'Pick the AI Layer agent that takes this campaign’s calls first (Setup, AI agent).',
+  invalid_knowledge: 'One of the knowledge fields is too long.',
+  invalid_faqs: 'Each FAQ needs a question and an answer, up to 30.',
+  document_too_large: 'That file is over 4 MB.',
+  document_empty: 'That file is empty.',
+  document_type_not_allowed: 'Upload a PDF, TXT, MD or CSV file.',
+  document_unreadable: 'That PDF could not be read.',
+  document_has_no_text: 'That PDF has no selectable text (a scan?). Upload a text version.',
+  document_already_added: 'That file is already added.',
+  too_many_documents: 'A campaign can have up to 10 documents. Remove one first.',
+  document_not_found: 'That document is gone. Reload the page.',
   model_not_available: 'That model is no longer connected to this workspace. Pick another one.',
   dictation_unavailable: 'Dictation needs an OpenAI connection in Settings, Integrations.',
   dictation_misconfigured: 'The OpenAI connection could not transcribe. A workspace admin can check it in Settings, Integrations.',
@@ -505,3 +538,24 @@ export type LogRun = {
   metadata: Record<string, unknown>; steps?: number; tokens?: number;
   agent?: { name: string; slug: string } | null; by?: { name: string; slug: string } | null;
 };
+
+// Avatar uploads: the picture is cropped to a centred square and scaled to 256×256 in the browser, as WebP (or PNG
+// where the browser cannot encode WebP), then sent as the raw body. The server checks type and size again.
+export async function uploadAgentAvatar(tenant: string, agent: string, file: File): Promise<string | null> {
+  if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') throw new ApiError(415, 'avatar_type_not_allowed');
+  const bitmap = await createImageBitmap(file).catch(() => { throw new ApiError(415, 'avatar_type_not_allowed'); });
+  const side = Math.min(bitmap.width, bitmap.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  canvas.getContext('2d')!.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 256, 256);
+  bitmap.close();
+  const encode = (type: string) => new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.86));
+  let blob = await encode('image/webp');
+  if (!blob || blob.type !== 'image/webp') blob = await encode('image/png');
+  if (!blob) throw new ApiError(415, 'avatar_type_not_allowed');
+  const response = await fetch(`/api/tenants/${tenant}/ai-agents/${agent}/avatar`, { method: 'POST', body: blob,
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Dashboard-Action': '1' } });
+  const body = await response.json().catch(() => ({})) as { avatar?: string | null; code?: string };
+  if (!response.ok) throw new ApiError(response.status, body.code ?? '');
+  return body.avatar ?? null;
+}

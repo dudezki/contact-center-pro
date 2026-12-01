@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import AgentAvatar from './AgentAvatar.vue';
 import ChatInput from './ChatInput.vue';
 import QuickView from './QuickView.vue';
 import TestCall from './TestCall.vue';
@@ -11,6 +12,8 @@ const props = withDefaults(defineProps<{
   tenant: string;
   agentId: string;
   name: string;
+  // The agent's picture for the header (AgentAvatar shows initials without one).
+  avatar?: string | null;
   revision: number;
   dirty: boolean;
   open: boolean;
@@ -70,7 +73,33 @@ const thinking = ref(false);
 const simProblem = ref('');
 const log = ref<HTMLElement>();
 const callRequested = ref(false);
-const callStartRequest = ref(0);
+const call = ref<InstanceType<typeof TestCall>>();
+// "View prompt": the compiled instructions for this agent (and campaign, and direction), fetched without a model call.
+const promptView = ref(false);
+const prompt = ref<{ instructions: string; greeting: string; problem: string; copied: boolean }>({ instructions: '', greeting: '', problem: '', copied: false });
+async function togglePrompt() {
+  promptView.value = !promptView.value;
+  if (!promptView.value) return;
+  prompt.value = { instructions: '', greeting: '', problem: '', copied: false };
+  try {
+    const compiled = await api<{ instructions: string; greeting: string }>(`${base}/simulate`, 'POST',
+      { preview: true, direction: simDirection.value, turns: [], ...(props.campaignId ? { campaignId: props.campaignId } : {}) });
+    prompt.value = { ...prompt.value, ...compiled };
+  } catch (reason) { prompt.value.problem = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+}
+async function copyPrompt() {
+  try { await navigator.clipboard.writeText(prompt.value.instructions); prompt.value.copied = true; setTimeout(() => { prompt.value.copied = false; }, 1500); } catch { /* blocked: the text stays selectable */ }
+}
+// The header's avatar and status line: the agent's initials, a presence dot for the call, and what is happening.
+const presence = computed(() => callPhase.value === 'live' ? 'live' : ['connecting', 'waiting'].includes(callPhase.value) ? 'ringing' : 'idle');
+const callStatus = computed(() => {
+  if (callPhase.value === 'connecting') return 'Connecting…';
+  if (callPhase.value === 'waiting') return 'Waiting for the agent…';
+  if (callPhase.value === 'live') return `On call · ${call.value?.stateLabel ?? 'Live'}`;
+  if (callPhase.value === 'ended') return 'Call ended';
+  if (thinking.value) return 'Replying…';
+  return voiceAvailable.value ? 'Ready to chat or call' : 'Chat only';
+});
 const callPhase = ref<'idle' | 'connecting' | 'waiting' | 'live' | 'ended'>('idle');
 const agentName = computed(() => view.value?.profile.identity.name || props.name);
 const voiceAvailable = computed(() => campaignSimulation.value || savedDirections.value.length > 0);
@@ -153,7 +182,8 @@ async function exchange(next: Turn[]) {
 function startVoice() {
   if (!voiceAvailable.value || thinking.value || dirty.value || voiceActive.value) return;
   callRequested.value = true;
-  callStartRequest.value++;
+  // Only this press starts a call; opening the drawer again never does.
+  void nextTick(() => call.value?.start());
 }
 
 // Live call lines: a partial line (still being spoken) is replaced in place until its final transcript arrives.
@@ -172,7 +202,6 @@ function newConversation() {
   draft.value = '';
   simProblem.value = '';
   callRequested.value = false;
-  callStartRequest.value = 0;
   callPhase.value = 'idle';
 }
 
@@ -186,7 +215,6 @@ watch(simDirection, () => {
   draft.value = '';
   simProblem.value = '';
   callRequested.value = false;
-  callStartRequest.value = 0;
   callPhase.value = 'idle';
 });
 </script>
@@ -195,16 +223,36 @@ watch(simDirection, () => {
   <Teleport to="body">
     <Transition name="slide">
       <div v-if="open" class="panel-layer">
-        <QuickView :title="title" :problem="actionProblem" :wide="true" :scroll="false" @close="emit('close')">
+        <QuickView :title="title" :problem="actionProblem" :scroll="false" @close="emit('close')">
+          <template #lead>
+            <span class="sim-avatar-wrap" :class="'sim-' + presence"><AgentAvatar :name="agentName" :src="avatar ?? null" size="md" /><i class="sim-presence"></i></span>
+          </template>
           <template #eyebrow>
-            <span>{{ agentName }}</span><span v-if="campaignName">· {{ campaignName }}</span>
+            <span class="sim-eyebrow">{{ agentName }}<template v-if="campaignName"> · {{ campaignName }}</template>
+              · <span class="sim-status" role="status">{{ callStatus }}</span></span>
           </template>
           <template #actions>
+            <button v-if="ready" class="ghost small" type="button" :aria-pressed="promptView" :disabled="voiceActive" @click="togglePrompt">{{ promptView ? 'Conversation' : 'View prompt' }}</button>
             <button v-if="showAgentActions" class="ghost small" type="button" @click="emit('edit')">Edit agent</button>
             <button v-if="showAgentActions" class="ghost small danger-text" type="button" @click="emit('delete')">Delete</button>
           </template>
 
-          <div class="simulator-content">
+          <!-- The compiled prompt: exactly what a call or simulation of this agent gets (server/voice-profile.ts). -->
+          <div v-if="promptView" class="sim-prompt" aria-label="Compiled prompt">
+            <p v-if="prompt.problem" class="alert" role="alert">{{ prompt.problem }}</p>
+            <div v-else-if="!prompt.instructions" class="skeleton" role="status"><span class="sr-only">Compiling the prompt…</span><i></i><i></i></div>
+            <template v-else>
+              <div class="sim-prompt-head">
+                <p class="hint">{{ campaignName ? `${agentName} on ${campaignName}` : agentName }}, {{ simDirection }} · {{ prompt.instructions.length.toLocaleString() }} characters. Agent prompt, campaign script, knowledge and documents, compiled into one.</p>
+                <button class="ghost small" type="button" @click="copyPrompt">{{ prompt.copied ? 'Copied' : 'Copy' }}</button>
+              </div>
+              <h3 class="sim-prompt-label">Opening line</h3>
+              <p class="sim-prompt-greeting">{{ prompt.greeting }}</p>
+              <h3 class="sim-prompt-label">Instructions</h3>
+              <pre class="sim-prompt-text">{{ prompt.instructions }}</pre>
+            </template>
+          </div>
+          <div v-show="!promptView" class="simulator-content">
             <div v-if="ready && savedDirections.length > 1" class="sim-controls" role="group" aria-label="Call direction">
               <div class="filters quality-tabs">
                 <button v-for="item in savedDirections" :key="item" type="button" class="filter" :aria-pressed="simDirection === item"
@@ -236,11 +284,11 @@ watch(simDirection, () => {
                     <time>{{ turn.role === 'assistant' ? agentName : 'You' }}</time>
                   </li>
                 </ol>
-                <div v-if="callRequested" class="sim-test-call">
-                  <TestCall :endpoint="endpoint" :body="talkBody" :unsaved="dirty" :agent="agentName" :title="talkTitle" :intro="talkIntro"
-                    :start-request="callStartRequest" hide-start-control hide-transcript controls-at-bottom
-                    @line="addVoiceLine" @phase="callPhase = $event" />
-                </div>
+                <!-- The live call runs here without a section of its own: its status is in the header, its words in the
+                     transcript above, and its buttons in the message box. -->
+                <TestCall v-if="callRequested" :endpoint="endpoint" :body="talkBody" :unsaved="dirty" :agent="agentName" :title="talkTitle" :intro="talkIntro"
+                  ref="call" hide-start-control hide-transcript hide-controls headless
+                  @line="addVoiceLine" @phase="callPhase = $event" />
                 <p v-if="thinking" class="hint sim-status" role="status">{{ agentName }} is replying…</p>
                 <p v-if="simProblem" class="alert" role="alert">{{ simProblem }}</p>
               </template>
@@ -258,9 +306,15 @@ watch(simDirection, () => {
                 <button class="ghost cc-attach" type="button" :disabled="thinking" aria-label="New conversation" data-tip="New conversation" @click="newConversation"><Icon name="plus" /></button>
               </template>
               <template #actions>
-                <button class="ghost cc-attach sim-mic" type="button" :aria-label="!voiceAvailable ? 'Set up voice to talk' : voiceActive ? 'Voice call in progress' : callPhase === 'ended' ? 'Call again' : 'Talk to agent'"
+                <!-- The live call is driven from here: a green phone starts it; once connected, mute and a red hang-up. -->
+                <template v-if="voiceActive">
+                  <button class="ghost cc-attach sim-mute" type="button" :aria-pressed="!!call?.muted" :aria-label="call?.muted ? 'Unmute microphone' : 'Mute microphone'"
+                    :data-tip="call?.muted ? 'Unmute' : 'Mute'" :disabled="callPhase === 'connecting'" @click="call?.toggleMute()"><Icon :name="call?.muted ? 'mic-off' : 'mic'" /></button>
+                  <button class="sim-call sim-hangup" type="button" aria-label="Hang up" data-tip="Hang up" @click="call?.hangUp()"><Icon name="calls" /></button>
+                </template>
+                <button v-else class="sim-call sim-dial" type="button" :aria-label="!voiceAvailable ? 'Set up voice to talk' : callPhase === 'ended' ? 'Call again' : 'Talk to agent'"
                   :data-tip="voiceAvailable ? (callPhase === 'ended' ? 'Call again' : 'Talk to agent') : 'Set up voice to talk'"
-                  :disabled="thinking || dirty || voiceActive || !voiceAvailable" @click="startVoice"><Icon name="mic" /></button>
+                  :disabled="thinking || dirty || !voiceAvailable" @click="startVoice"><Icon name="calls" /></button>
               </template>
             </ChatInput>
           </template>

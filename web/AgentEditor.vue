@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // The AI Layer agent editor drawer, used by the AI Layer table for creation and list edits.
 // Admins only; the server checks `ai_manage` and the agent's version on every save.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type AiAgent, type AiLayerView } from './api';
 import { ago } from './labels';
+// Loaded on demand: the editor (TipTap/ProseMirror) is only needed by people who edit prompts.
+const MarkdownEditor = defineAsyncComponent(() => import('./MarkdownEditor.vue'));
 
 const props = defineProps<{ tenant: string; view: Pick<AiLayerView, 'catalog' | 'roles' | 'providers'>; agent: AiAgent | null }>();
 const emit = defineEmits<{ close: []; saved: [agent: AiAgent]; deleted: [name: string]; drawer: [open: boolean] }>();
@@ -14,7 +16,7 @@ const emit = defineEmits<{ close: []; saved: [agent: AiAgent]; deleted: [name: s
 const base = `/api/tenants/${props.tenant}/ai-agents`;
 const source = props.agent;
 const form = ref({
-  name: source?.name ?? '', purpose: source?.purpose ?? '', instructions: source?.instructions ?? '', tools: [...(source?.tools ?? [])],
+  nickname: source?.nickname ?? '', name: source?.name ?? '', purpose: source?.purpose ?? '', instructions: source?.instructions ?? '', tools: [...(source?.tools ?? [])],
   allowedRoles: [...(source?.allowedRoles ?? [])], canDelegate: source?.canDelegate ?? false, active: source?.active ?? true,
 });
 // The ordered model list. A blank model uses the one saved for that provider in Settings, Integrations.
@@ -83,10 +85,12 @@ onBeforeUnmount(() => emit('drawer', false));
         <template #eyebrow>AI Layer agent</template>
         <form id="agent-form" class="side-form" @input="dirty = true" @change="dirty = true" @submit.prevent="save">
           <label>Name<input v-model="form.name" required maxlength="60" autocomplete="off" placeholder="Campaign analyst"></label>
+          <label>Nickname <span class="muted">optional, what people call it</span><input v-model="form.nickname" maxlength="30" autocomplete="off" placeholder="Cara"></label>
           <label>Purpose<input v-model="form.purpose" required maxlength="300" autocomplete="off" placeholder="What it is for, in one sentence">
             <span class="hint">The Command Center reads this to decide when to hand the agent a task.</span></label>
-          <label>General instructions<textarea v-model="form.instructions" rows="8" maxlength="40000" placeholder="Behavior, rules and response guidance for this agent"></textarea>
-            <span class="hint">The single provider-independent system instruction shared by every deployment. Provider-specific prompts do not override it.</span></label>
+          <div class="md-field"><span class="md-field-label" aria-hidden="true">General instructions</span>
+            <MarkdownEditor v-model="form.instructions" label="General instructions" :maxlength="40000" :min-rows="8" placeholder="Behavior, rules and response guidance for this agent" />
+            <span class="hint">The single provider-independent system instruction shared by every deployment. Provider-specific prompts do not override it.</span></div>
           <fieldset class="ai-fieldset">
             <legend>Data tools</legend>
             <label v-for="tool in view.catalog" :key="tool.name" class="check" :title="tool.description"><input v-model="form.tools" type="checkbox" :value="tool.name"> {{ tool.label }}</label>

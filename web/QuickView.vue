@@ -31,9 +31,13 @@ onBeforeUnmount(() => {
   <div class="panel-backdrop" aria-hidden="true" @click="emit('close')"></div>
   <aside ref="panel" class="side-panel" :class="{ 'side-panel-wide': wide }" role="dialog" aria-modal="true" :aria-labelledby="heading" @keydown="keydown">
     <header class="side-panel-head">
-      <div>
-        <p v-if="$slots.eyebrow" class="side-panel-eyebrow"><slot name="eyebrow" /></p>
-        <h2 :id="heading">{{ title }}</h2>
+      <!-- lead: an optional avatar or mark before the title, such as the simulator's agent with its call status. -->
+      <div class="side-panel-heading">
+        <slot name="lead" />
+        <div>
+          <p v-if="$slots.eyebrow" class="side-panel-eyebrow"><slot name="eyebrow" /></p>
+          <h2 :id="heading">{{ title }}</h2>
+        </div>
       </div>
       <div class="side-panel-head-actions">
         <slot name="actions" />

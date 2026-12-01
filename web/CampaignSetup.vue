@@ -1,14 +1,16 @@
 <script setup lang="ts">
-// Campaign setup tab: the call script every agent follows, the persona an AI agent speaks as, and the ideal
-// customer profile (ICP) the campaign targets. The campaign's manager and admins edit it here; everyone else who
+// Campaign setup tab: the call script every agent follows, the campaign's knowledge (the client account it works:
+// company, products and pricing, policies and FAQs, rules, documents), the AI Layer agent that takes its AI calls,
+// and the ideal customer profile (ICP) the campaign targets. The campaign's manager and admins edit it here; everyone else who
 // works the campaign reads it as their call guide. The server checks the role, the campaign and every value again
 // on save (saveCampaignSetup in server/campaigns.ts) and refuses a save over someone else's newer version.
 import { computed, ref, watch } from 'vue';
 import Icon from './Icon.vue';
+import QuickView from './QuickView.vue';
 import TagInput from './TagInput.vue';
 import UiSelect from './UiSelect.vue';
 import CampaignVoiceAgent from './CampaignVoice.vue';
-import type { Campaign, CampaignSetup, CampaignVoice } from './api';
+import { api, ApiError, speakingAgent, type Campaign, type CampaignSetup, type CampaignVoice, type KnowledgeDocument } from './api';
 
 const props = defineProps<{ tenant: string; campaign: string; campaignName: string; setup: CampaignSetup; canEdit: boolean; agentMode: Campaign['agentMode'];
   aiAgent: string | null; direction: 'inbound' | 'outbound'; busy: boolean; voice: CampaignVoice }>();
@@ -18,29 +20,89 @@ type Form = Omit<CampaignSetup, 'updatedBy' | 'updatedAt'>;
 const copy = (setup: CampaignSetup): Form => {
   const { updatedBy: _by, updatedAt: _at, ...rest } = setup;
   return { ...rest, questions: [...rest.questions], objections: rest.objections.map((pair) => ({ ...pair })),
-    industries: [...rest.industries], companySizes: [...rest.companySizes], regions: [...rest.regions], jobTitles: [...rest.jobTitles] };
+    industries: [...rest.industries], companySizes: [...rest.companySizes], regions: [...rest.regions], jobTitles: [...rest.jobTitles],
+    knowledge: { ...rest.knowledge, faqs: rest.knowledge.faqs.map((pair) => ({ ...pair })) }, documents: [] };
 };
 const form = ref<Form>(copy(props.setup));
 // A newer saved version replaces the form; background refreshes of the same version leave edits alone.
 watch(() => props.setup.version, () => { form.value = copy(props.setup); });
 const touched = computed(() => JSON.stringify(form.value) !== JSON.stringify(copy(props.setup)));
+// Documents are not part of the form: they upload and delete on their own (server/campaign-docs.ts).
+const documents = ref<KnowledgeDocument[]>([...props.setup.documents]);
+watch(() => props.setup.documents, (next) => { documents.value = [...next]; });
 watch(touched, (value) => emit('dirty', value));
 
 const usesAi = computed(() => props.agentMode !== 'human');
 // The AI Layer agent that speaks on this campaign, if any (as in CampaignVoice.vue). It speaks from its own voice
 // profile, so the campaign persona fields are not used and fold away.
-const speaking = computed(() => {
-  const chosen = props.voice.options.find((item) => item.id === props.voice.agentId);
-  return chosen?.active ? chosen : props.voice.gatekeeper;
-});
-const tones = [
-  { value: 'professional', label: 'Professional', detail: 'Clear, courteous and efficient' },
-  { value: 'friendly', label: 'Friendly', detail: 'Warm and conversational' },
-  { value: 'consultative', label: 'Consultative', detail: 'Asks first, then recommends' },
-  { value: 'direct', label: 'Direct', detail: 'Short and to the point' },
-  { value: 'empathetic', label: 'Empathetic', detail: 'Patient, for sensitive calls' }
+const speaking = computed(() => speakingAgent(props.voice));
+// Knowledge groups open in the shared drawer from their summary card (no fold-out sections); App.vue makes the page
+// behind it inert while it is open.
+type Group = 'company' | 'offer' | 'policies' | 'rules' | 'documents';
+const groups: { key: Group; title: string; icon: string; blurb: string }[] = [
+  { key: 'company', title: 'Company', icon: 'tenants', blurb: 'Who the client is: name, website, hours, contact.' },
+  { key: 'offer', title: 'Products and pricing', icon: 'campaigns', blurb: 'What they sell, and the prices agents may quote.' },
+  { key: 'policies', title: 'Policies and FAQs', icon: 'note', blurb: 'Refunds, shipping, cancellations, common questions.' },
+  { key: 'rules', title: 'Rules', icon: 'lock', blurb: 'What agents always do, never do, and when to hand off.' },
+  { key: 'documents', title: 'Documents', icon: 'attach', blurb: 'PDF, TXT, MD or CSV files about the account.' },
 ];
-const toneLabel = computed(() => tones.find((tone) => tone.value === props.setup.personaTone)?.label ?? props.setup.personaTone);
+const open = ref<Group | null>(null);
+const opener = ref<HTMLElement | null>(null);
+watch(open, (value, previous) => { if (!!value !== !!previous) emit('drawer', !!value); });
+function openGroup(group: Group, event: Event) {
+  opener.value = event.currentTarget as HTMLElement;
+  open.value = group;
+}
+function closeGroup() {
+  open.value = null;
+  requestAnimationFrame(() => opener.value?.focus({ preventScroll: true }));
+}
+const groupTitle = computed(() => groups.find((item) => item.key === open.value)?.title ?? '');
+const k = computed(() => form.value.knowledge);
+// One line on each card: what is filled in so far.
+function summary(group: Group) {
+  const filled = (values: string[]) => values.filter((value) => value.trim()).length;
+  if (group === 'company') return k.value.companyName || (filled([k.value.website, k.value.description, k.value.hours, k.value.contact]) ? 'Details added' : 'Not filled in');
+  if (group === 'offer') return [k.value.products && 'Products', k.value.pricing && 'Pricing'].filter(Boolean).join(' · ') || 'Not filled in';
+  if (group === 'policies') return [k.value.policies && 'Policies', k.value.faqs.length && `${k.value.faqs.length} FAQ${k.value.faqs.length === 1 ? '' : 's'}`].filter(Boolean).join(' · ') || 'Not filled in';
+  if (group === 'rules') { const set = filled([k.value.rulesDo, form.value.guardrails, form.value.handoff]); return set ? `${set} of 3 set` : 'Not filled in'; }
+  return documents.value.length ? `${documents.value.length} of 10 files` : 'No files yet';
+}
+const addFaq = () => { if (k.value.faqs.length < 30) k.value.faqs.push({ question: '', answer: '' }); };
+const faqIncomplete = computed(() => k.value.faqs.some((pair) => !pair.question.trim() !== !pair.answer.trim()));
+const badWebsite = computed(() => !!k.value.website.trim() && !/^https?:\/\/\S+$/i.test(k.value.website.trim()));
+
+// Documents: upload straight away (the raw file, its name in a header), remove with a confirm.
+const picker = ref<HTMLInputElement>();
+const uploading = ref(false);
+const docProblem = ref('');
+const size = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+const kind = (type: string) => ({ 'application/pdf': 'PDF', 'text/plain': 'Text', 'text/markdown': 'Markdown', 'text/csv': 'CSV' } as Record<string, string>)[type] ?? type;
+const docBase = () => `/api/tenants/${props.tenant}/campaigns/${props.campaign}/documents`;
+async function upload() {
+  const files = [...(picker.value?.files ?? [])];
+  if (picker.value) picker.value.value = '';
+  docProblem.value = '';
+  uploading.value = true;
+  try {
+    for (const file of files) {
+      const response = await fetch(docBase(), { method: 'POST', body: file,
+        headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), 'X-Dashboard-Action': '1' } });
+      const body = await response.json().catch(() => ({})) as KnowledgeDocument & { code?: string };
+      if (!response.ok) throw new ApiError(response.status, body.code ?? '');
+      documents.value = [...documents.value, body];
+    }
+  } catch (reason) { docProblem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  finally { uploading.value = false; }
+}
+async function removeDocument(doc: KnowledgeDocument) {
+  if (!window.confirm(`Remove ${doc.name}? Agents stop using it on new calls.`)) return;
+  docProblem.value = '';
+  try {
+    await api(`${docBase()}/${doc.id}`, 'DELETE');
+    documents.value = documents.value.filter((item) => item.id !== doc.id);
+  } catch (reason) { docProblem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+}
 const sizes = ['1-10', '11-50', '51-200', '201-1000', '1001-5000', '5000+'] as const;
 const sizeLabel = (size: string) => size === '5000+' ? '5,000+' : size.replace('1001-5000', '1,001-5,000').replace('201-1000', '201-1,000') + ' staff';
 const toggleSize = (size: string) => {
@@ -50,16 +112,20 @@ const toggleSize = (size: string) => {
 
 const addQuestion = () => { if (form.value.questions.length < 12) form.value.questions.push(''); };
 const addObjection = () => { if (form.value.objections.length < 12) form.value.objections.push({ objection: '', response: '' }); };
-const incomplete = computed(() => form.value.objections.some((pair) => !pair.objection.trim() !== !pair.response.trim()));
+const incomplete = computed(() => form.value.objections.some((pair) => !pair.objection.trim() !== !pair.response.trim()) || faqIncomplete.value || badWebsite.value);
 
-const empty = computed(() => !props.setup.version);
+const empty = computed(() => !props.setup.version && !props.setup.documents.length);
+const hasKnowledge = computed(() => Object.entries(props.setup.knowledge).some(([key, value]) => key === 'faqs' ? (value as unknown[]).length : !!value)
+  || !!props.setup.guardrails || !!props.setup.handoff || props.setup.documents.length > 0);
 const when = (value: string | null) => value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
 const paragraphs = (value: string) => value.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
 
 function submit() {
   if (incomplete.value) return;
-  emit('save', { ...form.value, questions: form.value.questions.map((item) => item.trim()).filter(Boolean),
-    objections: form.value.objections.filter((pair) => pair.objection.trim() || pair.response.trim()) });
+  const { documents: _documents, ...fields } = form.value;
+  emit('save', { ...fields, questions: form.value.questions.map((item) => item.trim()).filter(Boolean),
+    objections: form.value.objections.filter((pair) => pair.objection.trim() || pair.response.trim()),
+    knowledge: { ...form.value.knowledge, faqs: form.value.knowledge.faqs.filter((pair) => pair.question.trim() || pair.answer.trim()) } });
 }
 function discard() { form.value = copy(props.setup); }
 </script>
@@ -110,27 +176,27 @@ function discard() { form.value = copy(props.setup); }
       </div>
     </section>
 
-    <section class="cs-section" aria-labelledby="setup-persona">
-      <header class="cs-head"><h2 id="setup-persona">AI persona</h2>
-        <p>{{ usesAi ? (aiAgent ? `How ${aiAgent} speaks on this campaign.` : 'How the AI agent speaks on this campaign.') : 'Not used: this campaign has human agents only.' }}</p></header>
+    <!-- Knowledge: what AI agents know about the client account. Each group is a summary card; Edit opens its fields
+         in the shared drawer. Agents get all of it, with the script and customer profile, on calls and simulations. -->
+    <section class="cs-section" aria-labelledby="setup-knowledge">
+      <header class="cs-head"><h2 id="setup-knowledge">Knowledge</h2><p>What agents know about the client this campaign works for. AI agents get it on every call and simulation.</p></header>
+      <ul class="cs-fields cs-knowledge" aria-label="Knowledge">
+        <li v-for="group in groups" :key="group.key" class="cs-half cs-knowledge-card">
+          <span class="avatar-picker-avatar tone-0" aria-hidden="true"><Icon :name="group.icon" /></span>
+          <div class="cs-knowledge-text"><strong>{{ group.title }}</strong><span>{{ summary(group.key) }}</span></div>
+          <button type="button" class="ghost small" :aria-label="(group.key === 'documents' ? 'Manage ' : 'Edit ') + group.title" @click="openGroup(group.key, $event)">
+            <Icon :name="group.key === 'documents' ? 'attach' : 'edit'" />{{ group.key === 'documents' ? 'Manage' : 'Edit' }}</button>
+        </li>
+      </ul>
+    </section>
+
+    <section class="cs-section" aria-labelledby="setup-agent">
+      <header class="cs-head"><h2 id="setup-agent">AI agent</h2>
+        <p>{{ usesAi ? 'The AI Layer agent that takes this campaign’s AI calls, with the script and knowledge above as context.' : 'Not used: this campaign has human agents only.' }}</p></header>
       <div class="cs-fields">
-        <p v-if="!usesAi" class="hint cs-full">The persona applies when AI {{ direction === 'inbound' ? 'answers' : 'dials' }}. Anything saved here is kept if the campaign switches to AI or blended later.</p>
-        <template v-else>
-          <CampaignVoiceAgent class="cs-full" :tenant="tenant" :campaign="campaign" :campaign-name="campaignName" :direction="direction" :voice="voice" :unsaved="touched"
-            :persona="setup.personaName || aiAgent || 'the AI agent'" :can-simulate="canEdit" @changed="(value) => emit('voice', value)"
-            @navigate="(url) => emit('navigate', url)" @drawer="(open) => emit('drawer', open)" />
-          <details class="cs-full cs-persona" :open="!speaking">
-            <summary>Campaign persona<span class="hint">{{ speaking ? `Not used while ${speaking.name} speaks` : 'Used for this campaign’s AI calls' }}</span></summary>
-            <div class="cs-fields">
-              <label class="cs-third">Persona name<input v-model="form.personaName" maxlength="60" placeholder="Ava"></label>
-              <label class="cs-third">Tone<UiSelect v-model="form.personaTone" label="Tone" :options="tones" /></label>
-              <label class="cs-third">Language<input v-model="form.personaLanguage" maxlength="40" placeholder="English"></label>
-              <label class="cs-full">Persona instructions<textarea v-model="form.personaInstructions" rows="4" maxlength="4000" placeholder="Who the agent is, what it knows about the offer, how it keeps the call moving."></textarea></label>
-              <label class="cs-half">Guardrails<textarea v-model="form.guardrails" rows="3" maxlength="2000" placeholder="Never quote prices not in the script. Never ask for card numbers."></textarea></label>
-              <label class="cs-half">Hand off to a human when<textarea v-model="form.handoff" rows="3" maxlength="1000" placeholder="The caller asks for a person, is upset, or wants to cancel."></textarea></label>
-            </div>
-          </details>
-        </template>
+        <p v-if="!usesAi" class="hint cs-full">Pick an agent here when the campaign switches to AI or blended.</p>
+        <CampaignVoiceAgent v-else class="cs-full" :tenant="tenant" :campaign="campaign" :campaign-name="campaignName" :direction="direction" :voice="voice" :unsaved="touched"
+          @changed="(value) => emit('voice', value)" @navigate="(url) => emit('navigate', url)" @drawer="(open) => emit('drawer', open)" />
       </div>
     </section>
 
@@ -151,6 +217,79 @@ function discard() { form.value = copy(props.setup); }
         <label class="cs-third">Disqualifiers<textarea v-model="form.disqualifiers" rows="3" maxlength="1000" placeholder="Under contract elsewhere until next year; fewer than 5 seats."></textarea></label>
       </div>
     </section>
+
+    <Teleport to="body">
+      <Transition name="slide">
+        <div v-if="open" class="panel-layer">
+          <QuickView :title="groupTitle" @close="closeGroup">
+            <template #eyebrow>Knowledge · {{ campaignName }}</template>
+            <div v-if="open === 'company'" class="side-form">
+              <label>Company name<input v-model="form.knowledge.companyName" maxlength="120" placeholder="Northstar Telecom"></label>
+              <label>Website<input v-model="form.knowledge.website" type="url" maxlength="200" placeholder="https://northstar.example"></label>
+              <p v-if="badWebsite" class="hint warn">Start the website with https:// or http://.</p>
+              <label>Industry<input v-model="form.knowledge.industry" maxlength="80" placeholder="Telecommunications"></label>
+              <label>About the company<textarea v-model="form.knowledge.description" rows="4" maxlength="2000" placeholder="What they do, who their customers are, what makes them different."></textarea></label>
+              <label>Business hours<input v-model="form.knowledge.hours" maxlength="300" placeholder="Mon–Fri 8am–8pm ET, Sat 9am–1pm"></label>
+              <label>Support contact<input v-model="form.knowledge.contact" maxlength="300" placeholder="support@northstar.example, 1-800-555-0100"></label>
+            </div>
+            <div v-else-if="open === 'offer'" class="side-form">
+              <label>Products and services<textarea v-model="form.knowledge.products" rows="7" maxlength="4000" placeholder="Each plan or product, what it includes and who it suits."></textarea></label>
+              <label>Pricing<textarea v-model="form.knowledge.pricing" rows="6" maxlength="4000" placeholder="Prices, discounts and terms agents may quote. Agents quote only what is written here."></textarea></label>
+            </div>
+            <div v-else-if="open === 'policies'" class="side-form">
+              <label>Policies<textarea v-model="form.knowledge.policies" rows="7" maxlength="6000" placeholder="Refunds, cancellations, shipping, warranty, privacy."></textarea></label>
+              <fieldset class="cs-list">
+                <legend class="sr-only">Frequently asked questions</legend>
+                <div class="cs-list-head"><span class="cs-list-title" aria-hidden="true">Frequently asked questions</span>
+                  <button v-if="form.knowledge.faqs.length < 30" type="button" class="ghost small" @click="addFaq"><Icon name="plus" />Add question</button></div>
+                <ol v-if="form.knowledge.faqs.length" class="cs-rows cs-faqs">
+                  <li v-for="(pair, index) in form.knowledge.faqs" :key="index">
+                    <label>Question<input v-model="pair.question" maxlength="300" placeholder="Can I keep my number?"></label>
+                    <label>Answer<textarea v-model="pair.answer" rows="2" maxlength="1500" placeholder="Yes. Porting takes one to three business days."></textarea></label>
+                    <button type="button" class="ghost icon-button" :aria-label="'Remove question ' + (index + 1)" data-tip="Remove" @click="form.knowledge.faqs.splice(index, 1)"><Icon name="close" /></button>
+                  </li>
+                </ol>
+                <p v-else class="hint">No questions yet.</p>
+                <p v-if="faqIncomplete" class="hint warn" role="alert">Each question needs an answer.</p>
+              </fieldset>
+            </div>
+            <div v-else-if="open === 'rules'" class="side-form">
+              <label>Always do<textarea v-model="form.knowledge.rulesDo" rows="4" maxlength="2000" placeholder="Confirm the caller’s name. Offer the callback window before ending."></textarea></label>
+              <label>Never do<textarea v-model="form.guardrails" rows="4" maxlength="2000" placeholder="Never quote prices not in Pricing. Never ask for card numbers."></textarea></label>
+              <label>Hand off to a human when<textarea v-model="form.handoff" rows="3" maxlength="1000" placeholder="The caller asks for a person, is upset, or wants to cancel."></textarea></label>
+            </div>
+            <div v-else class="side-form">
+              <p class="hint">Agents read the text of these files on every call and simulation. Up to 10 files, 4 MB each: PDF (with selectable text), TXT, MD or CSV. Long files reach the agent only in part, so keep them focused.</p>
+              <ul v-if="documents.length" class="cs-docs">
+                <li v-for="doc in documents" :key="doc.id">
+                  <span class="avatar-picker-avatar tone-2" aria-hidden="true"><Icon name="note" /></span>
+                  <div class="cs-knowledge-text"><a :href="`${docBase()}/${doc.id}`" download>{{ doc.name }}</a>
+                    <span>{{ kind(doc.type) }} · {{ size(doc.size) }}<template v-if="doc.pages"> · {{ doc.pages }} {{ doc.pages === 1 ? 'page' : 'pages' }}</template></span></div>
+                  <button type="button" class="ghost icon-button" :aria-label="'Remove ' + doc.name" data-tip="Remove" @click="removeDocument(doc)"><Icon name="close" /></button>
+                </li>
+              </ul>
+              <p v-else class="hint">No files yet.</p>
+              <p v-if="docProblem" class="alert" role="alert">{{ docProblem }}</p>
+              <input ref="picker" type="file" class="sr-only" accept=".pdf,.txt,.md,.csv,application/pdf,text/plain,text/markdown,text/csv" multiple tabindex="-1" aria-hidden="true" @change="upload">
+              <button type="button" class="ghost" :disabled="uploading || documents.length >= 10" @click="picker?.click()"><Icon name="plus" />{{ uploading ? 'Uploading…' : 'Upload files' }}</button>
+            </div>
+            <template #footer>
+              <template v-if="open === 'documents'">
+                <span class="hint foot-note">Files save as soon as they upload.</span>
+                <span class="foot-spacer"></span>
+                <button class="primary" type="button" @click="closeGroup">Done</button>
+              </template>
+              <template v-else>
+                <span class="hint foot-note">{{ touched ? 'Unsaved changes' : 'Saved with the campaign setup' }}</span>
+                <span class="foot-spacer"></span>
+                <button class="ghost" type="button" @click="closeGroup">Done</button>
+                <button class="primary" type="button" :disabled="busy || incomplete || !touched" @click="submit(); closeGroup()">Save setup</button>
+              </template>
+            </template>
+          </QuickView>
+        </div>
+      </Transition>
+    </Teleport>
 
     <div class="setup-actions cs-actions">
       <span class="hint">{{ touched ? 'Unsaved changes' : setup.version ? `Last saved by ${setup.updatedBy} · ${when(setup.updatedAt)}` : 'Not saved yet' }}</span>
@@ -177,16 +316,25 @@ function discard() { form.value = copy(props.setup); }
           <div v-if="setup.disclosure"><dt>Required disclosure</dt><dd class="said">{{ setup.disclosure }}</dd></div>
         </dl>
       </section>
-      <section v-if="usesAi && (setup.personaName || setup.personaInstructions || setup.guardrails || setup.handoff)" class="setup-block" aria-labelledby="guide-persona">
-        <div class="block-head"><h2 id="guide-persona">AI persona</h2><span>{{ aiAgent ?? 'AI agent' }}</span></div>
+      <section v-if="hasKnowledge" class="setup-block" aria-labelledby="guide-knowledge">
+        <div class="block-head"><h2 id="guide-knowledge">Knowledge</h2><span>{{ setup.knowledge.companyName || 'The client account' }}</span></div>
         <dl class="facts">
-          <div v-if="setup.personaName"><dt>Name</dt><dd>{{ setup.personaName }}</dd></div>
-          <div><dt>Tone</dt><dd>{{ toneLabel }}</dd></div>
-          <div><dt>Language</dt><dd>{{ setup.personaLanguage }}</dd></div>
-          <div v-if="setup.personaInstructions" class="wide"><dt>Instructions</dt><dd class="pre">{{ setup.personaInstructions }}</dd></div>
-          <div v-if="setup.guardrails"><dt>Guardrails</dt><dd class="pre">{{ setup.guardrails }}</dd></div>
-          <div v-if="setup.handoff"><dt>Hands off to a human when</dt><dd>{{ setup.handoff }}</dd></div>
+          <div v-if="setup.knowledge.companyName"><dt>Company</dt><dd>{{ setup.knowledge.companyName }}<template v-if="setup.knowledge.industry"> · {{ setup.knowledge.industry }}</template></dd></div>
+          <div v-if="setup.knowledge.website"><dt>Website</dt><dd><a :href="setup.knowledge.website" target="_blank" rel="noopener noreferrer">{{ setup.knowledge.website }}</a></dd></div>
+          <div v-if="setup.knowledge.hours"><dt>Business hours</dt><dd>{{ setup.knowledge.hours }}</dd></div>
+          <div v-if="setup.knowledge.contact"><dt>Support contact</dt><dd>{{ setup.knowledge.contact }}</dd></div>
+          <div v-if="setup.knowledge.description" class="wide"><dt>About</dt><dd class="pre">{{ setup.knowledge.description }}</dd></div>
+          <div v-if="setup.knowledge.products" class="wide"><dt>Products and services</dt><dd class="pre">{{ setup.knowledge.products }}</dd></div>
+          <div v-if="setup.knowledge.pricing" class="wide"><dt>Pricing</dt><dd class="pre">{{ setup.knowledge.pricing }}</dd></div>
+          <div v-if="setup.knowledge.policies" class="wide"><dt>Policies</dt><dd class="pre">{{ setup.knowledge.policies }}</dd></div>
+          <div v-if="setup.knowledge.rulesDo"><dt>Always do</dt><dd class="pre">{{ setup.knowledge.rulesDo }}</dd></div>
+          <div v-if="setup.guardrails"><dt>Never do</dt><dd class="pre">{{ setup.guardrails }}</dd></div>
+          <div v-if="setup.handoff"><dt>Hand off to a human when</dt><dd>{{ setup.handoff }}</dd></div>
         </dl>
+        <div v-if="setup.knowledge.faqs.length"><h3>Frequently asked questions</h3>
+          <dl class="objections-read"><div v-for="pair in setup.knowledge.faqs" :key="pair.question"><dt>{{ pair.question }}</dt><dd>{{ pair.answer }}</dd></div></dl></div>
+        <div v-if="setup.documents.length"><h3>Documents</h3>
+          <ul class="read-list"><li v-for="doc in setup.documents" :key="doc.id"><a :href="`${docBase()}/${doc.id}`" download>{{ doc.name }}</a> <span class="muted">· {{ kind(doc.type) }} · {{ size(doc.size) }}</span></li></ul></div>
       </section>
       <section class="setup-block" aria-labelledby="guide-icp">
         <div class="block-head"><h2 id="guide-icp">Ideal customer profile</h2></div>

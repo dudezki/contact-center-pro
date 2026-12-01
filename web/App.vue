@@ -14,6 +14,7 @@ import QualityReview from './QualityReview.vue';
 import CallRecords from './CallRecords.vue';
 import { base64, type Clip } from './clips';
 import QuickEdit, { type EditTarget } from './QuickEdit.vue';
+import QuickView from './QuickView.vue';
 import ContactPage from './ContactPage.vue';
 import EnrichPanel from './EnrichPanel.vue';
 import LeadPage from './LeadPage.vue';
@@ -23,6 +24,14 @@ import CampaignSetup from './CampaignSetup.vue';
 import Integrations from './Integrations.vue';
 import SystemLogs from './SystemLogs.vue';
 import BrandLogo from './BrandLogo.vue';
+import brandMark from '../assets/images/web/favicon-180.png';
+import { vOverlayScroll } from './overlay-scroll';
+import RailFlyout, { type FlyoutItem } from './RailFlyout.vue';
+import NewCampaignMenu from './NewCampaignMenu.vue';
+import UiSwitch from './UiSwitch.vue';
+import { campaignChannels, type CampaignChannel } from './campaign-channels';
+import CampaignHead from './CampaignHead.vue';
+import StaffGrid from './StaffGrid.vue';
 import { integrationTabs, isIntegrationTab, type IntegrationTab } from './integrationTabs';
 import AiLayer from './AiLayer.vue';
 import AgentPage from './AgentPage.vue';
@@ -825,7 +834,23 @@ const campaignTotals = computed(() => {
     pending: outbound.reduce((sum, item) => sum + item.pending, 0)
   };
 });
-function openCampaignForm(direction: 'inbound' | 'outbound') {
+// "Who dials / answers" is two switches over the one agentMode field: AI only, humans only, or both (blended).
+// One of the two always stays on, so the field never has no value.
+const formUsesAi = computed({
+  get: () => campaignForm.value.agentMode !== 'human',
+  set: (on: boolean) => { campaignForm.value.agentMode = on ? (formUsesHumans.value ? 'blended' : 'ai') : 'human'; dirty.value = true; }
+});
+const formUsesHumans = computed({
+  get: () => campaignForm.value.agentMode !== 'ai',
+  set: (on: boolean) => { campaignForm.value.agentMode = on ? (formUsesAi.value ? 'blended' : 'human') : 'ai'; dirty.value = true; }
+});
+// New contact and New campaign open their form in the drawer; the page behind is inert until it closes.
+const createDrawer = computed(() => creating.value && (section.value === 'contacts' || (section.value === 'campaigns' && !!board.value)));
+function cancelCreate() { creating.value = false; dirty.value = false; }
+// The "New campaign" menu lists every channel; only call campaigns can be created so far (web/campaign-channels.ts).
+function openCampaignForm(channel: CampaignChannel) {
+  if (channel !== 'inbound' && channel !== 'outbound') return;
+  const direction = channel;
   campaignForm.value = { ...blankCampaign(), direction, agentMode: direction === 'inbound' ? 'blended' : 'ai',
     queueId: board.value?.queues[0]?.id ?? '', aiAgentId: board.value?.aiAgents[0]?.id ?? '', prospectListId: board.value?.prospectLists[0]?.id ?? '' };
   creating.value = true;
@@ -1076,6 +1101,63 @@ const drawer = ref<HTMLElement>();
 const menuButton = ref<HTMLButtonElement>();
 const narrowQuery = window.matchMedia('(max-width: 900px)');
 const syncNarrow = () => { narrow.value = narrowQuery.matches; if (!narrow.value) closeDrawer(false); };
+// On wide screens the sidebar collapses to an icon rail from the round button on its border. The choice is a
+// per-browser convenience, remembered in localStorage when it is available; phones keep the drawer instead.
+const railKey = 'cc:rail-collapsed';
+const railCollapsed = ref(readRailCollapsed());
+const iconRail = computed(() => railCollapsed.value && !narrow.value);
+function readRailCollapsed() { try { return localStorage.getItem(railKey) === '1'; } catch { return false; } }
+function setRail(collapsed: boolean) {
+  railCollapsed.value = collapsed;
+  try { if (collapsed) localStorage.setItem(railKey, '1'); else localStorage.removeItem(railKey); } catch { /* this page view only */ }
+}
+// In the icon rail a group shows only its icon. Pointing at it opens a flyout menu of its pages beside the rail
+// (web/RailFlyout.vue, which nests submenus to any depth); it closes shortly after the pointer leaves both the icon and
+// every open panel. A click pins it open until a press outside or Escape; opened from the keyboard, focus moves in.
+type Flyout = { key: string; anchor: DOMRect; focus: boolean; pinned: boolean };
+const flyout = ref<Flyout | null>(null);
+let flyoutOpenTimer = 0;
+let flyoutCloseTimer = 0;
+const showFlyout = (key: string, target: HTMLElement, options: Partial<Flyout> = {}) =>
+  (flyout.value = { key, anchor: target.getBoundingClientRect(), focus: false, pinned: false, ...options });
+function toggleGroup(key: string, event: MouseEvent) {
+  if (!iconRail.value) { groupsOpen.value[key] = !groupsOpen.value[key]; return; }
+  clearTimeout(flyoutOpenTimer);
+  const keyboard = event.detail === 0;
+  if (flyout.value?.key === key && (flyout.value.pinned || keyboard)) { flyout.value = null; return; }
+  showFlyout(key, event.currentTarget as HTMLElement, { focus: keyboard, pinned: true });
+}
+function hoverGroup(key: string, event: PointerEvent) {
+  if (!iconRail.value || event.pointerType !== 'mouse') return;
+  clearTimeout(flyoutOpenTimer); clearTimeout(flyoutCloseTimer); flyoutCloseTimer = 0;
+  if (flyout.value?.key === key) return;
+  const target = event.currentTarget as HTMLElement;
+  // Open after a short pause, so sweeping across the rail does not flash menus; switch at once when one is open.
+  flyoutOpenTimer = window.setTimeout(() => showFlyout(key, target), flyout.value ? 0 : 90);
+}
+const leaveGroup = () => clearTimeout(flyoutOpenTimer);
+// While a hover-opened flyout shows, the pointer leaving the icon and every panel closes it after a grace period,
+// long enough to cross the gap between the rail and the menu, or between nested menus.
+function trackFlyout(event: PointerEvent) {
+  const open = flyout.value;
+  if (!open || open.pinned || open.focus || event.pointerType !== 'mouse') return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest(`.rail-flyout, .nav-group-toggle[aria-controls="${open.key}-menu"]`)) { clearTimeout(flyoutCloseTimer); flyoutCloseTimer = 0; return; }
+  if (!flyoutCloseTimer) flyoutCloseTimer = window.setTimeout(() => { flyoutCloseTimer = 0; if (flyout.value === open) flyout.value = null; }, 280);
+}
+onMounted(() => document.addEventListener('pointermove', trackFlyout, { passive: true }));
+onBeforeUnmount(() => { document.removeEventListener('pointermove', trackFlyout); clearTimeout(flyoutOpenTimer); clearTimeout(flyoutCloseTimer); });
+function closeFlyout(refocus: boolean) {
+  const key = flyout.value?.key;
+  clearTimeout(flyoutCloseTimer); flyoutCloseTimer = 0;
+  flyout.value = null;
+  if (refocus && key) document.querySelector<HTMLElement>(`.nav-group-toggle[aria-controls="${key}-menu"]`)?.focus();
+}
+const flyoutGroup = computed(() => visibleGroups.value.find((group) => group.key === flyout.value?.key));
+const flyoutItems = computed<FlyoutItem[]>(() => current.value && flyoutGroup.value
+  ? flyoutGroup.value.items.map((item) => ({ key: item, label: label(item), href: '/workspaces/' + current.value!.id + '/' + item, current: section.value === item }))
+  : []);
+watch(iconRail, (on) => { if (!on) flyout.value = null; });
 // CRM and contact center operations pages sit under their own sidebar groups. The sidebar lists only the
 // pages in `sections`, which come from the server's role and plan check, so each level sees its own menu:
 // agents their work, managers the floor and campaigns, tenant admins everything plus Members and Settings.
@@ -1182,7 +1264,7 @@ onBeforeUnmount(() => {
 
   <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
 
-  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :inert="!!bargeOpen || !!quick || !!edit || !!scoring || settingsDrawer || !!enriching || assistant.historyOpen">
+  <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :class="{ 'rail-collapsed': iconRail }" :inert="createDrawer || !!bargeOpen || !!quick || !!edit || !!scoring || settingsDrawer || !!enriching || assistant.historyOpen">
     <Teleport v-if="current" to="body">
       <Transition name="slide">
         <div v-if="scoring && section === 'quality'" class="panel-layer">
@@ -1212,27 +1294,87 @@ onBeforeUnmount(() => {
           <EnrichPanel :tenant="current.id" :people="enriching" @close="enriching = undefined" @applied="enrichApplied" @navigate="enrichNavigate" />
         </div>
       </Transition>
+      <!-- Create forms open in the shared drawer (docs/UI-STANDARDS.md): never inline above a list. -->
+      <Transition name="slide">
+        <div v-if="creating && section === 'contacts'" class="panel-layer">
+          <QuickView title="New contact" :problem="error" @close="cancelCreate">
+                <form id="contact-create-form" class="side-form create-form" @input="dirty = true" @submit.prevent="createContact">
+                  <div class="form-grid">
+                    <label>Full name<input v-model="contactForm.name" required maxlength="120" autocomplete="off"></label>
+                    <label>Phone<input v-model="contactForm.phone" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-0142"></label>
+                    <label>Email <span class="hint">optional</span><input v-model="contactForm.email" type="email" maxlength="254"></label>
+                    <label>Company <span class="hint">optional</span><input v-model="contactForm.company" maxlength="120"></label>
+                    <label>Job title <span class="hint">optional</span><input v-model="contactForm.title" maxlength="120"></label>
+                    <label>Segment<UiSelect v-model="contactForm.segment" label="Segment" :options="segmentOptions" /></label>
+                  </div>
+                </form>
+            <template #footer>
+              <button class="ghost" type="button" @click="cancelCreate">Cancel</button>
+              <button class="primary" type="submit" form="contact-create-form" :disabled="busy">Add contact</button>
+            </template>
+          </QuickView>
+        </div>
+      </Transition>
+      <Transition name="slide">
+        <div v-if="creating && section === 'campaigns' && board" class="panel-layer">
+          <QuickView title="New campaign" :problem="error" wide @close="cancelCreate">
+            <template #eyebrow>{{ campaignChannels.find((item) => item.key === campaignForm.direction)?.label }}</template>
+                <form id="campaign-create-form" class="side-form create-form" @input="dirty = true" @submit.prevent="createCampaign">
+                  <div class="form-grid">
+                    <label>Campaign name<input v-model="campaignForm.name" required maxlength="80" :placeholder="campaignForm.direction === 'inbound' ? 'Billing hotline' : 'Plan renewal reminders'"></label>
+                    <label>{{ campaignForm.direction === 'inbound' ? 'Queue that answers' : 'Report under queue' }}
+                      <UiSelect v-model="campaignForm.queueId" label="Queue" required :options="board.queues.map((queue) => ({ value: queue.id, label: queue.name, icon: 'inbound' }))" /></label>
+                    <label v-if="campaignForm.direction === 'inbound'">Number callers dial<input v-model="campaignForm.number" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-2400"></label>
+                    <label v-else>Lines at once<input v-model.number="campaignForm.pacing" required type="number" min="1" max="20"></label>
+                  </div>
+                  <fieldset class="switch-group">
+                    <legend>{{ campaignForm.direction === 'inbound' ? 'Who answers' : 'Who dials' }}</legend>
+                    <UiSwitch v-model="formUsesAi" :label="campaignForm.direction === 'inbound' ? 'AI agents answer' : 'AI agents dial'"
+                      :detail="campaignForm.direction === 'inbound' ? 'An AI Layer voice agent takes the call.' : 'An AI Layer agent places the calls.'"
+                      :disabled="formUsesAi && !formUsesHumans" :title="formUsesAi && !formUsesHumans ? 'Turn on human agents first: one of the two must stay on.' : undefined" />
+                    <UiSwitch v-model="formUsesHumans" :label="campaignForm.direction === 'inbound' ? 'Human agents answer' : 'Human agents dial'"
+                      :detail="campaignForm.direction === 'inbound' ? 'Agents on the queue take calls.' : 'Agents on the campaign team call people.'"
+                      :disabled="formUsesHumans && !formUsesAi" :title="formUsesHumans && !formUsesAi ? 'Turn on AI agents first: one of the two must stay on.' : undefined" />
+                    <p class="hint switch-summary">{{ modeLabels[campaignForm.direction][campaignForm.agentMode] }}{{ campaignForm.agentMode === 'blended' && campaignForm.direction === 'outbound' ? ': AI places the calls humans cannot take.' : '.' }}</p>
+                  </fieldset>
+                  <template v-if="campaignForm.direction === 'outbound'">
+                    <label v-if="campaignForm.agentMode !== 'human'">AI agent that dials
+                      <UiSelect v-model="campaignForm.aiAgentId" label="AI agent" required :options="board.aiAgents.map((bot) => ({ value: bot.id, label: bot.name, detail: bot.purpose, icon: 'ai' }))" /></label>
+                    <label>Who to call: a prospect list from the CRM
+                      <UiSelect v-model="campaignForm.prospectListId" label="Prospect list" required :options="board.prospectLists.map((item) => ({ value: item.id, label: item.name, detail: item.callable + ' callable', icon: 'prospecting' }))" />
+                      <span class="hint">People marked do not call are left out. <a :href="'/workspaces/' + current.id + '/prospecting'" @click.prevent="navigate('/workspaces/' + current.id + '/prospecting')">Build a list in Prospecting</a></span></label>
+                  </template>
+                </form>
+            <template #footer>
+              <button class="ghost" type="button" @click="cancelCreate">Cancel</button>
+              <button class="primary" type="submit" form="campaign-create-form" :disabled="busy">Save as draft</button>
+            </template>
+          </QuickView>
+        </div>
+      </Transition>
     </Teleport>
     <div v-if="narrow && drawerOpen" class="drawer-backdrop" aria-hidden="true" @click="closeDrawer()"></div>
     <aside id="workspace-menu" ref="drawer" class="rail" :class="{ open: drawerOpen }" :inert="narrow && !drawerOpen"
       :role="narrow ? 'dialog' : undefined" :aria-modal="narrow && drawerOpen ? 'true' : undefined" :aria-label="narrow ? 'Menu' : undefined">
       <button v-if="narrow" type="button" class="ghost icon-button drawer-close" aria-label="Close menu" @click="closeDrawer()"><Icon name="close" /></button>
-      <a class="wordmark rail-brand" href="/?choose=1" aria-label="Contact Center Pro, choose a workspace" @click.prevent="navigate('/?choose=1')"><BrandLogo /></a>
+      <a class="wordmark rail-brand" href="/?choose=1" aria-label="Contact Center Pro, choose a workspace" @click.prevent="navigate('/?choose=1')"><BrandLogo /><img class="rail-mark" :src="brandMark" alt="" width="34" height="34" decoding="async"></a>
       <!-- Workspaces are switched from the user menu at the bottom of the sidebar. -->
-      <p v-if="!current" class="rail-scope"><Icon name="platform" />Platform console</p>
-      <nav v-if="!current" aria-label="Platform">
+      <p v-if="!current" class="rail-scope" :title="iconRail ? 'Platform console' : undefined"><Icon name="platform" /><span class="nav-label">Platform console</span></p>
+      <nav v-if="!current" v-overlay-scroll aria-label="Platform">
         <a v-for="page in platformPages" :key="page" :href="platformUrl(page)" :aria-current="view === 'platform' && platformPage === page ? 'page' : undefined"
-          @click.prevent="navigate(platformUrl(page))"><Icon :name="platformIcons[page]" />{{ platformPageLabels[page] }}</a>
+          @click.prevent="navigate(platformUrl(page))" :title="iconRail ? platformPageLabels[page] : undefined"><Icon :name="platformIcons[page]" /><span class="nav-label">{{ platformPageLabels[page] }}</span></a>
       </nav>
-      <nav v-else aria-label="Workspace">
+      <nav v-else v-overlay-scroll aria-label="Workspace">
         <a v-for="item in sections.filter((entry) => !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
-          @click.prevent="item === 'messages' ? showChats() : navigate('/workspaces/' + current.id + '/' + item)"><Icon :name="item" />{{ label(item) }}<span v-if="item === 'messages' && dms.unread" class="nav-count" :aria-label="dms.unread + ' unread'">{{ dms.unread > 99 ? '99+' : dms.unread }}</span></a>
+          @click.prevent="item === 'messages' ? showChats() : navigate('/workspaces/' + current.id + '/' + item)" :title="iconRail ? label(item) : undefined"><Icon :name="item" /><span class="nav-label">{{ label(item) }}</span><span v-if="item === 'messages' && dms.unread" class="nav-count" :aria-label="dms.unread + ' unread'">{{ dms.unread > 99 ? '99+' : dms.unread }}</span></a>
         <template v-for="group in visibleGroups" :key="group.key">
         <a v-if="group.key === 'operations' && sections.includes('campaigns')" class="nav-campaigns" :href="'/workspaces/' + current.id + '/campaigns'" :aria-current="section === 'campaigns' ? 'page' : undefined"
-          @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')"><Icon name="campaigns" />Campaigns</a>
+          @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')" :title="iconRail ? 'Campaigns' : undefined"><Icon name="campaigns" /><span class="nav-label">Campaigns</span></a>
         <div class="nav-group">
-          <button type="button" class="nav-group-toggle" :aria-expanded="groupsOpen[group.key]" :aria-controls="group.key + '-menu'" @click="groupsOpen[group.key] = !groupsOpen[group.key]">
-            <Icon :name="group.icon" />{{ group.label }}<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
+          <button type="button" class="nav-group-toggle" :class="{ 'has-current': group.items.includes(section), 'flyout-open': flyout?.key === group.key }"
+            :aria-expanded="iconRail ? flyout?.key === group.key : groupsOpen[group.key]" :aria-controls="group.key + '-menu'" :aria-haspopup="iconRail ? 'menu' : undefined"
+            @click="toggleGroup(group.key, $event)" @pointerenter="hoverGroup(group.key, $event)" @pointerleave="leaveGroup">
+            <Icon :name="group.icon" /><span class="nav-label">{{ group.label }}</span><svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
           </button>
           <div v-show="groupsOpen[group.key]" :id="group.key + '-menu'" class="nav-sub">
             <a v-for="item in group.items" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
@@ -1240,7 +1382,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         </template>
-        <a v-if="person?.platform.length" href="/platform" class="nav-platform" @click.prevent="navigate('/platform')"><Icon name="platform" />Platform console</a>
+        <a v-if="person?.platform.length" href="/platform" class="nav-platform" :title="iconRail ? 'Platform console' : undefined" @click.prevent="navigate('/platform')"><Icon name="platform" /><span class="nav-label">Platform console</span></a>
       </nav>
       <div v-if="current && showPlan && !planHidden" class="plan-card">
         <button class="ghost icon-button plan-close" type="button" aria-label="Hide plan details until next sign-in" title="Hide until next sign-in" @click="hidePlan"><Icon name="close" /></button>
@@ -1256,6 +1398,14 @@ onBeforeUnmount(() => {
         @workspace="(id) => navigate('/workspaces/' + id + '/command')"
         :can-settings="!!current?.permissions.includes('settings')" @profile="openOwnProfile" @settings="navigate('/workspaces/' + current!.id + '/general')" @sign-out="logout" />
     </aside>
+    <Teleport to="body">
+      <RailFlyout v-if="flyout && iconRail && flyoutGroup" :key="flyout.key" :items="flyoutItems" :anchor="flyout.anchor" :title="flyoutGroup.label" :focus-first="flyout.focus"
+        @navigate="(href) => { flyout = null; navigate(href); }" @close="closeFlyout" />
+    </Teleport>
+    <button v-if="!narrow" type="button" class="rail-toggle" aria-controls="workspace-menu" :aria-expanded="!railCollapsed"
+      :aria-label="railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'" :title="railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'" @click="setRail(!railCollapsed)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path class="bar bar-top" d="M4 6h12" /><path class="bar bar-mid" d="M4 10h12" /><path class="bar bar-bottom" d="M4 14h12" /></svg>
+    </button>
 
     <div class="stage" :inert="narrow && drawerOpen">
       <header class="stage-head">
@@ -1274,7 +1424,10 @@ onBeforeUnmount(() => {
       <main v-if="current" id="main" ref="main" tabindex="-1" class="content">
         <Transition name="page" mode="out-in">
         <div :key="section + '/' + itemId" class="page">
-        <div v-if="!profile && section !== 'command' && !hrSections.includes(section)" class="page-head">
+        <CampaignHead v-if="detail && !profile" :tenant="current.id" :detail="detail" :status-label="campaignStatus[detail.campaign.status]"
+          :mode-label="modeLabels[detail.campaign.direction][detail.campaign.agentMode] + (detail.campaign.aiAgent ? ` · ${detail.campaign.aiAgent}` : '')"
+          :dirty="dirty" :back-url="'/workspaces/' + current.id + '/campaigns'" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
+        <div v-else-if="!profile && section !== 'command' && !hrSections.includes(section)" class="page-head">
           <div>
             <p v-if="detail" class="back"><a :href="'/workspaces/' + current.id + '/campaigns'" @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')">← Campaigns</a></p>
             <h1>{{ detail ? detail.campaign.name : label(section) }}</h1>
@@ -1304,13 +1457,12 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'rules'" class="subtitle">How many points each kind of work earns, what a point is worth, and when an agent qualifies.</p>
           </div>
           <a v-if="section === 'overview' && sections.includes('conversations')" class="text-action" :href="'/workspaces/' + current.id + '/conversations'" @click.prevent="navigate('/workspaces/' + current.id + '/conversations')">Open inbox <Icon name="arrow" /></a>
-          <div v-else-if="section === 'contacts' && crmCanManage && !creating" class="actions">
+          <div v-else-if="section === 'contacts' && crmCanManage" class="actions">
             <button class="primary" type="button" @click="creating = true">New contact</button>
           </div>
           <span v-else-if="detail" class="status" :class="'camp-' + detail.campaign.status">{{ campaignStatus[detail.campaign.status] }}</span>
-          <div v-else-if="section === 'campaigns' && board?.canManage && !creating" class="actions">
-            <button class="ghost" type="button" @click="openCampaignForm('inbound')">New inbound</button>
-            <button class="primary" type="button" @click="openCampaignForm('outbound')">New outbound</button>
+          <div v-else-if="section === 'campaigns' && board?.canManage" class="actions">
+            <NewCampaignMenu @choose="openCampaignForm" />
           </div>
           <div v-else-if="section === 'exports'" class="actions">
             <button class="ghost" type="button" @click="route()">Refresh</button>
@@ -1555,17 +1707,6 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="section === 'contacts'">
-          <form v-if="creating" class="campaign-form" @input="dirty = true" @submit.prevent="createContact">
-            <div class="form-grid">
-              <label>Full name<input v-model="contactForm.name" required maxlength="120" autocomplete="off"></label>
-              <label>Phone<input v-model="contactForm.phone" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-0142"></label>
-              <label>Email <span class="hint">optional</span><input v-model="contactForm.email" type="email" maxlength="254"></label>
-              <label>Company <span class="hint">optional</span><input v-model="contactForm.company" maxlength="120"></label>
-              <label>Job title <span class="hint">optional</span><input v-model="contactForm.title" maxlength="120"></label>
-              <label>Segment<UiSelect v-model="contactForm.segment" label="Segment" :options="segmentOptions" /></label>
-            </div>
-            <div class="actions"><button class="primary" :disabled="busy">Add contact</button><button class="ghost" type="button" @click="creating = false; dirty = false">Cancel</button></div>
-          </form>
           <div class="toolbar">
             <label class="search"><span class="sr-only">Search contacts</span><input v-model="crmSearch" type="search" placeholder="Search name or company"></label>
             <div class="filters" role="group" aria-label="Segment">
@@ -1697,7 +1838,7 @@ onBeforeUnmount(() => {
               <div v-if="detail.campaign.prospectList"><dt>Started from list</dt><dd>{{ detail.campaign.prospectList }}</dd></div>
               <div><dt>Queue</dt><dd>{{ detail.campaign.queue }}</dd></div>
               <div><dt>Manager</dt><dd>{{ detail.campaign.manager.name }}</dd></div>
-              <div><dt>Staffed by</dt><dd>{{ [...detail.options.teams.filter((team) => detail!.teams.includes(team.id)).map((team) => team.name), ...detail.agents.map((agent) => agent.name)].join(', ') || 'Any available agent' }}</dd></div>
+              <div class="wide"><dt>Staffed by</dt><dd><StaffGrid :detail="detail" /></dd></div>
             </dl>
           </section>
 
@@ -1777,38 +1918,6 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="section === 'campaigns' && board">
-          <form v-if="creating" class="campaign-form" @input="dirty = true" @submit.prevent="createCampaign">
-            <fieldset class="direction-pick">
-              <legend>Campaign type</legend>
-              <label :class="{ chosen: campaignForm.direction === 'inbound' }"><input v-model="campaignForm.direction" class="sr-only" type="radio" value="inbound" @change="campaignForm.agentMode = 'blended'">
-                <span class="direction-title"><Icon name="inbound" />Inbound</span><span class="direction-note">Callers dial your number and wait in a queue. Nothing is dialed out.</span></label>
-              <label :class="{ chosen: campaignForm.direction === 'outbound' }"><input v-model="campaignForm.direction" class="sr-only" type="radio" value="outbound" @change="campaignForm.agentMode = 'ai'">
-                <span class="direction-title"><Icon name="outbound" />Outbound</span><span class="direction-note">Agents call a contact list in bulk, at the pace you set.</span></label>
-            </fieldset>
-            <div class="form-grid">
-              <label>Campaign name<input v-model="campaignForm.name" required maxlength="80" :placeholder="campaignForm.direction === 'inbound' ? 'Billing hotline' : 'Plan renewal reminders'"></label>
-              <label>{{ campaignForm.direction === 'inbound' ? 'Queue that answers' : 'Report under queue' }}
-                <UiSelect v-model="campaignForm.queueId" label="Queue" required :options="board.queues.map((queue) => ({ value: queue.id, label: queue.name, icon: 'inbound' }))" /></label>
-              <label v-if="campaignForm.direction === 'inbound'">Number callers dial<input v-model="campaignForm.number" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-2400"></label>
-              <label v-else>Lines at once<input v-model.number="campaignForm.pacing" required type="number" min="1" max="20"></label>
-            </div>
-            <fieldset class="mode-pick">
-              <legend>{{ campaignForm.direction === 'inbound' ? 'Who answers' : 'Who dials' }}</legend>
-              <div class="filters">
-                <label v-for="mode in (['ai', 'human', 'blended'] as const)" :key="mode" class="filter pick" :class="{ chosen: campaignForm.agentMode === mode }">
-                  <input v-model="campaignForm.agentMode" class="sr-only" type="radio" name="agent-mode" :value="mode">{{ modeLabels[campaignForm.direction][mode] }}
-                </label>
-              </div>
-            </fieldset>
-            <template v-if="campaignForm.direction === 'outbound'">
-              <label v-if="campaignForm.agentMode !== 'human'">AI agent that dials
-                <UiSelect v-model="campaignForm.aiAgentId" label="AI agent" required :options="board.aiAgents.map((bot) => ({ value: bot.id, label: bot.name, detail: bot.purpose, icon: 'ai' }))" /></label>
-              <label>Who to call: a prospect list from the CRM
-                <UiSelect v-model="campaignForm.prospectListId" label="Prospect list" required :options="board.prospectLists.map((item) => ({ value: item.id, label: item.name, detail: item.callable + ' callable', icon: 'prospecting' }))" />
-                <span class="hint">People marked do not call are left out. <a :href="'/workspaces/' + current.id + '/prospecting'" @click.prevent="navigate('/workspaces/' + current.id + '/prospecting')">Build a list in Prospecting</a></span></label>
-            </template>
-            <div class="actions"><button class="primary" :disabled="busy">Save as draft</button><button class="ghost" type="button" @click="creating = false; dirty = false">Cancel</button></div>
-          </form>
 
           <dl class="kpis">
             <div class="kpi"><dt>Running</dt><dd>{{ campaignTotals.running }}</dd><span class="kpi-note">of {{ board.campaigns.length }} campaigns</span></div>
