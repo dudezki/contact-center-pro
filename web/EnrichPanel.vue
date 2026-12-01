@@ -139,8 +139,8 @@ onBeforeUnmount(() => controller.abort());
 
     <template #footer>
       <template v-if="!run">
-        <button class="primary" type="button" :disabled="busy || !chosen || !usable(chosen)" @click="find">{{ busy ? 'Looking up…' : 'Find matches' }}</button>
         <button class="ghost" type="button" @click="emit('close')">Cancel</button>
+        <button class="primary" type="button" :disabled="busy || !chosen || !usable(chosen)" @click="find">{{ busy ? 'Looking up…' : 'Find matches' }}</button>
       </template>
       <template v-else>
         <button class="primary" type="button" :disabled="busy || !picked.size" @click="applyPicked">Apply {{ picked.size }} {{ picked.size === 1 ? 'change' : 'changes' }}</button>

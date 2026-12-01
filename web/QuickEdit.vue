@@ -3,6 +3,7 @@
 // fields a row's owner usually changes. The pencil only shows for roles that may make the change, and the server
 // checks role, workspace and every value again on save (PATCH handlers in crm.ts, workspace.ts and control.ts).
 // Only the fields that changed are sent.
+import Icon from './Icon.vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import QuickView from './QuickView.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
@@ -128,11 +129,11 @@ onBeforeUnmount(() => controller.abort());
       </template>
 
       <template v-else-if="target.kind === 'contact'">
-        <label>Full name<input v-model="form.name" required maxlength="120" autocomplete="off"></label>
-        <label>Phone<input v-model="form.phone" required inputmode="tel" maxlength="30"></label>
-        <label><span>Email <span class="hint">optional</span></span><input v-model="form.email" type="email" maxlength="254"></label>
-        <label><span>Company <span class="hint">optional</span></span><input v-model="form.company" maxlength="120"></label>
-        <label><span>Job title <span class="hint">optional</span></span><input v-model="form.title" maxlength="120"></label>
+        <label>Full name<span class="field-icon"><Icon name="human" /><input v-model="form.name" required maxlength="120" autocomplete="off"></span></label>
+        <label>Phone<span class="field-icon"><Icon name="calls" /><input v-model="form.phone" required inputmode="tel" maxlength="30"></span></label>
+        <label>Email <span class="hint">optional</span><span class="field-icon"><Icon name="mail" /><input v-model="form.email" type="email" maxlength="254"></span></label>
+        <label>Company <span class="hint">optional</span><span class="field-icon"><Icon name="tenants" /><input v-model="form.company" maxlength="120"></span></label>
+        <label>Job title <span class="hint">optional</span><span class="field-icon"><Icon name="hr" /><input v-model="form.title" maxlength="120"></span></label>
         <label>Segment<UiSelect v-model="form.segment" label="Segment" :options="segmentOptions" /></label>
         <label>Calling<UiSelect v-model="form.callable" label="Calling preference" :options="callableOptions" />
           <span v-if="form.callable === 'dnc' && original.callable !== 'dnc'" class="hint">They leave every campaign that has not reached them yet.</span></label>
@@ -153,8 +154,8 @@ onBeforeUnmount(() => controller.abort());
     <div v-else-if="!problem" class="skeleton side-pad" role="status"><span class="sr-only">Loading…</span><i></i><i></i></div>
 
     <template #footer>
-      <button class="primary" type="submit" form="quick-edit" :disabled="busy || !loaded || closed || !changed.length">Save changes</button>
       <button class="ghost" type="button" @click="close">Cancel</button>
+      <button class="primary" type="submit" form="quick-edit" :disabled="busy || !loaded || closed || !changed.length">Save changes</button>
     </template>
   </QuickView>
 </template>

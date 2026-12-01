@@ -29,6 +29,9 @@ import { vOverlayScroll } from './overlay-scroll';
 import RailFlyout, { type FlyoutItem } from './RailFlyout.vue';
 import NewCampaignMenu from './NewCampaignMenu.vue';
 import UiSwitch from './UiSwitch.vue';
+import TablePager from './TablePager.vue';
+import CommandSearch, { type SearchPage } from './CommandSearch.vue';
+import { initials as personInitials, tone as personTone } from './chat';
 import { campaignChannels, type CampaignChannel } from './campaign-channels';
 import CampaignHead from './CampaignHead.vue';
 import StaffGrid from './StaffGrid.vue';
@@ -118,6 +121,12 @@ const leadRows = ref<Lead[]>([]);
 const crmCanManage = ref(false);
 const crmSearch = ref('');
 const segmentFilter = ref<'all' | Segment>('all');
+// Contacts list filters (inline, under the segment tabs) and its page; all client-side over the loaded people.
+const contactOwner = ref('');
+const contactLead = ref('');
+const contactCalling = ref('');
+const contactPage = ref(1);
+const contactPageSize = 25;
 const leadFilter = ref<'open' | LeadStatus>('open');
 const blankContact = () => ({ name: '', phone: '', email: '', company: '', title: '', segment: 'consumer' as Segment });
 const contactForm = ref(blankContact());
@@ -202,7 +211,7 @@ function resetContent() {
   floor.value = undefined; board.value = undefined; creating.value = false; detail.value = undefined; campaignTab.value = 'overview';
   newTeam.value = { open: false, name: '', memberIds: [] }; contactPick.value = []; addTarget.value = '';
   people.value = []; prospectLists.value = []; prospects.value = []; leadRows.value = []; crmCanManage.value = false;
-  crmSearch.value = ''; segmentFilter.value = 'all'; leadFilter.value = 'open'; listForm.value = { name: '', picked: [] }; evaluations.value = []; reviewables.value = []; team.value = []; scoring.value = undefined; scoreProblem.value = '';
+  crmSearch.value = ''; segmentFilter.value = 'all'; contactOwner.value = ''; contactLead.value = ''; contactCalling.value = ''; contactPage.value = 1; leadFilter.value = 'open'; listForm.value = { name: '', picked: [] }; evaluations.value = []; reviewables.value = []; team.value = []; scoring.value = undefined; scoreProblem.value = '';
   invitationToken.value = ''; bootstrapId.value = ''; memberForm.value = { invitee: '', role: 'agent' };
   filter.value = 'all';
 }
@@ -640,9 +649,9 @@ async function enrichApplied(message: string) {
   await editSaved(message);
 }
 function enrichNavigate(url: string) { enriching.value = undefined; navigate(url); }
-const allContactsPicked = computed(() => shownPeople.value.length > 0 && shownPeople.value.every((item) => contactPick.value.includes(item.id)));
+const allContactsPicked = computed(() => pagedPeople.value.length > 0 && pagedPeople.value.every((item) => contactPick.value.includes(item.id)));
 function togglePickContacts() {
-  const ids = shownPeople.value.map((item) => item.id);
+  const ids = pagedPeople.value.map((item) => item.id);
   contactPick.value = allContactsPicked.value ? contactPick.value.filter((id) => !ids.includes(id)) : [...new Set([...contactPick.value, ...ids])].slice(0, 100);
 }
 const pickedPeople = computed(() => people.value.filter((item) => contactPick.value.includes(item.id)).map(({ id, name }) => ({ id, name })));
@@ -725,7 +734,22 @@ const matches = (item: { name: string; company: string | null; segment: Segment 
   return (segmentFilter.value === 'all' || item.segment === segmentFilter.value) &&
     (!query || item.name.toLowerCase().includes(query) || (item.company ?? '').toLowerCase().includes(query));
 };
-const shownPeople = computed(() => people.value.filter(matches));
+const shownPeople = computed(() => people.value.filter((item) => matches(item)
+  && (!contactOwner.value || (item.owner ?? '') === contactOwner.value)
+  && (!contactLead.value || (contactLead.value === 'none' ? !item.leadStatus : item.leadStatus === contactLead.value))
+  && (!contactCalling.value || (contactCalling.value === 'dnc') === item.doNotCall)));
+const pagedPeople = computed(() => shownPeople.value.slice((contactPage.value - 1) * contactPageSize, contactPage.value * contactPageSize));
+watch([crmSearch, segmentFilter, contactOwner, contactLead, contactCalling], () => { contactPage.value = 1; });
+const segmentCounts = computed(() => {
+  const counts: Record<string, number> = { all: people.value.length };
+  for (const item of people.value) counts[item.segment] = (counts[item.segment] ?? 0) + 1;
+  return counts;
+});
+const ownerFilterOptions = computed(() => [{ value: '', label: 'Anyone' },
+  ...[...new Set(people.value.map((item) => item.owner).filter((owner): owner is string => !!owner))].sort().map((owner) => ({ value: owner, label: owner, avatar: owner }))]);
+const leadFilterOptions = [{ value: '', label: 'Any' }, { value: 'none', label: 'No lead yet' },
+  ...(['new', 'contacted', 'qualified', 'converted', 'lost'] as const).map((key) => ({ value: key, label: key[0]!.toUpperCase() + key.slice(1), dot: 'lead-' + key }))];
+const callingFilterOptions = [{ value: '', label: 'Any' }, { value: 'ok', label: 'Callable', dot: 'ink-closed' }, { value: 'dnc', label: 'Do not call', dot: 'ink-open' }];
 const shownProspects = computed(() => prospects.value.filter(matches));
 const shownLeads = computed(() => leadRows.value.filter((lead) => leadFilter.value === 'open' ? openLeads.includes(lead.status) : lead.status === leadFilter.value));
 const leadCounts = computed(() => Object.fromEntries((Object.keys(leadLabels) as LeadStatus[]).map((key) => [key, leadRows.value.filter((lead) => lead.status === key).length])) as Record<LeadStatus, number>);
@@ -1153,6 +1177,15 @@ function closeFlyout(refocus: boolean) {
   flyout.value = null;
   if (refocus && key) document.querySelector<HTMLElement>(`.nav-group-toggle[aria-controls="${key}-menu"]`)?.focus();
 }
+// Pages the top bar search can open: the sidebar's own entries for this person, with their group.
+const searchPages = computed<SearchPage[]>(() => {
+  if (!current.value) return [];
+  const href = (item: string) => '/workspaces/' + current.value!.id + '/' + item;
+  const top = sections.value.filter((item) => !grouped.includes(item)).map((item) => ({ key: item, label: label(item), href: href(item), icon: item }));
+  const campaigns = sections.value.includes('campaigns') ? [{ key: 'campaigns', label: 'Campaigns', href: href('campaigns'), icon: 'campaigns' }] : [];
+  const inGroups = visibleGroups.value.flatMap((group) => group.items.map((item) => ({ key: item, label: label(item), href: href(item), icon: group.icon, group: group.label })));
+  return [...top, ...campaigns, ...inGroups];
+});
 const flyoutGroup = computed(() => visibleGroups.value.find((group) => group.key === flyout.value?.key));
 const flyoutItems = computed<FlyoutItem[]>(() => current.value && flyoutGroup.value
   ? flyoutGroup.value.items.map((item) => ({ key: item, label: label(item), href: '/workspaces/' + current.value!.id + '/' + item, current: section.value === item }))
@@ -1300,11 +1333,11 @@ onBeforeUnmount(() => {
           <QuickView title="New contact" :problem="error" @close="cancelCreate">
                 <form id="contact-create-form" class="side-form create-form" @input="dirty = true" @submit.prevent="createContact">
                   <div class="form-grid">
-                    <label>Full name<input v-model="contactForm.name" required maxlength="120" autocomplete="off"></label>
-                    <label>Phone<input v-model="contactForm.phone" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-0142"></label>
-                    <label>Email <span class="hint">optional</span><input v-model="contactForm.email" type="email" maxlength="254"></label>
-                    <label>Company <span class="hint">optional</span><input v-model="contactForm.company" maxlength="120"></label>
-                    <label>Job title <span class="hint">optional</span><input v-model="contactForm.title" maxlength="120"></label>
+                    <label>Full name<span class="field-icon"><Icon name="human" /><input v-model="contactForm.name" required maxlength="120" autocomplete="off" placeholder="Ana Cruz"></span></label>
+                    <label>Phone<span class="field-icon"><Icon name="calls" /><input v-model="contactForm.phone" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-0142"></span></label>
+                    <label>Email <span class="hint">optional</span><span class="field-icon"><Icon name="mail" /><input v-model="contactForm.email" type="email" maxlength="254" placeholder="name@company.com"></span></label>
+                    <label>Company <span class="hint">optional</span><span class="field-icon"><Icon name="tenants" /><input v-model="contactForm.company" maxlength="120"></span></label>
+                    <label>Job title <span class="hint">optional</span><span class="field-icon"><Icon name="hr" /><input v-model="contactForm.title" maxlength="120"></span></label>
                     <label>Segment<UiSelect v-model="contactForm.segment" label="Segment" :options="segmentOptions" /></label>
                   </div>
                 </form>
@@ -1321,11 +1354,11 @@ onBeforeUnmount(() => {
             <template #eyebrow>{{ campaignChannels.find((item) => item.key === campaignForm.direction)?.label }}</template>
                 <form id="campaign-create-form" class="side-form create-form" @input="dirty = true" @submit.prevent="createCampaign">
                   <div class="form-grid">
-                    <label>Campaign name<input v-model="campaignForm.name" required maxlength="80" :placeholder="campaignForm.direction === 'inbound' ? 'Billing hotline' : 'Plan renewal reminders'"></label>
+                    <label>Campaign name<span class="field-icon"><Icon name="campaigns" /><input v-model="campaignForm.name" required maxlength="80" :placeholder="campaignForm.direction === 'inbound' ? 'Billing hotline' : 'Plan renewal reminders'"></span></label>
                     <label>{{ campaignForm.direction === 'inbound' ? 'Queue that answers' : 'Report under queue' }}
                       <UiSelect v-model="campaignForm.queueId" label="Queue" required :options="board.queues.map((queue) => ({ value: queue.id, label: queue.name, icon: 'inbound' }))" /></label>
-                    <label v-if="campaignForm.direction === 'inbound'">Number callers dial<input v-model="campaignForm.number" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-2400"></label>
-                    <label v-else>Lines at once<input v-model.number="campaignForm.pacing" required type="number" min="1" max="20"></label>
+                    <label v-if="campaignForm.direction === 'inbound'">Number callers dial<span class="field-icon"><Icon name="calls" /><input v-model="campaignForm.number" required inputmode="tel" maxlength="30" placeholder="+1 (555) 010-2400"></span></label>
+                    <label v-else>Lines at once<span class="field-icon"><Icon name="outbound" /><input v-model.number="campaignForm.pacing" required type="number" min="1" max="20"></span></label>
                   </div>
                   <fieldset class="switch-group">
                     <legend>{{ campaignForm.direction === 'inbound' ? 'Who answers' : 'Who dials' }}</legend>
@@ -1417,6 +1450,7 @@ onBeforeUnmount(() => {
         </template>
         <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
+        <CommandSearch :key="'search-' + current.id" :tenant="current.id" :sections="sections" :pages="searchPages" :url="pageUrl" @navigate="navigate" />
         <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
         </template>
       </header>
@@ -1707,30 +1741,45 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="section === 'contacts'">
-          <div class="toolbar">
-            <label class="search"><span class="sr-only">Search contacts</span><input v-model="crmSearch" type="search" placeholder="Search name or company"></label>
-            <div class="filters" role="group" aria-label="Segment">
-              <button v-for="key in (['all', 'consumer', 'small_business', 'enterprise'] as const)" :key="key" type="button" class="filter" :aria-pressed="segmentFilter === key" @click="segmentFilter = key">{{ key === 'all' ? 'All' : segmentLabels[key] }}</button>
+          <!-- List header (adapted from the table and contacts specs): segment tabs with counts and search, then a bar
+               of inline filters that becomes the bulk-action bar while rows are selected. -->
+          <div class="list-head bleed">
+            <div class="list-tabs" role="group" aria-label="Segment">
+              <button v-for="key in (['all', 'consumer', 'small_business', 'enterprise'] as const)" :key="key" type="button" class="list-tab" :aria-pressed="segmentFilter === key" @click="segmentFilter = key">
+                {{ key === 'all' ? 'All contacts' : segmentLabels[key] }}<span class="list-tab-count">{{ segmentCounts[key] ?? 0 }}</span></button>
             </div>
-            <div v-if="crmCanManage" class="enrich-toolbar">
-              <span v-if="!contactPick.length" class="hint hide-sm">Select contacts to enrich</span>
-              <button class="ghost" type="button" :disabled="!contactPick.length" :aria-label="contactPick.length ? `Enrich ${contactPick.length} selected ${contactPick.length === 1 ? 'contact' : 'contacts'}` : 'Enrich: select contacts first'" @click="openEnrich(pickedPeople)"><Icon name="enrich" />{{ contactPick.length ? `Enrich ${contactPick.length}` : 'Enrich' }}</button>
-            </div>
+            <label class="list-search"><span class="sr-only">Search contacts</span><Icon name="view" /><input v-model="crmSearch" type="search" placeholder="Search name or company"></label>
           </div>
-          <div v-if="contactPick.length && addableCampaigns.length" class="bulk-bar" role="region" aria-label="Selected contacts">
-            <span><strong>{{ contactPick.length }}</strong> selected</span>
-            <UiSelect v-model="addTarget" label="Campaign" placeholder="Choose an outbound campaign" :options="addableCampaigns.map((item) => ({ value: item.id, label: item.name, detail: campaignStatus[item.status], icon: 'outbound' }))" />
-            <button class="primary small" type="button" :disabled="busy || !addTarget" @click="addContactsTo(addTarget, contactPick, addableCampaigns.find((item) => item.id === addTarget)?.name ?? 'the campaign')">Add to campaign</button>
-            <button class="ghost small" type="button" @click="contactPick = []">Clear</button>
+          <div class="list-bar bleed" :class="{ selecting: contactPick.length }" :role="contactPick.length ? 'region' : undefined" :aria-label="contactPick.length ? 'Selected contacts' : undefined">
+            <template v-if="contactPick.length">
+              <label class="bulk-count"><input type="checkbox" checked aria-label="Clear selection" @change="contactPick = []"><strong>{{ contactPick.length }}</strong> selected</label>
+              <button v-if="crmCanManage" class="bulk-action" type="button" :aria-label="`Enrich ${contactPick.length} selected ${contactPick.length === 1 ? 'contact' : 'contacts'}`" @click="openEnrich(pickedPeople)"><Icon name="enrich" />Enrich</button>
+              <template v-if="addableCampaigns.length">
+                <span class="bulk-sep" aria-hidden="true"></span>
+                <span class="bulk-campaign"><Icon name="outbound" />
+                  <UiSelect v-model="addTarget" variant="chip" label="Campaign" placeholder="Add to campaign…" :options="addableCampaigns.map((item) => ({ value: item.id, label: item.name, detail: campaignStatus[item.status], icon: 'outbound' }))" />
+                  <button v-if="addTarget" class="bulk-action strong" type="button" :disabled="busy" @click="addContactsTo(addTarget, contactPick, addableCampaigns.find((item) => item.id === addTarget)?.name ?? 'the campaign')">Add</button>
+                </span>
+              </template>
+              <button class="bulk-action push" type="button" @click="contactPick = []"><Icon name="close" />Clear</button>
+            </template>
+            <template v-else>
+              <span class="text-filter"><span class="text-filter-label">Owner</span><UiSelect v-model="contactOwner" variant="chip" label="Owner" :options="ownerFilterOptions" /></span>
+              <span class="text-filter"><span class="text-filter-label">Lead</span><UiSelect v-model="contactLead" variant="chip" label="Lead status" :options="leadFilterOptions" /></span>
+              <span class="text-filter"><span class="text-filter-label">Calling</span><UiSelect v-model="contactCalling" variant="chip" label="Calling" :options="callingFilterOptions" /></span>
+              <button v-if="contactOwner || contactLead || contactCalling" class="bulk-action" type="button" @click="contactOwner = ''; contactLead = ''; contactCalling = ''"><Icon name="close" />Reset</button>
+              <span v-if="crmCanManage || addableCampaigns.length" class="hint list-bar-hint hide-sm">Select contacts to {{ crmCanManage ? 'enrich them' : '' }}{{ crmCanManage && addableCampaigns.length ? ' or ' : '' }}{{ addableCampaigns.length ? 'add them to a campaign' : '' }}</span>
+            </template>
           </div>
           <div v-if="shownPeople.length" class="table-wrap bleed"><table v-cards class="inbox">
             <thead><tr><th v-if="addableCampaigns.length || crmCanManage" scope="col" class="check-col"><input type="checkbox" :checked="allContactsPicked" :aria-label="allContactsPicked ? 'Clear selection' : 'Select every contact shown'" @change="togglePickContacts"></th><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm hide-md">Segment</th><th scope="col" class="hide-sm hide-md">Owner</th><th scope="col">Lead</th><th scope="col" class="status-col">Calling</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
-            <tbody><tr v-for="item in shownPeople" :key="item.id" :class="{ inactive: item.doNotCall }">
+            <tbody><tr v-for="item in pagedPeople" :key="item.id" :class="{ inactive: item.doNotCall }">
               <td v-if="addableCampaigns.length || crmCanManage" class="check-col"><input v-model="contactPick" type="checkbox" :value="item.id" :disabled="!crmCanManage && item.doNotCall" :aria-label="'Select ' + item.name"></td>
-              <td><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span><span v-if="item.title" class="hide-sm">{{ item.title }}</span><span v-if="item.email" class="hide-sm">{{ item.email }}</span></span></td>
+              <td><span class="person-cell"><span class="avatar row-avatar" :class="'tone-' + personTone(item.name)" aria-hidden="true">{{ personInitials(item.name) }}</span>
+                <span class="person-cell-text"><span class="subject">{{ item.name }}</span><span class="meta"><span v-if="item.company">{{ item.company }}</span><span v-if="item.title" class="hide-sm">{{ item.title }}</span><span v-if="item.email" class="hide-sm">{{ item.email }}</span><span class="hide-sm hide-md">Added {{ new Date(item.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) }}</span></span></span></span></td>
               <td class="mono hide-sm nowrap">{{ item.phone }}</td>
               <td class="hide-sm hide-md"><span class="queue-tag">{{ segmentLabels[item.segment] }}</span></td>
-              <td class="hide-sm hide-md muted">{{ item.owner ?? '–' }}</td>
+              <td class="hide-sm hide-md muted nowrap">{{ item.owner ?? '–' }}</td>
               <td><span v-if="item.leadStatus" class="status" :class="'lead-' + item.leadStatus">{{ leadLabels[item.leadStatus] }}</span>
                 <button v-else-if="crmCanManage && !item.doNotCall" class="ghost small" type="button" :disabled="busy" @click="makeLead(item)">Make lead</button>
                 <span v-else class="muted">–</span></td>
@@ -1740,6 +1789,7 @@ onBeforeUnmount(() => {
               <td class="view-col"><span class="view-actions"><button v-if="crmCanManage" class="view-button" type="button" :aria-label="'Quick edit ' + item.name" data-tip="Quick edit" @click="openEdit({ kind: 'contact', slug: item.slug })"><Icon name="edit" /></button><a class="view-button" :href="pageUrl('contacts', item.slug)" :aria-label="'Open contact ' + item.name" data-tip="Open profile" @click.prevent="navigate(pageUrl('contacts', item.slug))"><Icon name="view" /></a></span></td>
             </tr></tbody>
           </table></div>
+          <TablePager v-if="shownPeople.length" v-model:page="contactPage" :total="shownPeople.length" :page-size="contactPageSize" label="Contact pages" class="bleed" />
           <p v-else class="empty">{{ people.length ? 'No contacts match.' : 'No contacts yet.' }}</p>
         </template>
 

@@ -1470,7 +1470,7 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
   table.row-cards td:first-child:not(.check-col), table.row-cards td.check-col + td { grid-column: 1 / -1; padding-right: 76px !important; }
   table.row-cards td:first-child:not(.check-col)::before, table.row-cards td.check-col + td::before { content: none; }
   table.row-cards tr:has(> td.check-col) { padding-left: calc(var(--gutter) + 30px); }
-  table.row-cards td.check-col { position: absolute; left: var(--gutter); top: 13px; }
+  table.row-cards td.check-col { position: absolute; left: var(--gutter); top: 13px; width: auto; height: auto; }
   table.row-cards td.view-col { position: absolute; right: calc(var(--gutter) - 6px); top: 6px; width: auto; }
   table.row-cards tr:not(:has(> td.view-col)) td:first-child:not(.check-col), table.row-cards tr:not(:has(> td.view-col)) td.check-col + td { padding-right: 0 !important; }
   /* A cell with only a control (a button or a select) spans the card so it is easy to reach. */
@@ -2373,7 +2373,7 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 
 /* Popovers: one surface across the app (docs/UI-STANDARDS.md, "Shared components"): the field popover's border,
    radius and --shadow-pop, and one short entrance. A new popover joins this list instead of styling its own. */
-.field-pop, .ui-select-list, .user-menu, .tab-more-list, .bell-panel, .picker-menu, .avatar-picker-pop, .rail-flyout, .new-campaign-menu {
+.field-pop, .ui-select-list, .user-menu, .tab-more-list, .bell-panel, .picker-menu, .avatar-picker-pop, .rail-flyout, .new-campaign-menu, .search-dialog {
   border: 1px solid var(--line); border-radius: var(--radius-pop); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-pop);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -2551,3 +2551,153 @@ label.ui-switch:hover:not(.disabled) .ui-switch-input:not(:checked) + .ui-switch
 .switch-group { display: grid; }
 .switch-group label.ui-switch + label.ui-switch { border-top: 1px solid var(--line); }
 .switch-summary { margin-top: 2px; }
+
+/* Drawer forms (docs/UI-STANDARDS.md; adapted from the "Add contact" spec): the label and its "optional" note on one
+   line, fields 42px tall with a leading icon where it helps (.field-icon), help text under the field, and the
+   drawer's primary action in the brand colour. */
+.side-form { gap: 18px; }
+.side-form label:not(.check):not(.ui-switch) { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; row-gap: 7px; font-size: 13px; font-weight: 600; color: var(--ink); }
+.side-form label:not(.check):not(.ui-switch) > :is(input, textarea, .ui-select, .field-icon, .chat-input, .md-editor) { flex-basis: 100%; }
+.side-form label:not(.check):not(.ui-switch) > :is(input, textarea, .ui-select, .field-icon) ~ .hint { flex-basis: 100%; margin-top: -2px; }
+.side-form .hint { font-size: 12px; font-weight: 500; color: var(--muted); }
+.side-form :is(input:not([type=checkbox]):not([type=radio]), .ui-select) { min-height: 42px; border-radius: 8px; }
+.side-form input:not([type=checkbox]):not([type=radio]) { padding: 9px 12px; }
+.side-form input::placeholder { color: var(--muted); opacity: .8; }
+.field-icon { position: relative; display: block; min-width: 0; }
+.field-icon > .icon { position: absolute; left: 13px; top: 50%; width: 16px; height: 16px; margin-top: -8px; color: var(--muted); pointer-events: none; }
+.field-icon > input:not([type=checkbox]) { width: 100%; padding-left: 39px !important; }
+.field-icon:focus-within > .icon { color: var(--ink-2); }
+.side-form .ui-select { padding-inline: 12px; }
+.side-panel-foot .primary { background: var(--signal); color: var(--on-signal); }
+.side-panel-foot .primary:hover:not(:disabled) { background: var(--signal-hover); }
+.side-panel-foot :is(.primary, .ghost) { min-height: 40px; padding-inline: 18px; border-radius: 8px; }
+.side-form label :is(input, textarea) { font-weight: 500; }
+
+/* Tables (docs/UI-STANDARDS.md "Tables"; adapted from the table and contacts specs): a tinted header row, taller rows,
+   a tint on selected rows, row actions as one small button group, and a pager under long lists. */
+.inbox thead th, .content .table-wrap:not(.scrolls) .inbox thead th { height: 40px; background: var(--sunk); color: var(--ink-2); font-size: 12px; font-weight: 600; }
+.inbox td { height: 54px; padding-block: 8px; }
+.inbox tbody tr { transition: background-color .12s; }
+.inbox tbody tr:has(> td.check-col input:checked), .inbox tbody tr:has(> td.check-col input:checked):hover { background: color-mix(in srgb, var(--focus) 8%, var(--surface)); }
+.inbox .view-actions { gap: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.inbox .view-actions .view-button { border: 0; border-radius: 0; }
+.inbox .view-actions .view-button:first-child { border-radius: 7px 0 0 7px; }
+.inbox .view-actions .view-button:last-child { border-radius: 0 7px 7px 0; }
+.inbox .view-actions .view-button + .view-button { border-left: 1px solid var(--line); }
+.person-cell { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.person-cell-text { display: grid; gap: 2px; min-width: 0; }
+.row-avatar { width: 34px; height: 34px; color: #fff; font-size: 12px; }
+.inbox tr.inactive .row-avatar { opacity: .55; }
+
+/* List header: segment tabs with counts (underlined when chosen) and a search field, then one bar that holds the
+   inline filters, or the bulk actions while rows are selected. */
+.list-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-inline: var(--gutter); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.content .list-head.bleed { padding-inline: var(--gutter); }
+.list-tabs { display: flex; gap: 22px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.list-tab { position: relative; display: inline-flex; align-items: center; gap: 7px; min-height: 46px; padding: 0 1px; border: 0; border-radius: 0; background: none; color: var(--muted); font-weight: 600; }
+.list-tab:hover { color: var(--ink); }
+.list-tab[aria-pressed="true"] { color: var(--ink); }
+.list-tab[aria-pressed="true"]::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--signal); }
+.list-tab:focus-visible { outline-offset: -2px; }
+.list-tab-count { min-width: 20px; padding: 0 6px; border-radius: 99px; background: var(--sunk); color: var(--muted); font-size: 11.5px; font-weight: 600; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.list-tab[aria-pressed="true"] .list-tab-count { background: color-mix(in srgb, var(--signal) 14%, transparent); color: var(--signal); }
+.list-search { position: relative; display: block; align-self: center; width: min(280px, 100%); margin-block: 7px; }
+.list-search > .icon { position: absolute; left: 11px; top: 50%; width: 15px; height: 15px; margin-top: -7.5px; color: var(--muted); pointer-events: none; }
+.list-search input { width: 100%; min-height: 34px; padding-left: 33px; border-radius: 8px; }
+.list-bar { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; min-height: 48px; padding: 6px var(--gutter); }
+.list-bar.selecting { background: color-mix(in srgb, var(--focus) 6%, var(--surface)); }
+.list-bar-hint { margin-left: auto; font-size: 12.5px; }
+.text-filter { display: inline-flex; align-items: center; gap: 0; }
+.text-filter-label { padding-left: 6px; font-size: 13px; color: var(--muted); }
+.text-filter .ui-select.is-chip { font-weight: 650; color: var(--ink); padding-left: 6px; }
+.text-filter + .text-filter::before { content: ''; width: 1px; height: 16px; margin-right: 8px; background: var(--line-strong); }
+.bulk-count { display: inline-flex; align-items: center; gap: 8px; padding-right: 6px; font-size: 13px; cursor: pointer; }
+.bulk-count input { width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--ink); }
+.bulk-action { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 10px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font-weight: 600; }
+.bulk-action:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.bulk-action .icon { width: 15px; height: 15px; }
+.bulk-action.strong { background: var(--ink); color: var(--on-ink); }
+.bulk-action.strong:hover:not(:disabled) { background: var(--ink-hover); color: var(--on-ink); }
+.bulk-action.push { margin-left: auto; }
+.bulk-sep { width: 1px; height: 18px; margin-inline: 4px; background: var(--line-strong); }
+.bulk-campaign { display: inline-flex; align-items: center; gap: 2px; padding-left: 8px; color: var(--ink-2); }
+.bulk-campaign > .icon { width: 15px; height: 15px; }
+.bulk-campaign .ui-select.is-chip { font-weight: 600; }
+.list-head + .list-bar + .table-wrap.bleed { border-top: 1px solid var(--line); }
+
+/* Pager (web/TablePager.vue). */
+.table-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px var(--gutter); }
+.table-pager-count { font-size: 12.5px; color: var(--muted); }
+.table-pager-pages { display: flex; align-items: center; gap: 2px; }
+.table-pager-num, .table-pager-step { min-height: 32px; min-width: 32px; padding: 4px 9px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.table-pager-num:hover, .table-pager-step:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.table-pager-num[aria-current="page"] { background: var(--sunk); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+.table-pager-gap { padding-inline: 4px; color: var(--muted); }
+@media (max-width: 640px) {
+  .list-head { align-items: stretch; }
+  .list-search { width: 100%; margin-top: 0; }
+  .list-bar-hint { display: none; }
+  .table-pager { justify-content: center; }
+  .table-pager-step { font-size: 0; } .table-pager-step span { font-size: 16px; }
+}
+/* Person avatars in rows use the chat tones (web/chat.ts) and a single detail line. */
+.avatar.tone-0 { background: #234567; } .avatar.tone-1 { background: #7a3f2b; } .avatar.tone-2 { background: #2f6650; } .avatar.tone-3 { background: #574878; }
+.row-avatar[class*="tone-"] { color: #fff; }
+/* The detail line takes the column's width without widening it (width 0, min-width 100%), so it ellipsizes. */
+.person-cell { width: 100%; min-width: 180px; }
+@media (min-width: 1400px) { .person-cell { min-width: 250px; } }
+.person-cell-text { flex: 1; }
+.person-cell .meta { flex-wrap: nowrap; overflow: hidden; width: 0; min-width: 100%; }
+.person-cell .meta > span { white-space: nowrap; }
+.person-cell .meta > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+
+/* Top bar (adapted from the top nav spec): a search field, then the actions as plain icons. */
+.search-trigger { display: inline-flex; align-items: center; gap: 9px; flex: 0 1 380px; min-width: 0; min-height: 36px; margin-left: auto; padding: 0 8px 0 12px;
+  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--muted); font-weight: 500; cursor: text; }
+.search-trigger:hover { border-color: var(--border-hover); }
+.search-trigger .icon { width: 16px; height: 16px; }
+.search-trigger-text { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.search-key, .search-foot kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--sunk); color: var(--muted); font: 600 11px var(--sans); white-space: nowrap; }
+.stage-head .head-actions { margin-left: 6px; }
+.stage-head .head-actions :is(.icon-button, .bell-button, .theme-toggle) { border-color: transparent; background: transparent; color: var(--ink-2); }
+.stage-head .head-actions :is(.icon-button, .bell-button, .theme-toggle):hover { background: var(--hover); color: var(--ink); }
+@media (max-width: 900px) {
+  .search-trigger { flex: none; width: 36px; min-height: 36px; margin-left: auto; padding: 0; justify-content: center; border-color: transparent; background: transparent; color: var(--ink-2); }
+  .search-trigger-text, .search-trigger .search-key { display: none; }
+}
+
+/* Search dialog (web/CommandSearch.vue), on the shared popover surface. */
+.search-layer { position: fixed; inset: 0; z-index: 70; display: flex; justify-content: center; align-items: flex-start; padding: min(12vh, 96px) 16px 16px; background: rgba(22,24,27,.28); }
+.search-dialog { display: flex; flex-direction: column; width: min(640px, 100%); max-height: min(560px, calc(100dvh - 32px)); overflow: hidden; }
+.search-field { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--line); }
+.search-field > .icon { width: 18px; height: 18px; color: var(--muted); }
+.search-field input { flex: 1; min-height: 52px; padding: 0; border: 0; background: none; font-size: 15px; outline: none; }
+.search-field input::-webkit-search-cancel-button { display: none; }
+.search-results { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
+.search-group { padding: 10px 10px 4px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; color: var(--muted); }
+.search-hit { display: flex; align-items: center; gap: 11px; min-height: 44px; padding: 6px 10px; border-radius: 8px; cursor: pointer; }
+.search-hit[aria-selected="true"] { background: var(--hover); }
+.search-hit-icon { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunk); color: var(--ink-2); }
+.search-hit-icon .icon { width: 15px; height: 15px; }
+.search-hit-text { display: grid; flex: 1; min-width: 0; line-height: 1.3; }
+.search-hit-label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-hit-detail { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-hit-go { width: 15px; height: 15px; color: var(--muted); }
+.search-empty { padding: 18px 12px; color: var(--muted); font-size: 13px; }
+.search-foot { display: flex; gap: 16px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.search-foot span { display: inline-flex; align-items: center; gap: 4px; }
+@media (max-width: 640px) { .search-layer { padding-top: 12px; } .search-foot { display: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  .search-fade-enter-active, .search-fade-leave-active { transition: opacity .16s ease; }
+  .search-fade-enter-active .search-dialog { transition: transform .2s cubic-bezier(.22,.9,.24,1); }
+  .search-fade-enter-from, .search-fade-leave-to { opacity: 0; }
+  .search-fade-enter-from .search-dialog { transform: translateY(-8px) scale(.98); }
+}
+/* The top bar stays one line: the breadcrumb shortens first, then the search field, and the role chip gives way on
+   narrower desktops. */
+@media (min-width: 901px) {
+  .stage-head .crumbs { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; }
+  .stage-head .crumbs span { overflow: hidden; text-overflow: ellipsis; }
+  .search-trigger { min-width: 150px; }
+}
+@media (min-width: 901px) and (max-width: 1180px) { .stage-head .role-chip { display: none; } }
