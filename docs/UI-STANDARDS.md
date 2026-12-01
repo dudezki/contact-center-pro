@@ -105,6 +105,13 @@ a one-off copy of these styles; if a shared piece lacks something, extend it in 
     (overflow in More), the note or composer box, and the activity feed (calls, notes, field changes).
   - **Right: connections.** Linked records: company, campaigns, teams, owner, related people.
   - On phones the columns stack: header, tabs, then details and connections as sections.
+  - **Member profile** (`web/MemberPage.vue`) follows its own spec (`assets/ui specs/user profile specs.tiff`) instead
+    of the three columns: a title with a summary of their counts and Share profile (copies the link); a profile card
+    (photo or initials, quality score ring, title and department, Registered / Last activity / Last edited, Message,
+    Send email, Edit access, then label and value rows with icons); an activity card with tabs (Activity, Campaigns,
+    Teams, Direct reports, AI agents), filter chips with counts, a Timeframe and a timeline of cards. Real data only:
+    an empty field says "Not set", and "Last activity" is the newest item in their activity (there is no sign-in
+    tracking). The server returns the latest 40 of each kind (`memberProfile` in server/details.ts).
 
 ## Windows and chat
 

@@ -182,7 +182,14 @@ export async function memberProfile(db: Client, tenant: string, actor: Actor, sl
   const member = [...members.values()].find((row) => row.slug === slug);
   if (!member) reject(404, 'member_not_found');
   const ref = (id: string) => ({ name: members.get(id)?.subject ?? 'Former member', slug: members.get(id)?.slug ?? null });
+  // Who they are: the central person record (control role only, after the permission check above) and HR's record.
+  await enterControl(db);
+  const { rows: [person] } = await db.query(`SELECT p.full_name AS "fullName", p.email, p.phone, p.avatar_url AS "avatarUrl",
+      p.created_at AS "createdAt", p.updated_at AS "updatedAt"
+    FROM dashboard.users u JOIN dashboard.persons p ON p.id = u.person_id WHERE u.id = $1`, [member!.id]);
   await enterTenant(db, tenant);
+  const { rows: [hr] } = await db.query(`SELECT title, department, location, start_date::text AS "startDate", updated_at AS "updatedAt"
+    FROM dashboard.hr_employees WHERE tenant_id = $1 AND user_id = $2`, [tenant, member!.id]);
   const { rows: teams } = await db.query(`SELECT t.name FROM dashboard.team_members tm
     JOIN dashboard.teams t ON (t.tenant_id, t.id) = (tm.tenant_id, tm.team_id)
     WHERE tm.tenant_id = $1 AND tm.user_id = $2 ORDER BY t.name`, [tenant, member!.id]);
@@ -200,6 +207,30 @@ export async function memberProfile(db: Client, tenant: string, actor: Actor, sl
     FROM dashboard.evaluations e WHERE e.tenant_id = $1 AND e.agent_id = $2`, [tenant, member!.id]);
   const { rows: bots } = await db.query('SELECT name, purpose FROM dashboard.ai_agents WHERE tenant_id = $1 AND owner_id = $2 ORDER BY name',
     [tenant, member!.id]);
+  // Their activity, newest first: calls they handled, conversations assigned to them, scorecards they received or
+  // gave, changes to their HR record and AI runs they started. Up to 40 of each kind; counts are the full totals.
+  const id = member!.id;
+  const { rows: activity } = await db.query(`(SELECT 'call' AS kind, c.id::text, c.created_at AS at, c.direction AS title,
+        c.customer AS body, c.status AS detail, extract(epoch FROM c.ended_at - c.answered_at)::int AS seconds, NULL::int AS score, NULL::uuid AS by
+      FROM dashboard.calls c WHERE c.tenant_id = $1 AND c.human_id = $2 ORDER BY c.created_at DESC LIMIT 40)
+    UNION ALL (SELECT 'conversation', v.id::text, v.opened_at, v.subject, v.channel, v.status, v.handle_seconds, NULL, NULL
+      FROM dashboard.conversations v WHERE v.tenant_id = $1 AND v.assigned_user_id = $2 ORDER BY v.opened_at DESC LIMIT 40)
+    UNION ALL (SELECT 'scorecard', e.id::text, e.created_at, 'received', e.notes, NULL, NULL, ${scoreSql}, e.reviewer_id
+      FROM dashboard.evaluations e WHERE e.tenant_id = $1 AND e.agent_id = $2 ORDER BY e.created_at DESC LIMIT 40)
+    UNION ALL (SELECT 'scorecard', e.id::text, e.created_at, 'given', e.notes, NULL, NULL, ${scoreSql}, e.agent_id
+      FROM dashboard.evaluations e WHERE e.tenant_id = $1 AND e.reviewer_id = $2 ORDER BY e.created_at DESC LIMIT 40)
+    UNION ALL (SELECT 'change', h.id::text, h.created_at, h.field, h.new_value, h.old_value, NULL, NULL, h.changed_by
+      FROM dashboard.hr_field_changes h WHERE h.tenant_id = $1 AND h.user_id = $2 ORDER BY h.created_at DESC LIMIT 40)
+    UNION ALL (SELECT 'run', r.id::text, r.started_at, r.name, r.type, r.status, extract(epoch FROM r.ended_at - r.started_at)::int, NULL, NULL
+      FROM dashboard.runs r WHERE r.tenant_id = $1 AND r.actor_id = $2 AND r.parent_id IS NULL ORDER BY r.started_at DESC LIMIT 40)
+    ORDER BY at DESC`, [tenant, id]);
+  const { rows: [counts] } = await db.query(`SELECT
+      (SELECT count(*) FROM dashboard.calls WHERE tenant_id = $1 AND human_id = $2)::int AS call,
+      (SELECT count(*) FROM dashboard.conversations WHERE tenant_id = $1 AND assigned_user_id = $2)::int AS conversation,
+      (SELECT count(*) FROM dashboard.evaluations WHERE tenant_id = $1 AND (agent_id = $2 OR reviewer_id = $2))::int AS scorecard,
+      (SELECT count(*) FROM dashboard.hr_field_changes WHERE tenant_id = $1 AND user_id = $2)::int AS change,
+      (SELECT count(*) FROM dashboard.runs WHERE tenant_id = $1 AND actor_id = $2 AND parent_id IS NULL)::int AS run`, [tenant, id]);
+  const updated = [person?.updatedAt, hr?.updatedAt].filter(Boolean).map((value) => new Date(value).getTime());
   return {
     member: { id: member!.id, subject: member!.subject, slug: member!.slug, role: member!.role, active: member!.active, you: member!.id === actor.id },
     reportsTo: member!.reportsTo ? ref(member!.reportsTo) : null,
@@ -208,7 +239,15 @@ export async function memberProfile(db: Client, tenant: string, actor: Actor, sl
     teams: teams.map((row) => row.name as string),
     campaigns,
     work, quality,
-    aiAgents: bots
+    aiAgents: bots,
+    person: {
+      name: person?.fullName ?? null, email: person?.email ?? null, phone: person?.phone ?? null, avatarUrl: person?.avatarUrl ?? null,
+      title: hr?.title ?? null, department: hr?.department ?? null, location: hr?.location ?? null, startDate: hr?.startDate ?? null,
+      registeredAt: person?.createdAt ?? null, editedAt: updated.length ? new Date(Math.max(...updated)).toISOString() : null,
+    },
+    lastActiveAt: activity[0]?.at ?? null,
+    activity: activity.map(({ by, ...item }) => ({ ...item, by: nameOf(members, by) })),
+    activityCounts: counts,
   };
 }
 

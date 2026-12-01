@@ -244,6 +244,15 @@ export type MemberProfile = {
   work: { assigned: number; open: number; pending: number; closed: number; handleSeconds: number | null };
   quality: { evaluations: number; score: number | null };
   aiAgents: { name: string; purpose: string }[];
+  person: { name: string | null; email: string | null; phone: string | null; avatarUrl: string | null; title: string | null; department: string | null;
+    location: string | null; startDate: string | null; registeredAt: string | null; editedAt: string | null };
+  lastActiveAt: string | null;
+  // kind call: title is the direction, body the customer, detail the status. conversation: title the subject, body the
+  // channel, detail the status. scorecard: title received|given, body the notes, by the other person. change: title the
+  // field, body the new value, detail the old one, by who changed it. run: title the run name, body its type, detail its status.
+  activity: { kind: 'call' | 'conversation' | 'scorecard' | 'change' | 'run'; id: string; at: string; title: string | null; body: string | null;
+    detail: string | null; seconds: number | null; score: number | null; by: string | null }[];
+  activityCounts: Record<'call' | 'conversation' | 'scorecard' | 'change' | 'run', number>;
 };
 export type ConversationDetail = Conversation & { handleSeconds: number | null; assignee: string | null;
   evaluation: (Scores & { score: number; notes: string; reviewer: string | null; createdAt: string }) | null };
