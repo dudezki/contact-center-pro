@@ -8,7 +8,7 @@ import { passwordHash } from '../server/auth.ts';
 import { weekStart } from '../server/hr.ts';
 
 const people: [subject: string, name: string, title: string, status: string, steps: string[], days: number][] = [
-  ['ns-admin', 'Noor Salazar', 'Contact center director', 'active', ['contract', 'identity', 'equipment', 'systems', 'training', 'team'], 900],
+  ['ns-admin', 'Lucky John Faderon', 'Contact center director', 'active', ['contract', 'identity', 'equipment', 'systems', 'training', 'team'], 900],
   ['ns-manager', 'Nate Mercer', 'Floor manager', 'active', ['contract', 'identity', 'equipment', 'systems', 'training', 'team'], 620],
   ['ns-quality', 'Quinn Alvarez', 'Quality analyst', 'active', ['contract', 'identity', 'equipment', 'systems', 'training'], 410],
   ['ns-hr', 'Hana Ruiz', 'HR generalist', 'active', ['contract', 'identity', 'equipment', 'systems', 'training'], 300],
@@ -27,6 +27,9 @@ const patterns: Record<string, ([string, string] | null)[]> = {
 const assigned: Record<string, keyof typeof patterns> = {
   'ns-agent': 'early', 'maya.reyes': 'middle', 'ana.cruz': 'late', 'ns-manager': 'office', 'ns-quality': 'office', 'ns-hr': 'office'
 };
+
+// Real addresses for demo accounts that have one (migration 034); the others get a made-up work address.
+const emails: Record<string, string> = { 'ns-admin': 'lfaderon@gmail.com' };
 
 export async function seedHr(db: pg.Client | pg.PoolClient) {
   const { rows: [tenant] } = await db.query("SELECT id FROM dashboard.tenants WHERE slug = 'northstar'");
@@ -62,7 +65,7 @@ export async function seedHr(db: pg.Client | pg.PoolClient) {
       const [first, ...rest] = name.split(' ');
       await db.query(`UPDATE dashboard.persons p SET full_name = $2, first_name = $3, last_name = $4, email = coalesce(p.email, $5), updated_at = now()
         FROM dashboard.users u WHERE u.id = $1 AND p.id = u.person_id AND p.full_name = dashboard.name_from_subject(u.subject)`,
-        [id, name, first, rest.join(' ') || null, `${name.toLowerCase().replace(/[^a-z]+/g, '.')}@northstar.example`]);
+        [id, name, first, rest.at(-1) ?? null, emails[subject] ?? `${name.toLowerCase().replace(/[^a-z]+/g, '.')}@northstar.example`]);
     }
     await db.query(`INSERT INTO dashboard.hr_employees (tenant_id, user_id, full_name, title, department, employment, status, location, start_date, onboarding, signed_at)
       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Manila hub', current_date - $8::int, $9, CASE WHEN 'contract' = ANY($9) THEN now() - make_interval(days => $8::int) END)
