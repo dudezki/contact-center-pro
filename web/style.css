@@ -887,10 +887,12 @@ span.status.camp-draft, span.status.camp-completed { background: var(--slate-sof
 .inbox tr.inactive td:first-child .subject { color: var(--muted); }
 .lead-new { color: var(--signal); }
 .lead-contacted { color: var(--blue); }
+.lead-mql { color: var(--violet); }
 .lead-qualified, .lead-converted { color: var(--pine); }
 .lead-lost { color: var(--muted); }
 span.status.lead-new { background: var(--signal-soft); }
 span.status.lead-contacted { background: var(--blue-soft); }
+span.status.lead-mql { background: var(--violet-soft); }
 span.status.lead-qualified, span.status.lead-converted { background: var(--pine-soft); }
 span.status.lead-lost { background: var(--slate-soft); }
 .check-col { width: 1%; }
@@ -912,7 +914,6 @@ span.status.lead-lost { background: var(--slate-soft); }
 .check-col input { padding: 0; margin: 0; vertical-align: middle; }
 
 /* Campaign page */
-nav a.nav-campaigns { margin-top: 2px; font-weight: 600; color: var(--ink); }
 .row-link { color: var(--ink); text-decoration: none; }
 .row-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 .back { margin: 0 0 6px; font-size: 13px; }
@@ -922,20 +923,105 @@ nav a.nav-campaigns { margin-top: 2px; font-weight: 600; color: var(--ink); }
 .facts > div { padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line); }
 .facts dt { font-size: 12px; color: var(--muted); }
 .facts dd { margin: 3px 0 0; font-weight: 600; }
-.staffing { display: grid; gap: 22px; max-width: 760px; }
-.staffing fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 10px; justify-items: start; }
-.staffing legend { margin-bottom: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
-.manager-pick { max-width: 320px; }
+/* Campaign profile tabs, Overview figures and facts: a larger segmented control, one bordered row of four figures,
+   then the facts as a row of columns under a rule. */
+.filters.campaign-tabs { gap: 4px; padding: 4px; margin-bottom: 26px; border-radius: 12px; }
+.campaign-tabs .filter { min-height: 38px; padding: 8px 20px; border-radius: 9px; font-size: 15px; font-weight: 500; }
+.campaign-tabs .filter[aria-pressed="true"] { box-shadow: 0 1px 3px rgba(22,24,27,.08); }
+.kpis.campaign-kpis { border-radius: 14px; background: var(--surface); }
+.campaign-kpis .kpi { gap: 6px; padding: 26px 28px; }
+.campaign-kpis .kpi dt { font-size: 14px; font-weight: 500; }
+.campaign-kpis .kpi dd { font-size: 44px; line-height: 1.05; }
+.campaign-kpis .kpi-note { font-size: 14px; }
+.campaign-kpis .kpi-open { background: none; }
+.facts.campaign-facts { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 20px 32px; margin-top: 28px; padding-top: 24px; }
+.campaign-facts > div { padding: 0; border-bottom: 0; }
+.campaign-facts dt { font-size: 13px; }
+.campaign-facts dd { margin-top: 6px; font-size: 16px; font-weight: 500; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .filters.campaign-tabs { width: auto; margin-bottom: 20px; flex-wrap: nowrap; }
+  .campaign-tabs .filter { flex: 1 1 auto; padding-inline: 8px; font-size: 14px; }
+  .campaign-kpis .kpi { padding: 16px 18px; }
+  .campaign-kpis .kpi dd { font-size: 30px; }
+  .campaign-kpis .kpi dt, .campaign-kpis .kpi-note { font-size: 13px; }
+  .facts.campaign-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 20px; margin-top: 22px; padding-top: 20px; }
+}
 
-.choice-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; width: 100%; }
-.choice-list.compact { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
-.choice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; font-weight: 500; color: var(--ink); cursor: pointer; }
-.choice:has(input:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
-.choice:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
-.choice input { width: 16px; height: 16px; min-height: 0; margin: 1px 0 0; padding: 0; accent-color: var(--ink); }
-.choice > span { display: grid; gap: 2px; }
-.new-team { display: grid; gap: 10px; width: 100%; padding: 12px; border: 1px dashed var(--line-strong); border-radius: 8px; }
-.new-team label { max-width: 320px; }
+/* Campaign Team tab (web/CampaignTeam.vue): titled sections of checkbox cards (the native checkbox stays in each card,
+   visually hidden, so label, Space key, focus ring and form events work), a routing note and the save bar. */
+.crew { display: grid; gap: 36px; }
+.crew-section { display: grid; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.crew-head { display: grid; gap: 4px; padding: 0; }
+/* Floated, the legend is an ordinary grid item, so the section's gap spaces it like the other headings. */
+legend.crew-head { float: left; width: 100%; }
+.crew-head h2, .crew-h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: 0; color: var(--ink); }
+.crew-head p, .crew-sub { margin: 0; font-size: 13px; color: var(--muted); }
+.crew-title { display: flex; align-items: center; gap: 10px; }
+.crew-count { padding: 2px 8px; border-radius: 999px; background: var(--hover); color: var(--ink-2); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.crew-manager { display: grid; gap: 6px; width: min(420px, 100%); }
+.crew-manager .ui-select { min-height: 50px; padding: 8px 38px 8px 10px; gap: 12px; border-color: var(--line); border-radius: 12px; }
+.crew-manager .ui-select::after { right: 17px; }
+.crew-manager .ui-select-avatar { width: 32px; height: 32px; font-size: 11.5px; }
+.crew-manager .ui-select-value { font-size: 15px; }
+.crew-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+.crew-grid.teams { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.pick-card { position: relative; display: flex; align-items: flex-start; gap: 12px; min-width: 0; min-height: 0; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface); color: var(--ink); font-weight: 400; text-align: left; white-space: normal; cursor: pointer; }
+.pick-card.agent { align-items: center; }
+label.pick-card:hover, button.pick-card:hover { border-color: var(--border-hover); }
+.pick-card.on { border-color: var(--ink); box-shadow: inset 0 0 0 .5px var(--ink); background: var(--sunk); }
+.pick-card:has(.pick-input:focus-visible), button.pick-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.pick-card.static { cursor: default; }
+.pick-input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; padding: 0; opacity: 0; pointer-events: none; }
+.pick-box { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border: 1.5px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: transparent; }
+.pick-card:not(.agent) .pick-box { margin-top: 1px; }
+.pick-box .icon { width: 13px; height: 13px; stroke-width: 2.4; }
+.pick-card.on .pick-box { border-color: var(--ink); background: var(--ink); color: var(--on-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .pick-card { transition: border-color .12s ease, background-color .12s ease; }
+  .pick-box { transition: background-color .12s ease, border-color .12s ease; }
+}
+.pick-body { display: grid; flex: 1; gap: 10px; min-width: 0; }
+.pick-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.pick-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
+.pick-name span { flex: none; font-size: 13px; color: var(--muted); }
+.pick-members { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pick-names { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--muted); }
+.pick-person { display: grid; flex: 1; min-width: 0; line-height: 1.3; }
+.pick-person strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 500; }
+.pick-person > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.pick-person > span.covered { color: var(--amber); font-weight: 500; }
+.pick-card .agent-avatar.is-sm { width: 32px; height: 32px; font-size: 11.5px; }
+button.pick-new { align-items: center; justify-content: center; gap: 8px; min-height: 80px; border: 1.5px dashed var(--line-strong); background: transparent; color: var(--ink-2); font-size: 14px; font-weight: 500; }
+button.pick-new:hover { background: var(--sunk); color: var(--ink); }
+.pick-new .icon { width: 15px; height: 15px; }
+/* Small avatars in a row, overlapping, ringed in the colour behind them. */
+.avatar-row { display: inline-flex; flex: none; }
+.avatar-row > * { box-shadow: 0 0 0 2px var(--surface); }
+.avatar-row > * + * { margin-left: -6px; }
+.pick-card.on .avatar-row > * { box-shadow: 0 0 0 2px var(--sunk); }
+.agent-avatar.is-xs { width: 24px; height: 24px; font-size: 9.5px; }
+.avatar-more { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--hover); color: var(--ink-2); font-size: 10px; font-weight: 700; }
+.crew-note { display: flex; align-items: flex-start; gap: 12px; margin: 0; padding: 14px 16px; border-radius: 12px; background: var(--paper); color: var(--ink-2); font-size: 14px; line-height: 1.45; }
+.crew-note .icon { width: 18px; height: 18px; margin-top: 1px; color: var(--muted); }
+.crew-bar { position: sticky; z-index: 3; bottom: 16px; display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 12px 12px 12px 20px; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--surface); box-shadow: 0 1px 2px rgba(22,24,27,.04), 0 4px 16px rgba(22,24,27,.07); }
+.crew-sum { display: flex; align-items: center; gap: 4px 10px; flex: 1 1 260px; flex-wrap: wrap; min-width: 0; font-size: 14px; }
+.crew-sum strong { font-weight: 500; }
+.crew-line { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.crew-bar .ghost { border-color: transparent; background: none; color: var(--ink-2); font-weight: 500; }
+.crew-bar .ghost:hover:not(:disabled) { background: var(--hover); border-color: transparent; }
+.crew-bar button { min-height: 40px; border-radius: 10px; padding-inline: 16px; }
+.crew-drawer-pick { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+.crew-drawer-pick legend { margin-bottom: 8px; font-weight: 600; }
+.crew-drawer-pick .pick-card { padding: 12px 14px; }
+@media (max-width: 720px) {
+  .crew { gap: 28px; }
+  .crew-grid, .crew-grid.teams { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .pick-card { padding: 14px; }
+  .crew-bar { bottom: 10px; padding: 12px; }
+  .crew-bar button { flex: 1 1 0; }
+}
 .bulk-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: var(--ink); color: var(--on-ink); }
 .bulk-bar .ui-select { min-height: 32px; border-radius: 6px; min-width: 240px; }
 .bulk-bar .ghost { color: var(--on-ink); border-color: color-mix(in srgb, var(--on-ink) 35%, transparent); background: transparent; }
@@ -967,6 +1053,8 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .ui-select:disabled { cursor: default; opacity: .6; }
 .ui-select.empty .ui-select-value { color: var(--muted); font-weight: 400; }
 .ui-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-select-text { display: grid; flex: 1; min-width: 0; line-height: 1.25; }
+.ui-select-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--muted); }
 .ui-select-icon, .ui-option-icon { display: grid; place-items: center; color: var(--muted); }
 .ui-select-icon .icon, .ui-option-icon .icon { width: 16px; height: 16px; }
 .ui-select-avatar, .ui-option-avatar { display: grid; place-items: center; flex: none; border-radius: 50%; color: #fff; font-weight: 700; letter-spacing: .02em; }
@@ -1237,6 +1325,11 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .side-section:last-child { border-bottom: 0; }
 .side-section h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; font-weight: 650; }
 .side-section .empty { margin: 0; }
+/* Customer rating in the call and conversation drawers (web/CustomerRating.vue) */
+.side-form.rating-form { padding: 0; gap: 12px; }
+.rating-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; font-size: 13px; }
+.rating-comment { margin: 0 0 10px; color: var(--ink-2); font-size: 13px; overflow-wrap: anywhere; }
+.rating-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .side-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .side-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 8px 6px 0; border-bottom: 1px solid var(--line); }
 .side-table td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -2027,6 +2120,12 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .finance-rules fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .finance-rules h3 + .rate-table, .finance-rules .pair { margin-bottom: 12px; }
 .quote-lines { width: 100%; margin: 14px 0; }
+.finance-funnel { margin-bottom: 14px; }
+.rate-table .rate-group th { padding-top: 14px; font-size: 12px; font-weight: 650; color: var(--muted); }
+.rate-table td .meta { display: block; margin-top: 1px; }
+.finance-rules .tier-table { margin-bottom: 8px; }
+.tier-table .view-col { width: 1%; }
+.finance-rules .tier-table + .ghost { display: inline-flex; align-items: center; gap: 6px; }
 @media (max-width: 720px) { .finance-bar { align-items: stretch; flex-direction: column; } }
 .finance-bar > .ui-select { width: 200px; }
 @media (max-width: 720px) { .finance-bar > .ui-select { width: 100%; } }
@@ -2317,30 +2416,42 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .chat-input.sim-compose:focus-within { box-shadow: none; background: var(--surface); }
 .side-panel-foot:has(.sim-compose:focus-within) { border-top-color: var(--focus); }
 
-/* Campaign profile header (web/CampaignHead.vue): identity on the left, the speaking agent and Simulate on the right. */
-.campaign-head { display: grid; gap: 6px; margin-bottom: 20px; }
+/* Campaign profile header (web/CampaignHead.vue): identity on the left; on the right the speaking agent's card with
+   Simulate, tucked over the pill of who else works the campaign (web/StaffStack.vue). */
+.campaign-head { display: grid; gap: 22px; margin-bottom: 26px; }
 .campaign-head .back { margin: 0; }
-.campaign-head-main { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-.campaign-head-icon { display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 12px; background: var(--blue-soft); color: var(--blue); }
+.campaign-head-main { display: flex; align-items: center; gap: 16px 20px; flex-wrap: wrap; }
+.campaign-head-icon { display: grid; place-items: center; flex: none; width: 60px; height: 60px; border-radius: 14px; background: var(--blue-soft); color: var(--blue); }
 .campaign-head-icon.is-outbound { background: var(--violet-soft); color: var(--violet); }
-.campaign-head-icon .icon { width: 22px; height: 22px; }
-.campaign-head-title { display: grid; gap: 4px; flex: 1 1 320px; min-width: 0; }
-.campaign-head-name { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
-.campaign-head-name h1 { margin: 0; overflow-wrap: anywhere; }
-.campaign-head-facts { display: flex; flex-wrap: wrap; gap: 2px 0; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 13px; }
-.campaign-head-facts li + li::before { content: '·'; margin: 0 8px; }
-.campaign-head-sim { display: flex; align-items: center; gap: 12px; flex: none; padding: 8px 8px 8px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-pop); }
-.campaign-head-sim .sim-avatar { width: 38px; height: 38px; font-size: 12.5px; }
-.campaign-head-sim .sim-presence { background: var(--call); }
-.campaign-head-agent { display: grid; line-height: 1.25; min-width: 0; }
-.campaign-head-agent span { font-size: 11.5px; color: var(--muted); }
-.campaign-head-agent strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
-.campaign-head-sim > button { border-radius: 999px; padding-inline: 16px; }
+.campaign-head-icon .icon { width: 24px; height: 24px; }
+.campaign-head-title { display: grid; gap: 6px; flex: 1 1 320px; min-width: 0; }
+.campaign-head-name { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; min-width: 0; }
+.campaign-head-name h1 { margin: 0; font-size: 32px; font-weight: 700; overflow-wrap: anywhere; }
+.campaign-head-name .status { padding: 4px 12px; font-size: 13.5px; }
+.campaign-head-facts { display: flex; flex-wrap: wrap; gap: 2px 0; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 14.5px; }
+.campaign-head-facts li + li::before { content: '·'; margin: 0 9px; }
+.campaign-head-crew { display: flex; align-items: center; flex: none; margin-left: auto; isolation: isolate; max-width: 100%; }
+.campaign-head-sim { position: relative; z-index: 2; display: flex; align-items: center; gap: 10px; flex: none; min-width: 0; padding: 5px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface);
+  box-shadow: 0 1px 2px rgba(22,24,27,.04), 0 4px 14px rgba(22,24,27,.07); }
+.campaign-head-sim .sim-avatar-wrap .agent-avatar { box-shadow: 0 0 0 2px var(--surface); }
+.campaign-head-sim .sim-presence { right: -2px; bottom: -2px; width: 11px; height: 11px; }
+.campaign-head-agent { display: grid; line-height: 1.25; min-width: 0; padding-right: 4px; }
+.campaign-head-agent span { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.campaign-head-agent strong { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
+.campaign-head-sim > button { min-height: 36px; border-radius: 999px; padding: 6px 16px 6px 14px; font-size: 13px; }
 .campaign-head-sim > button .icon { width: 15px; height: 15px; }
-@media (max-width: 640px) {
-  .campaign-head-icon { width: 40px; height: 40px; }
-  .campaign-head-sim { flex: 1 1 100%; border-radius: 14px; }
+.campaign-head-sim + .staff-stack { z-index: 1; margin-left: -30px; }
+@media (max-width: 720px) {
+  .campaign-head { gap: 16px; }
+  .campaign-head-icon { width: 44px; height: 44px; border-radius: 12px; }
+  .campaign-head-icon .icon { width: 20px; height: 20px; }
+  .campaign-head-name h1 { font-size: 25px; }
+  .campaign-head-facts { font-size: 13.5px; }
+  /* On a phone the agent card takes the row and the staff pill wraps under it, no longer tucked. */
+  .campaign-head-crew { flex-wrap: wrap; gap: 10px; width: 100%; margin-left: 0; }
+  .campaign-head-sim { flex: 1 1 100%; }
   .campaign-head-sim > button { margin-left: auto; }
+  .campaign-head-sim + .staff-stack { margin-left: 0; }
 }
 .sim-eyebrow { display: block; min-width: 0; line-height: 1.4; }
 
@@ -2373,11 +2484,11 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 
 /* Popovers: one surface across the app (docs/UI-STANDARDS.md, "Shared components"): the field popover's border,
    radius and --shadow-pop, and one short entrance. A new popover joins this list instead of styling its own. */
-.field-pop, .ui-select-list, .user-menu, .tab-more-list, .bell-panel, .picker-menu, .avatar-picker-pop, .rail-flyout, .new-campaign-menu, .search-dialog {
+.field-pop, .ui-select-list, .user-menu, .tab-more-list, .bell-panel, .picker-menu, .avatar-picker-pop, .rail-flyout, .new-campaign-menu, .search-dialog, .staff-pop {
   border: 1px solid var(--line); border-radius: var(--radius-pop); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-pop);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .ui-select-list, .user-menu, .tab-more-list, .bell-panel, .picker-menu, .avatar-picker-pop, .rail-flyout, .new-campaign-menu { animation: pop-in .14s ease-out; }
+  .ui-select-list, .user-menu, .tab-more-list, .bell-panel, .picker-menu, .avatar-picker-pop, .rail-flyout, .new-campaign-menu, .staff-pop { animation: pop-in .14s ease-out; }
   .user-menu { animation-name: user-menu-in; }
   /* Side flyouts slide out from the item that opened them. */
   .rail-flyout { animation: flyout-in .18s cubic-bezier(.22,.9,.24,1); }
@@ -2481,16 +2592,45 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .agent-profile .agent-role-line input { width: min(70vw, 34rem); padding: 0 0 2px; border: 0; border-bottom: 1px dashed var(--line); border-radius: 0; background: transparent; color: var(--ink-2); font: inherit; min-height: 0; }
 .agent-profile .agent-role-line input:focus-visible { border-bottom-color: var(--focus); outline: none; }
 
-/* Campaign Overview, "Staffed by" (web/StaffGrid.vue): a small grid of people, teams and the AI agent. */
-.staff-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin: 4px 0 0; padding: 0; list-style: none; }
-.staff-card { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-.staff-text { display: grid; min-width: 0; line-height: 1.3; }
-.staff-text strong { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.staff-text > span { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.staff-faces { display: inline-flex; flex: none; }
-.staff-faces .agent-avatar { border: 2px solid var(--surface); }
-.staff-faces .agent-avatar + .agent-avatar { margin-left: -10px; }
-.staff-empty { margin: 0; }
+/* Who works a campaign, in its header (web/StaffStack.vue): a pill of overlapping avatars ringed in the surface colour,
+   "+N" for the rest, and everyone in a popover on the shared surface. Tucked under the agent card, it pads its left. */
+.staff-stack { position: relative; display: inline-flex; max-width: 100%; }
+.staff-stack-trigger { display: inline-flex; align-items: center; min-height: 0; padding: 5px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: inherit; }
+.staff-stack.with-agent .staff-stack-trigger { padding-left: 36px; }
+button.staff-stack-trigger:hover { border-color: var(--border-hover); }
+.staff-stack-trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.staff-dot { position: relative; display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); background: var(--surface); }
+.staff-dot + .staff-dot { margin-left: -8px; }
+.staff-dot .agent-avatar.is-sm { width: 32px; height: 32px; font-size: 11.5px; }
+.staff-more { background: var(--hover); color: var(--ink-2); font-size: 12px; font-weight: 650; }
+.staff-more .icon { width: 14px; height: 14px; }
+.staff-dot[data-tip]::after { content: attr(data-tip); position: absolute; z-index: 5; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); padding: 4px 8px; border-radius: 5px;
+  background: var(--ink); color: var(--on-ink); font-size: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .12s; }
+.staff-dot:hover { z-index: 1; }
+.staff-dot:hover::after { opacity: 1; }
+.staff-stack-trigger[aria-expanded="true"] { border-color: var(--border-hover); }
+@media (prefers-reduced-motion: no-preference) {
+  .staff-dot { transition: transform .15s ease; }
+  .staff-dot:hover { transform: translateY(-2px); }
+}
+.staff-stack-empty { gap: 8px; padding-right: 14px; color: var(--muted); font-size: 13px; font-weight: 500; }
+button.staff-stack-empty:hover { color: var(--ink); }
+.staff-pop { position: absolute; z-index: 30; top: calc(100% + 8px); right: 0; display: grid; gap: 2px; width: min(280px, calc(100vw - 32px)); padding: 10px 8px 8px; transform-origin: right top; outline: none; }
+.staff-pop-title { margin: 0; padding: 0 8px 6px; font-size: 11px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.staff-pop-list { display: grid; gap: 2px; max-height: min(320px, 50vh); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.staff-pop-list li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; }
+.staff-pop-list .agent-avatar { width: 28px; height: 28px; font-size: 11px; }
+.staff-pop-text { display: grid; min-width: 0; line-height: 1.3; }
+.staff-pop-text strong { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.staff-pop-text > span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.staff-pop-action { justify-self: start; gap: 5px; min-height: 32px; margin: 4px 0 0; padding: 4px 8px; border: 0; border-radius: 6px; background: none; color: var(--blue); font-size: 13px; font-weight: 500; }
+.staff-pop-action:hover { text-decoration: underline; text-underline-offset: 3px; }
+.staff-pop-action:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+.staff-pop-action .icon { width: 14px; height: 14px; }
+@media (max-width: 720px) {
+  .staff-stack.with-agent .staff-stack-trigger { padding-left: 5px; }
+  .staff-pop { right: auto; left: 0; transform-origin: left top; }
+}
 
 /* Icon rail flyout menus (web/RailFlyout.vue): a group's pages beside the rail, nesting to any depth. */
 .rail-flyout { position: fixed; z-index: 60; min-width: 196px; max-width: 280px; max-height: calc(100dvh - 16px); overflow-y: auto; padding: 4px; transform-origin: left top; }

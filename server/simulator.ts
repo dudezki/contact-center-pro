@@ -110,7 +110,7 @@ async function campaignsTick(db: Client, tenant: string, take: Take, staffing: M
     SELECT DISTINCT ON (k.person_id) k.tenant_id, k.person_id, 'contacted', 'outbound_campaign', k.campaign_id FROM dashboard.campaign_contacts k
     JOIN dashboard.calls c ON (c.tenant_id, c.id) = (k.tenant_id, k.call_id)
     WHERE k.tenant_id = $1 AND k.status = 'dialing' AND c.answered_at IS NOT NULL AND c.status IN ('wrap_up', 'ended')
-    ON CONFLICT (tenant_id, person_id) WHERE status IN ('new', 'contacted', 'qualified')
+    ON CONFLICT (tenant_id, person_id) WHERE status IN ('new', 'contacted', 'mql', 'qualified')
     DO UPDATE SET status = 'contacted', updated_at = now() WHERE dashboard.leads.status = 'new'`, [tenant])).rowCount ?? 0;
   // A contact that was not reached gets one more attempt later.
   changed += (await db.query(`UPDATE dashboard.campaign_contacts k SET updated_at = now(),

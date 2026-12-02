@@ -12,7 +12,7 @@ import OverflowTabs from './OverflowTabs.vue';
 import ContactField, { type FieldDef } from './ContactField.vue';
 import type { QuickTarget } from './QuickDetails.vue';
 import { api, ApiError, type ContactActivity, type ContactField as FieldKey, type ContactProfile } from './api';
-import { ago, campaignLabels, enrichmentLabels, leadLabels, leadSources, segmentLabels, stamp } from './labels';
+import { ago, campaignLabels, enrichmentLabels, leadLabels, leadSources, openLeadStatuses, segmentLabels, stamp } from './labels';
 
 const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; edit: [target: { kind: 'contact'; slug: string }]; enrich: [people: { id: string; name: string }[]]; title: [name: string] }>();
@@ -34,7 +34,7 @@ const contactStatus: Record<string, string> = { pending: 'To dial', dialing: 'Di
 const sourceLabels: Record<string, string> = { manual: 'Added by hand', import: 'Import', inbound_call: 'Inbound call', referral: 'Referral' };
 const callStatus: Record<string, string> = { queued: 'Waiting', ringing: 'Ringing', active: 'Live', hold: 'On hold', wrap_up: 'Wrap-up', ended: 'Ended', abandoned: 'Abandoned' };
 const talkStatus: Record<string, string> = { open: 'Open', pending: 'Pending', closed: 'Closed' };
-const openLead = (status: string) => ['new', 'contacted', 'qualified'].includes(status);
+const openLead = (status: string) => openLeadStatuses.includes(status);
 const noteLimit = 2000;
 
 const groups: Record<typeof filter.value, ContactActivity['kind'][] | null> = {

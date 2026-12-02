@@ -1,22 +1,27 @@
 <script setup lang="ts">
 // A campaign profile's header: what the campaign is at a glance (direction, status, queue, who answers or dials,
-// manager) and, when an AI Layer agent speaks on its calls, that agent with the Simulate button, so a manager can
-// try the campaign by chat or voice without scrolling to the persona section. The simulator uses the saved setup
-// (AgentSimulator.vue warns about unsaved edits); the server checks who may simulate.
+// manager) on the left; on the right, when an AI Layer agent speaks on its calls, that agent's card (with Simulate for
+// people who may simulate) tucked over the stack of who else works it (web/StaffStack.vue), whose "Manage team" opens
+// the Team tab. The simulator uses the saved setup (AgentSimulator.vue warns about unsaved edits); the server checks
+// who may simulate.
 import { computed, ref } from 'vue';
 import AgentSimulator from './AgentSimulator.vue';
 import AgentAvatar from './AgentAvatar.vue';
+import StaffStack from './StaffStack.vue';
 import Icon from './Icon.vue';
 import { speakingAgent, type CampaignDetail } from './api';
 
 const props = defineProps<{ tenant: string; detail: CampaignDetail; statusLabel: string; modeLabel: string; dirty: boolean; backUrl: string }>();
-const emit = defineEmits<{ navigate: [url: string]; drawer: [open: boolean] }>();
+const emit = defineEmits<{ navigate: [url: string]; drawer: [open: boolean]; team: [] }>();
 
 const campaign = computed(() => props.detail.campaign);
 const agent = computed(() => campaign.value.agentMode !== 'human' ? speakingAgent(props.detail.voice) : null);
 // Managers and admins of the campaign can simulate (as on the Setup tab).
 const canSimulate = computed(() => props.detail.canEdit && !!agent.value);
 const provider = computed(() => props.detail.voice.simulationProvider === 'vapi' ? 'Vapi' : 'LiveKit');
+// Under the agent's name: Gatekeeper for the workspace's inbound gatekeeper, else its role name when it has a nickname.
+const role = computed(() => !agent.value ? '' : campaign.value.direction === 'inbound' && agent.value.id === props.detail.voice.gatekeeper?.id ? 'Gatekeeper'
+  : nicknameOf(agent.value.id) ? agent.value.name : 'AI agent');
 const avatarOf = (id: string) => props.detail.voice.options.find((item) => item.id === id)?.avatar ?? null;
 // The agent is shown by its nickname, with its role under it.
 const nicknameOf = (id: string) => props.detail.voice.options.find((item) => item.id === id)?.nickname ?? null;
@@ -31,7 +36,7 @@ function closeSim() {
 
 <template>
   <header class="campaign-head">
-    <p class="back"><a :href="backUrl" @click.prevent="emit('navigate', backUrl)">← Campaigns</a></p>
+    <p class="back"><a :href="backUrl" @click.prevent="emit('navigate', backUrl)">← {{ detail.campaign.direction === 'inbound' ? 'Inbound' : 'Outbound' }} campaigns</a></p>
     <div class="campaign-head-main">
       <span class="campaign-head-icon" :class="'is-' + campaign.direction" aria-hidden="true"><Icon :name="campaign.direction === 'inbound' ? 'inbound' : 'outbound'" /></span>
       <div class="campaign-head-title">
@@ -43,13 +48,16 @@ function closeSim() {
           <li>Managed by {{ campaign.manager.name }}</li>
         </ul>
       </div>
-      <div v-if="canSimulate && agent" class="campaign-head-sim">
-        <span class="sim-avatar-wrap"><AgentAvatar :name="title(agent)" :src="avatarOf(agent.id)" size="md" /><i class="sim-presence"></i></span>
-        <div class="campaign-head-agent">
-          <strong>{{ title(agent) }}</strong>
-          <span>{{ nicknameOf(agent.id) ? agent.name + ' · ' : '' }}{{ campaign.direction === 'inbound' ? 'Inbound' : 'Outbound' }} calls · {{ provider }}</span>
+      <div class="campaign-head-crew">
+        <div v-if="agent" class="campaign-head-sim">
+          <span class="sim-avatar-wrap"><AgentAvatar :name="title(agent)" :src="avatarOf(agent.id)" size="md" /><i class="sim-presence"></i></span>
+          <div class="campaign-head-agent">
+            <strong>{{ title(agent) }}</strong>
+            <span>{{ role }} · {{ provider }}</span>
+          </div>
+          <button v-if="canSimulate" ref="simButton" class="primary" type="button" :aria-pressed="simOpen" @click="simOpen = true"><Icon name="ai" />Simulate</button>
         </div>
-        <button ref="simButton" class="primary" type="button" :aria-pressed="simOpen" @click="simOpen = true"><Icon name="ai" />Simulate</button>
+        <StaffStack :detail="detail" :with-agent="!!agent" @team="emit('team')" />
       </div>
     </div>
   </header>

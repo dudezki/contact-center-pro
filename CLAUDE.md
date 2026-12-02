@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Multi-tenant contact-center demo with synthetic data: a Vue 3 SPA (`web/`) and a Node.js TypeScript API (`server/`) on PostgreSQL 16+, served from one origin. Product requirements live in `docs/` (index: `docs/README.md`). Each feature has its own spec doc there, so read the matching doc before changing a feature, and update it when behaviour changes.
+Multi-tenant contact-center demo with synthetic data: a Vue 3 SPA (`web/`) and a Node.js TypeScript API (`server/`) on PostgreSQL 16+, served from one origin. Product requirements live in `docs/` (index: `docs/README.md`). Each feature has its own spec doc there, so read the matching doc before changing a feature, and update it when behaviour changes. Cross-cutting rules: `docs/BACKEND-SPECS.md` (provider adapters, RBAC, migrations, people model, field audit, realtime) and `docs/UI-STANDARDS.md` (follow on every screen you add or touch). `AGENTS.md` is the short version of this file for other agents; keep the two consistent.
 
 ## Commands
 
@@ -22,18 +22,19 @@ scripts/check-local.sh       # full check: temp PG cluster, migrations, db/tests
 CHECK_BROWSER=1 scripts/check-local.sh   # also runs scripts/browser-check.ts (needs local Chrome; CHROME_PATH to override)
 CHECK_KEEP_LOGS=1 scripts/check-local.sh # keep the temp dir (app.log, credentials) for debugging
 CHECK_PORT=4175 scripts/check-local.sh   # run beside a local copy already on 4173
+npm run db:snapshot          # regenerate db/schema.sql from all migrations in a throwaway PG (review aid; migrations stay the source of truth)
 ```
 
 `check-local.sh` does not build the web app: run `npm run build` first or it tests a stale `dist/`. The server reads its code (including the CSP) only at start, so restart `npm start` after server changes. This repo often lives on an external macOS volume that writes `._*` metadata files; they are ignored by git, skipped by `scripts/migrate.ts`, and safe to delete (including inside `.git`).
 
-There is no linter configured.
+There is no linter configured. Before pushing: `npm run typecheck`, then `npm run build && scripts/check-local.sh`.
 
 Tests use `node:test` (`tests/` is not typechecked, so a duplicate `const` only shows up when the file runs):
-- `tests/basic.test.ts`, `tests/dialing.test.ts`, `tests/telephony.test.ts` and `tests/csp.test.ts` are pure unit tests. Run one directly with `node --test tests/telephony.test.ts`, and narrow it with `--test-name-pattern "<name>"`.
-- `tests/dashboard.test.ts` is an end-to-end API test. It needs a running server plus `TEST_CREDENTIALS` and refuses to run otherwise, so run it only through `scripts/check-local.sh`.
+- `tests/basic`, `dialing`, `telephony`, `csp`, `points`, `vapi` and `agent-contract` `.test.ts` are pure unit tests. Run one directly with `node --test tests/telephony.test.ts`, and narrow it with `--test-name-pattern "<name>"`.
+- `tests/dashboard.test.ts`, `tests/finance.test.ts` and `tests/hr.test.ts` are end-to-end API tests. They need a running server plus `TEST_CREDENTIALS` and refuse to run otherwise, so run it only through `scripts/check-local.sh`. Because `npm test` globs `tests/*.test.ts`, plain `npm test` fails outside that script; run unit tests by file instead.
 - `tests/mock-anthropic.ts` is a local stand-in for Claude, OpenAI, Google AI, Ollama, Apollo and Ably endpoints. Checks never call real providers. When adding a provider call, route it through a `*_BASE_URL`-style override and extend the mock.
 
-Migrations are forward-only SQL files in `db/migrations/`, applied in lexical order; keep them idempotent (preview builds migrate the production database). Several share a number prefix (`010_*`, `012_*`, `015_*`), which is fine. No reverse migrations exist. Add a new file and never edit an applied one. Tenant-isolation tests for new tables go in `db/tests/*_isolation.sql` and must be added to `scripts/check-local.sh`.
+Migrations are forward-only SQL files in `db/migrations/`, applied in lexical order; keep them idempotent (preview builds migrate the production database). A new migration takes the next free number; older ones share prefixes (`010_*`, `012_*`, `015_*`, …), which is fine. No reverse migrations exist. Add a new file and never edit an applied one. Tenant-isolation tests for new tables go in `db/tests/*_isolation.sql` and must be added to `scripts/check-local.sh`.
 
 ## Architecture
 
@@ -64,6 +65,8 @@ Migrations are forward-only SQL files in `db/migrations/`, applied in lexical or
 ### Other packages
 - `agent/` is a separate LiveKit voice-agent worker (its own `package.json`, built with `tsc`, deployed to LiveKit Cloud). It talks to the API through `/api` worker endpoints authenticated with `VOICE_AGENT_SECRET` (`server/voice.ts`, `docs/15-voice-agent.md`).
 - `scripts/build-vercel.ts` emits Vercel Build Output API files. `scripts/vercel-db.ts` migrates, creates the runtime login and seeds once during the Vercel build.
+- Seed data is split into `scripts/seed-*.ts` modules (data hub, AI agents, finance, HR). Both `scripts/seed.ts` and `scripts/vercel-db.ts` import them, so wire a new seed module into both.
+- The only GitHub workflow (`.github/workflows/voice-agent-image.yml`) builds the `agent/` image; nothing in CI runs the app checks, so `check-local.sh` is the gate.
 
 ## Conventions
 - Demo sign-in (`DEMO_AUTH=1`) is allowed only on a loopback host and origin unless `DEMO_AUTH_PUBLIC=1`. The server throws at startup otherwise.

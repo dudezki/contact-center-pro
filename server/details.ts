@@ -7,7 +7,7 @@ import { crmRoles, maskSql } from './crm.ts';
 import { context } from './policy.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
 
-const openLead = "('new', 'contacted', 'qualified')";
+const openLead = "('new', 'contacted', 'mql', 'qualified')";
 const scoreSql = '(e.greeting + e.accuracy + e.compliance + e.empathy + e.resolution) * 4';
 
 type Member = { id: string; subject: string; slug: string; role: string; active: boolean; reportsTo: string | null };

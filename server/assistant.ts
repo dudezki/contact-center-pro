@@ -66,7 +66,7 @@ export const tools: Tool[] = [
     description: 'Prospect lists with how many people are on each, how many are callable, how many became leads and how many campaigns use them.',
     run: (db, tenant, actor) => prospecting(db, tenant, actor) },
   { name: 'list_leads', label: 'Leads', action: 'crm',
-    description: 'Leads with status (new, contacted, qualified, converted, lost), source, owner, company, segment and campaign.',
+    description: 'Leads with status (new, contacted, mql = marketing qualified, qualified = sales qualified (SQL), converted, lost), source, owner, company, segment and campaign.',
     run: (db, tenant, actor) => leads(db, tenant, actor) },
   { name: 'quality_scorecards', label: 'Quality', action: 'quality',
     description: 'Quality scorecards (greeting, accuracy, compliance, empathy, resolution and overall score) and, for reviewers, closed conversations waiting to be scored. For agents, only their own scorecards.',

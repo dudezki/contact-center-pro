@@ -44,7 +44,8 @@ export type CampaignDetail = {
     queue: string; aiAgent: string | null; prospectList: string | null; createdAt: string; manager: PersonRef; managerId: string };
   canEdit: boolean; canChangeManager: boolean; agents: PersonRef[]; teams: string[]; contacts: CampaignContact[]; setup: CampaignSetup;
   voice: CampaignVoice;
-  options: { managers: PersonRef[]; agents: PersonRef[]; teams: { id: string; name: string; members: string[] }[] };
+  // members are names in the same order as memberIds.
+  options: { managers: (PersonRef & { role: 'admin' | 'manager' })[]; agents: PersonRef[]; teams: { id: string; name: string; memberIds: string[]; members: string[] }[] };
 };
 // Which AI Layer voice agent takes a campaign's calls (server/voice.ts). agentId null: the Gatekeeper (inbound) or
 // the campaign's own Setup persona.
@@ -105,7 +106,7 @@ export type CampaignKnowledge = {
 };
 export type KnowledgeDocument = { id: string; name: string; type: string; size: number; pages: number | null; uploadedAt: string };
 export type Segment = 'consumer' | 'small_business' | 'enterprise';
-export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'converted' | 'lost';
+export type LeadStatus = 'new' | 'contacted' | 'mql' | 'qualified' | 'converted' | 'lost';
 export type Person = {
   id: string; slug: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
   doNotCall: boolean; source: string; owner: string | null; createdAt: string; leadStatus: LeadStatus | null; lists: number; lastCalled: string | null;

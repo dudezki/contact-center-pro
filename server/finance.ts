@@ -5,18 +5,31 @@
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
 
+// Each metric belongs to a track: every call, inbound service or outbound sales. New metrics start with the default
+// points below until a workspace saves its own.
 export const metrics = [
-  { key: 'calls_answered', label: 'Answered calls', unit: 'call', points: 1 },
-  { key: 'conversations_resolved', label: 'Resolved conversations', unit: 'conversation', points: 2 },
-  { key: 'quality_high', label: 'Scorecards at 85 or above', unit: 'scorecard', points: 5 },
-  { key: 'campaign_calls', label: 'Answered campaign calls', unit: 'call', points: 1 }
+  { key: 'calls_answered', track: 'all', label: 'Answered calls', unit: 'call', points: 1, help: 'Every call a human agent answered, inbound or outbound.' },
+  { key: 'conversations_resolved', track: 'all', label: 'Resolved conversations', unit: 'conversation', points: 2, help: 'Conversations closed by the agent they were assigned to.' },
+  { key: 'first_contact_resolved', track: 'inbound', label: 'First-contact resolutions', unit: 'conversation', points: 3, help: 'Closed conversations where the customer did not call or write again within 7 days.' },
+  { key: 'csat_positive', track: 'inbound', label: 'Satisfied customers (CSAT 4–5)', unit: 'rating', points: 4, help: 'Customer ratings of 4 or 5 out of 5, from a survey or relayed by staff.' },
+  { key: 'quality_high', track: 'inbound', label: 'Scorecards at 85 or above', unit: 'scorecard', points: 5, help: 'Quality reviews that scored 85 or more.' },
+  { key: 'campaign_calls', track: 'outbound', label: 'Answered campaign calls', unit: 'call', points: 1, help: 'Outbound campaign calls the customer picked up.' },
+  { key: 'leads_mql', track: 'outbound', label: 'Marketing qualified leads (MQL)', unit: 'lead', points: 3, help: 'Leads moved to MQL: interested and a fit. Credited to the agent who last spoke with them.' },
+  { key: 'leads_sql', track: 'outbound', label: 'Sales qualified leads (SQL)', unit: 'lead', points: 8, help: 'Leads moved to SQL: need, budget and timing confirmed, ready for an offer.' },
+  { key: 'leads_won', track: 'outbound', label: 'Won leads', unit: 'lead', points: 15, help: 'Leads converted into customers.' }
 ] as const;
 type Metric = (typeof metrics)[number]['key'];
+const emptyCounts = (): Record<Metric, number> => Object.fromEntries(metrics.map((item) => [item.key, 0])) as Record<Metric, number>;
+// Incentive tiers: the highest tier whose points the agent reached sets the multiplier on the amount.
+type Tier = { name: string; minPoints: number; multiplier: number };
+export const defaultTiers: Tier[] = [
+  { name: 'Bronze', minPoints: 25, multiplier: 1 }, { name: 'Silver', minPoints: 60, multiplier: 1.1 }, { name: 'Gold', minPoints: 120, multiplier: 1.25 }
+];
 const metricKeys = metrics.map((item) => item.key) as string[];
 const scoreSql = '(e.greeting + e.accuracy + e.compliance + e.empathy + e.resolution) * 4';
 const defaults = { currency: 'USD', amountPerPoint: 0.75, minPoints: 25 };
 
-type Rules = { currency: string; amountPerPoint: number; minPoints: number; rules: { metric: Metric; points: number; active: boolean }[] };
+type Rules = { currency: string; amountPerPoint: number; minPoints: number; tiers: Tier[]; rules: { metric: Metric; points: number; active: boolean }[] };
 type Period = { from: string; to: string };
 
 const iso = (date: Date) => date.toISOString().slice(0, 10);
@@ -39,15 +52,21 @@ export function period(from: unknown, to: unknown): Period {
 export const periodSegment = (value: string) => { const [from, to] = value.split('~'); return period(from, to); };
 
 const money = (value: number) => Math.round(value * 100) / 100;
+// A period is whole UTC days (defaultPeriod and the Finance page's presets are UTC), so its bounds are compared as
+// UTC instants: a bare date would be read in the database session's time zone and shift the window by its offset.
+const utcWindow = (column: string) =>
+  `${column} >= ($2::date)::timestamp AT TIME ZONE 'UTC' AND ${column} < ($3::date + 1)::timestamp AT TIME ZONE 'UTC'`;
 
 // The workspace's rules, with defaults for anything not saved yet. Runs as the tenant role.
 async function readRules(db: Client, tenant: string): Promise<Rules> {
-  const { rows: [settings] } = await db.query(`SELECT currency, amount_per_point::float AS "amountPerPoint", min_points AS "minPoints"
+  const { rows: [settings] } = await db.query(`SELECT currency, amount_per_point::float AS "amountPerPoint", min_points AS "minPoints", tiers
     FROM dashboard.finance_settings WHERE tenant_id = $1`, [tenant]);
   const { rows } = await db.query('SELECT metric, points::float AS points, active FROM dashboard.finance_point_rules WHERE tenant_id = $1', [tenant]);
   const saved = new Map(rows.map((row) => [row.metric as string, row]));
+  const tiers = (settings?.tiers as Tier[] | undefined)?.length ? settings.tiers as Tier[] : defaultTiers;
   return {
-    ...(settings ?? defaults),
+    currency: settings?.currency ?? defaults.currency, amountPerPoint: settings?.amountPerPoint ?? defaults.amountPerPoint,
+    minPoints: settings?.minPoints ?? defaults.minPoints, tiers,
     rules: metrics.map((item) => ({ metric: item.key, points: saved.get(item.key)?.points ?? item.points, active: saved.get(item.key)?.active ?? true }))
   };
 }
@@ -55,7 +74,7 @@ async function readRules(db: Client, tenant: string): Promise<Rules> {
 // Counts of each metric per human agent for a period. Runs as the tenant role, so RLS keeps it in the workspace.
 export async function agentCounts(db: Client, tenant: string, range: Period) {
   const args = [tenant, range.from, range.to];
-  const window = (column: string) => `${column} >= $2::date AND ${column} < $3::date + 1`;
+  const window = utcWindow;
   const { rows: calls } = await db.query(`SELECT human_id AS id, count(*)::int AS answered,
       count(*) FILTER (WHERE campaign_id IS NOT NULL)::int AS campaign
     FROM dashboard.calls WHERE tenant_id = $1 AND agent_kind = 'human' AND answered_at IS NOT NULL AND ${window('answered_at')}
@@ -64,14 +83,31 @@ export async function agentCounts(db: Client, tenant: string, range: Period) {
     WHERE tenant_id = $1 AND status = 'closed' AND assigned_user_id IS NOT NULL AND ${window('opened_at')} GROUP BY assigned_user_id`, args);
   const { rows: scored } = await db.query(`SELECT e.agent_id AS id, count(*)::int AS count FROM dashboard.evaluations e
     WHERE e.tenant_id = $1 AND ${scoreSql} >= 85 AND ${window('e.created_at')} GROUP BY e.agent_id`, args);
+  // First-contact resolution: a closed conversation with a known customer who did not open another conversation or
+  // call in within 7 days of it. Conversations without a customer cannot be judged and do not count.
+  const { rows: firstContact } = await db.query(`SELECT v.assigned_user_id AS id, count(*)::int AS count FROM dashboard.conversations v
+    WHERE v.tenant_id = $1 AND v.status = 'closed' AND v.assigned_user_id IS NOT NULL AND v.person_id IS NOT NULL AND ${window('v.opened_at')}
+      AND NOT EXISTS (SELECT 1 FROM dashboard.conversations o WHERE o.tenant_id = v.tenant_id AND o.person_id = v.person_id AND o.id <> v.id
+        AND o.opened_at > v.opened_at AND o.opened_at <= v.opened_at + interval '7 days')
+      AND NOT EXISTS (SELECT 1 FROM dashboard.calls c WHERE c.tenant_id = v.tenant_id AND c.person_id = v.person_id AND c.direction = 'inbound'
+        AND c.id IS DISTINCT FROM v.call_id AND c.created_at > v.opened_at AND c.created_at <= v.opened_at + interval '7 days')
+    GROUP BY v.assigned_user_id`, args);
+  const { rows: ratings } = await db.query(`SELECT agent_id AS id, count(*) FILTER (WHERE score >= 4)::int AS positive
+    FROM dashboard.customer_ratings WHERE tenant_id = $1 AND ${window('created_at')} GROUP BY agent_id`, args);
+  const { rows: stages } = await db.query(`SELECT credited_to AS id, count(*) FILTER (WHERE stage = 'mql')::int AS mql,
+      count(*) FILTER (WHERE stage = 'sql')::int AS sql, count(*) FILTER (WHERE stage = 'won')::int AS won
+    FROM dashboard.lead_stage_events WHERE tenant_id = $1 AND credited_to IS NOT NULL AND ${window('created_at')} GROUP BY credited_to`, args);
   const result = new Map<string, Record<Metric, number>>();
   const entry = (id: string) => {
-    if (!result.has(id)) result.set(id, { calls_answered: 0, conversations_resolved: 0, quality_high: 0, campaign_calls: 0 });
+    if (!result.has(id)) result.set(id, emptyCounts());
     return result.get(id)!;
   };
   for (const row of calls) { entry(row.id).calls_answered = row.answered; entry(row.id).campaign_calls = row.campaign; }
   for (const row of resolved) entry(row.id).conversations_resolved = row.count;
   for (const row of scored) entry(row.id).quality_high = row.count;
+  for (const row of firstContact) entry(row.id).first_contact_resolved = row.count;
+  for (const row of ratings) entry(row.id).csat_positive = row.positive;
+  for (const row of stages) Object.assign(entry(row.id), { leads_mql: row.mql, leads_sql: row.sql, leads_won: row.won });
   return result;
 }
 
@@ -80,7 +116,18 @@ export function price(counts: Record<Metric, number>, rules: Rules) {
     metric: rule.metric, count: counts[rule.metric] ?? 0, points: rule.points, total: money((counts[rule.metric] ?? 0) * rule.points)
   }));
   const totalPoints = money(lines.reduce((sum, line) => sum + line.total, 0));
-  return { lines, totalPoints, amount: money(totalPoints * rules.amountPerPoint), qualifies: totalPoints >= rules.minPoints };
+  const track = (name: string) => money(lines.filter((line) => metrics.find((item) => item.key === line.metric)?.track === name).reduce((sum, line) => sum + line.total, 0));
+  const qualifies = totalPoints >= rules.minPoints;
+  // The tier applies only to a qualifying total; the next tier is the first one not reached yet.
+  const tier = qualifies ? [...rules.tiers].reverse().find((item) => totalPoints >= item.minPoints) ?? null : null;
+  const next = rules.tiers.find((item) => totalPoints < item.minPoints) ?? null;
+  const multiplier = tier?.multiplier ?? 1;
+  return {
+    lines, totalPoints, qualifies, tier, multiplier,
+    trackPoints: { all: track('all'), inbound: track('inbound'), outbound: track('outbound') },
+    nextTier: next ? { ...next, needed: money(Math.max(next.minPoints, rules.minPoints) - totalPoints) } : null,
+    amount: money(totalPoints * rules.amountPerPoint * multiplier)
+  };
 }
 
 // Human agents: active members with the agent role. Read before entering the tenant, as other modules do.
@@ -108,15 +155,27 @@ export async function points(db: Client, tenant: string, actor: Actor, range: Pe
   return {
     period: range, canManage: workspace.permissions.includes('finance_manage'), metrics, ...rules,
     agents: agents.map((agent) => {
-      const own = counts.get(agent.id) ?? { calls_answered: 0, conversations_resolved: 0, quality_high: 0, campaign_calls: 0 };
+      const own = counts.get(agent.id) ?? emptyCounts();
       return { id: agent.id, subject: agent.subject, slug: agent.slug, counts: own, ...price(own, rules), quote: quoteOf.get(agent.id) ?? null };
-    })
+    }),
+    funnel: await funnel(db, tenant, range)
   };
+}
+
+// The outbound funnel for the period: leads that reached each stage (credited or not), and CSAT for the inbound side.
+async function funnel(db: Client, tenant: string, range: Period) {
+  const { rows: [stages] } = await db.query(`SELECT count(*) FILTER (WHERE stage = 'mql')::int AS mql, count(*) FILTER (WHERE stage = 'sql')::int AS sql,
+      count(*) FILTER (WHERE stage = 'won')::int AS won, count(*) FILTER (WHERE credited_to IS NULL)::int AS uncredited
+    FROM dashboard.lead_stage_events WHERE tenant_id = $1 AND ${utcWindow('created_at')}`, [tenant, range.from, range.to]);
+  const { rows: [csat] } = await db.query(`SELECT count(*)::int AS ratings, round(avg(score)::numeric, 2)::float AS average,
+      count(*) FILTER (WHERE score >= 4)::int AS positive
+    FROM dashboard.customer_ratings WHERE tenant_id = $1 AND ${utcWindow('created_at')}`, [tenant, range.from, range.to]);
+  return { ...stages, csat };
 }
 
 const quoteColumns = `q.id, q.number, q.agent_id AS "agentId", to_char(q.period_start, 'YYYY-MM-DD') AS "from", to_char(q.period_end, 'YYYY-MM-DD') AS "to",
   q.lines, q.total_points::float AS "totalPoints", q.amount_per_point::float AS "amountPerPoint", q.amount::float AS amount, q.currency,
-  q.status, q.note, q.created_by AS "createdBy", q.created_at AS "createdAt", q.updated_at AS "updatedAt", q.approved_by AS "approvedBy", q.approved_at AS "approvedAt"`;
+  q.tier, q.multiplier::float AS multiplier, q.status, q.note, q.created_by AS "createdBy", q.created_at AS "createdAt", q.updated_at AS "updatedAt", q.approved_by AS "approvedBy", q.approved_at AS "approvedAt"`;
 const named = (names: Map<string, string>) => (row: Record<string, unknown>) => ({
   ...row, agent: names.get(row.agentId as string) ?? 'Former member', createdByName: names.get(row.createdBy as string) ?? '',
   approvedByName: row.approvedBy ? names.get(row.approvedBy as string) ?? '' : null
@@ -158,15 +217,16 @@ async function draftFor(db: Client, tenant: string, actor: Actor, agent: { id: s
   if (existing?.status === 'approved') reject(409, 'quote_already_approved');
   if (existing) {
     const { rows: [row] } = await db.query(`UPDATE dashboard.incentive_quotes SET lines = $3, total_points = $4, amount_per_point = $5, amount = $6,
-        currency = $7, updated_at = now() WHERE tenant_id = $1 AND id = $2 RETURNING number`,
-      [tenant, existing.id, JSON.stringify(priced.lines), priced.totalPoints, rules.amountPerPoint, priced.amount, rules.currency]);
+        currency = $7, tier = $8, multiplier = $9, updated_at = now() WHERE tenant_id = $1 AND id = $2 RETURNING number`,
+      [tenant, existing.id, JSON.stringify(priced.lines), priced.totalPoints, rules.amountPerPoint, priced.amount, rules.currency, priced.tier?.name ?? null, priced.multiplier]);
     return { id: existing.id as string, number: row.number as number, refreshed: true };
   }
   const { rows: [row] } = await db.query(`INSERT INTO dashboard.incentive_quotes
-      (tenant_id, number, agent_id, period_start, period_end, lines, total_points, amount_per_point, amount, currency, created_by)
-    VALUES ($1, (SELECT coalesce(max(number), 1000) + 1 FROM dashboard.incentive_quotes WHERE tenant_id = $1), $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      (tenant_id, number, agent_id, period_start, period_end, lines, total_points, amount_per_point, amount, currency, created_by, tier, multiplier)
+    VALUES ($1, (SELECT coalesce(max(number), 1000) + 1 FROM dashboard.incentive_quotes WHERE tenant_id = $1), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
     RETURNING id, number`,
-    [tenant, agent.id, range.from, range.to, JSON.stringify(priced.lines), priced.totalPoints, rules.amountPerPoint, priced.amount, rules.currency, actor.id]);
+    [tenant, agent.id, range.from, range.to, JSON.stringify(priced.lines), priced.totalPoints, rules.amountPerPoint, priced.amount, rules.currency, actor.id,
+     priced.tier?.name ?? null, priced.multiplier]);
   return { id: row.id as string, number: row.number as number, refreshed: false };
 }
 
@@ -180,10 +240,9 @@ export async function createQuotes(db: Client, tenant: string, actor: Actor, bod
   await enterTenant(db, tenant);
   const rules = await readRules(db, tenant);
   const counts = await agentCounts(db, tenant, range);
-  const empty = { calls_answered: 0, conversations_resolved: 0, quality_high: 0, campaign_calls: 0 };
   const created = [];
   for (const agent of agents) {
-    const own = counts.get(agent.id) ?? empty;
+    const own = counts.get(agent.id) ?? emptyCounts();
     if (all && !price(own, rules).qualifies) continue;
     if (all) {
       const { rows: [approved] } = await db.query(`SELECT 1 FROM dashboard.incentive_quotes WHERE tenant_id = $1 AND agent_id = $2
@@ -239,7 +298,24 @@ export async function rules(db: Client, tenant: string, actor: Actor) {
   return { canManage: workspace.permissions.includes('finance_manage'), metrics, ...await readRules(db, tenant) };
 }
 
-// body: { currency, amountPerPoint, minPoints, rules: [{ metric, points, active }] }. Existing quotes keep their own snapshot.
+// Tiers: 1 to 5, names up to 30 characters and unique, points rising, multipliers from 1 to 5 and not falling.
+export function readTiers(value: unknown): Tier[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 5) return reject(400, 'invalid_tiers');
+  const tiers = value.map((item: Record<string, unknown>) => {
+    const name = typeof item?.name === 'string' ? item.name.trim() : '';
+    if (!name || name.length > 30 || !Number.isInteger(item.minPoints) || (item.minPoints as number) < 0 || (item.minPoints as number) > 100_000
+      || typeof item.multiplier !== 'number' || !Number.isFinite(item.multiplier) || item.multiplier < 1 || item.multiplier > 5) reject(400, 'invalid_tiers');
+    return { name, minPoints: item.minPoints as number, multiplier: money(item.multiplier as number) };
+  });
+  for (let index = 1; index < tiers.length; index++) {
+    if (tiers[index]!.minPoints <= tiers[index - 1]!.minPoints || tiers[index]!.multiplier < tiers[index - 1]!.multiplier) reject(400, 'invalid_tiers');
+  }
+  if (new Set(tiers.map((tier) => tier.name.toLowerCase())).size !== tiers.length) reject(400, 'invalid_tiers');
+  return tiers;
+}
+
+// body: { currency, amountPerPoint, minPoints, rules: [{ metric, points, active }], tiers?: [{ name, minPoints, multiplier }] }.
+// Existing quotes keep their own snapshot.
 export async function saveRules(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
   await context(db, tenant, actor.id, 'finance_manage');
   const currency = body.currency;
@@ -258,11 +334,13 @@ export async function saveRules(db: Client, tenant: string, actor: Actor, body: 
     }
     seen.add(rule.metric as string);
   }
+  const tiers = body.tiers === undefined ? undefined : readTiers(body.tiers);
   await enterTenant(db, tenant);
-  await db.query(`INSERT INTO dashboard.finance_settings (tenant_id, currency, amount_per_point, min_points, updated_by, updated_at)
-    VALUES ($1, $2, $3, $4, $5, now()) ON CONFLICT (tenant_id) DO UPDATE SET currency = excluded.currency,
-      amount_per_point = excluded.amount_per_point, min_points = excluded.min_points, updated_by = excluded.updated_by, updated_at = now()`,
-    [tenant, currency, money(rate as number), min, actor.id]);
+  await db.query(`INSERT INTO dashboard.finance_settings (tenant_id, currency, amount_per_point, min_points, updated_by, updated_at, tiers)
+    VALUES ($1, $2, $3, $4, $5, now(), coalesce($6::jsonb, '[]')) ON CONFLICT (tenant_id) DO UPDATE SET currency = excluded.currency,
+      amount_per_point = excluded.amount_per_point, min_points = excluded.min_points, updated_by = excluded.updated_by, updated_at = now(),
+      tiers = coalesce($6::jsonb, dashboard.finance_settings.tiers)`,
+    [tenant, currency, money(rate as number), min, actor.id, tiers ? JSON.stringify(tiers) : null]);
   for (const rule of list as { metric: string; points: number; active: boolean }[]) {
     await db.query(`INSERT INTO dashboard.finance_point_rules (tenant_id, metric, points, active) VALUES ($1, $2, $3, $4)
       ON CONFLICT (tenant_id, metric) DO UPDATE SET points = excluded.points, active = excluded.active`, [tenant, rule.metric, money(rule.points), rule.active]);

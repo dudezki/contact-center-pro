@@ -256,6 +256,9 @@ try {
         VALUES ($1,$2,$3,$4,$5,now()-make_interval(hours=>$6::int),now()-make_interval(hours=>$6::int))`,
         [ns,person.id,index < 3 ? 'new' : 'qualified',index === 4 ? 'manual' : 'prospecting',users['ns-manager'],2 + index * 5]);
     }
+    // The stages those leads reached (MQL, SQL, Won), credited as migration 035 does for existing data.
+    await db.query(`SELECT dashboard.record_lead_stages(tenant_id, id, status, NULL, updated_at) FROM dashboard.leads
+      WHERE tenant_id = $1 AND status IN ('mql', 'qualified', 'converted')`, [ns]);
     // Contact activity: some conversations and inbound calls were with known contacts, and managers left notes.
     const { rows: known } = await db.query(`SELECT id, ${maskSql('phone')} AS phone FROM dashboard.people
       WHERE tenant_id=$1 ORDER BY full_name LIMIT 16`, [ns]);

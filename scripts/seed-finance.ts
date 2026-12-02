@@ -4,7 +4,7 @@
 import type pg from 'pg';
 import { randomBytes } from 'node:crypto';
 import { passwordHash } from '../server/auth.ts';
-import { agentCounts, defaultPeriod, metrics, price } from '../server/finance.ts';
+import { agentCounts, defaultPeriod, defaultTiers, metrics, price } from '../server/finance.ts';
 
 export async function seedFinance(db: pg.Client | pg.PoolClient) {
   const credentials: { user: string; password: string }[] = [];
@@ -24,7 +24,7 @@ export async function seedFinance(db: pg.Client | pg.PoolClient) {
       EXISTS (SELECT 1 FROM dashboard.incentive_quotes WHERE tenant_id = $1) AS present,
       EXISTS (SELECT 1 FROM dashboard.audit WHERE tenant_id = $1 AND action LIKE 'incentive.%') AS touched`, [ns]);
   if (state.present || state.touched) return credentials;
-  const rules = { currency: 'USD', amountPerPoint: 0.75, minPoints: 25, rules: metrics.map((item) => ({ metric: item.key, points: item.points, active: true })) };
+  const rules = { currency: 'USD', amountPerPoint: 0.75, minPoints: 25, tiers: defaultTiers, rules: metrics.map((item) => ({ metric: item.key, points: item.points, active: true })) };
   await db.query(`INSERT INTO dashboard.finance_settings (tenant_id, currency, amount_per_point, min_points, updated_by)
     VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, [ns, rules.currency, rules.amountPerPoint, rules.minPoints, user.id]);
   const range = defaultPeriod();
@@ -41,11 +41,11 @@ export async function seedFinance(db: pg.Client | pg.PoolClient) {
     // The first quote is approved, so the list shows both states.
     const approved = number === 1001;
     await db.query(`INSERT INTO dashboard.incentive_quotes (tenant_id, number, agent_id, period_start, period_end, lines, total_points,
-        amount_per_point, amount, currency, status, note, created_by, approved_by, approved_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        amount_per_point, amount, currency, status, note, created_by, approved_by, approved_at, tier, multiplier)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [ns, number, agent.id, range.from, range.to, JSON.stringify(priced.lines), priced.totalPoints, rules.amountPerPoint, priced.amount,
         rules.currency, approved ? 'approved' : 'draft', approved ? 'Approved for the end-of-month payroll run.' : '', user.id,
-        approved ? user.id : null, approved ? new Date() : null]);
+        approved ? user.id : null, approved ? new Date() : null, priced.tier?.name ?? null, priced.multiplier]);
   }
   return credentials;
 }

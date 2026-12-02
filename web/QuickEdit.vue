@@ -8,7 +8,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import QuickView from './QuickView.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type ContactProfile, type ConversationDetail, type LeadProfile, type Member, type MemberProfile } from './api';
-import { leadLabels, roleLabel, segmentLabels } from './labels';
+import { leadLabels, openLeadStatuses, roleLabel, segmentLabels } from './labels';
 
 export type EditTarget =
   | { kind: 'conversation'; id: string }
@@ -68,7 +68,7 @@ async function load() {
     } else if (target.kind === 'lead') {
       const data = await get<LeadProfile>('leads/' + target.slug);
       id.value = data.lead.id; heading.value = data.lead.name;
-      closed.value = !['new', 'contacted', 'qualified'].includes(data.lead.status);
+      closed.value = !openLeadStatuses.includes(data.lead.status);
       owners.value = [{ value: '', label: 'Unassigned', icon: 'human' }, ...data.owners.map((owner) => ({ value: owner.id, label: owner.name, avatar: owner.name }))];
       start({ status: data.lead.status, ownerId: data.lead.ownerId ?? '' });
     } else {

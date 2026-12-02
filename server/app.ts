@@ -36,6 +36,7 @@ import { assignNumber, receiveWebhook, removeTelephony, sandboxEvent, saveTeleph
 import { apply as applyEnrichment, configureSource, preview as previewEnrichment, sources as enrichmentSources } from './enrichment.ts';
 import { agentVoice, createGatekeeper, revokeWorkerSecret, rotateWorkerSecret, saveAgentVoice, saveVoiceSettings, setCampaignVoiceAgent, simulateAgent,
   bargeAudio, voiceSettings, workerRequest } from './voice.ts';
+import { rateCustomer, ratingFor } from './ratings.ts';
 import { createQuotes, defaultPeriod, deleteQuote, periodSegment, points, quoteDetail, quotes, rules as financeRules, saveRules, updateQuote } from './finance.ts';
 import { hrRoute } from './hr.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
@@ -456,6 +457,14 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (page === 'rules' && method === 'PUT' && !child) return saveRules(db, tenant, actor, body, correlation);
     }
 
+    // Customer ratings (server/ratings.ts): POST /ratings, GET /ratings/call/:id or /ratings/conversation/:id.
+    const ratingPath = /^\/api\/tenants\/([^/]+)\/ratings(?:\/(call|conversation)\/([^/]+))?$/.exec(path);
+    if (ratingPath) {
+      const [, id, kind, target] = ratingPath;
+      if (method === 'POST' && !kind) return rateCustomer(db, uuid(id), actor, body, correlation);
+      if (method === 'GET' && kind) return ratingFor(db, uuid(id), actor, kind, uuid(target));
+    }
+
     const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|barge-audio|leads|team|contacts|notes|history|setup|test-call|voice-agent))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
@@ -521,7 +530,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);
       if (module === 'campaigns' && !suffix) {
         if (method === 'GET' && child) return campaignDetail(db, tenant, actor, slug(child));
-        if (method === 'GET' && !child) return campaigns(db, tenant, actor);
+        if (method === 'GET' && !child) return campaigns(db, tenant, actor, new URL(req.url ?? '/', origin).searchParams.get('direction'));
         if (method === 'POST' && !child) return createCampaign(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateCampaign(db, tenant, actor, uuid(child), body, correlation);
       }

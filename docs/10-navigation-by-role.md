@@ -17,13 +17,15 @@ The sidebar lists only the pages in `sections`, which come from the `context` en
 
 | Level | Sidebar |
 | --- | --- |
-| Agent | Command Center, Overview, Conversations, Campaigns (their own), Operations: Call dashboard, Call records (their own calls), Quality |
+| Agent | Command Center, Overview, Conversations, Campaigns: Inbound and Outbound (their own), Operations: Call dashboard, Call records (their own calls), Quality |
 | Quality analyst | Command Center, Overview, Conversations, Operations: Call dashboard, Call records, Quality |
 | Supervisor | Adds Analytics, Exports, CRM (read only) |
 | Manager | Adds CRM editing, Team performance |
 | Tenant admin | Everything in the plan, Members, the Settings group and the plan card |
 
 The plan card (plan name, seats, modules outside the plan) shows only to roles that manage members, because no other role can act on it.
+
+The Campaigns group (`navGroups` key `campaigns`) shows whenever `sections` includes `campaigns`. Its items, Inbound and Outbound, are sub-pages of that one section (`campaigns/inbound`, `campaigns/outbound`), so they behave like any group in the expanded sidebar and in the icon-rail flyout, and the top bar search lists them. A campaign's own page marks the list of its direction.
 
 The Settings group (`navGroups` key `settings` in `web/App.vue`) is the tenant admin's. It is empty and hidden until its pages are added to its `items` and returned in `sections` from a server permission.
 

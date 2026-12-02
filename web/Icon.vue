@@ -37,6 +37,7 @@ const paths: Record<string, string> = {
   menu: 'M4 7h16M4 12h16M4 17h16',
   bell: 'M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0',
   close: 'M6 6l12 12M18 6 6 18',
+  info: 'M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 11v5.5M12 7.75v.01',
   note: 'M6 3.5h8.5L18 7v13.5H6zM14 3.5V7.5h4M9 11h6M9 14.5h6M9 18h3.5',
   view: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20 20',
   // Text formatting (web/MarkdownEditor.vue).

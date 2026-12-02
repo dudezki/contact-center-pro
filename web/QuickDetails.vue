@@ -5,6 +5,7 @@
 // viewer the same way as the list the row came from.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
+import CustomerRating from './CustomerRating.vue';
 import QuickView from './QuickView.vue';
 import { isLive, onFloor } from './realtime';
 import { api, ApiError, type AgentDetail, type AgentPerformance, type Call, type CallDetail, type CallQueue, type ConversationDetail, type Evaluation, type ListDetail, type Scores } from './api';
@@ -51,7 +52,7 @@ const band = (score: number | null) => score === null ? '' : score >= 85 ? 'is-c
 const criteria = ['greeting', 'accuracy', 'compliance', 'empathy', 'resolution'] as const;
 const callLabels: Record<string, string> = { queued: 'Waiting', ringing: 'Ringing', active: 'Talking', hold: 'On hold', wrap_up: 'Wrap-up', ended: 'Ended', abandoned: 'Abandoned' };
 const stateLabels: Record<string, string> = { available: 'Available', on_call: 'On a call', wrap_up: 'Wrap-up', break: 'Break', training: 'Training', offline: 'Offline' };
-const leadLabels: Record<string, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', converted: 'Converted', lost: 'Lost' };
+const leadLabels: Record<string, string> = { new: 'New', contacted: 'Contacted', mql: 'MQL', qualified: 'SQL', converted: 'Converted', lost: 'Lost' };
 const campaignLabels: Record<string, string> = { draft: 'Draft', active: 'Running', paused: 'Paused', completed: 'Completed' };
 const segmentLabels: Record<string, string> = { consumer: 'Consumer', small_business: 'Small business', enterprise: 'Enterprise' };
 
@@ -129,6 +130,7 @@ onBeforeUnmount(() => { controller.abort(); stopFloor(); window.clearInterval(po
       </dl>
       <div v-else-if="!problem" class="skeleton side-pad" role="status"><span class="sr-only">Loading the conversation…</span><i></i><i></i></div>
       <p v-if="conversation && permissions.includes('quality') && !conversation.evaluation" class="empty side-pad">Not scored yet.</p>
+      <CustomerRating v-if="conversation && permissions.includes('quality') && conversation.assignee" :tenant="tenant" kind="conversation" :id="conversation.id" />
     </template>
 
     <!-- Call -->
@@ -149,6 +151,8 @@ onBeforeUnmount(() => { controller.abort(); stopFloor(); window.clearInterval(po
         <div v-if="call.agentDetail && call.kind === 'ai'" class="wide"><dt>AI agent role</dt><dd>{{ call.agentDetail }}</dd></div>
       </dl>
       <div v-else-if="!problem" class="skeleton side-pad" role="status"><span class="sr-only">Loading the call…</span><i></i><i></i></div>
+      <!-- Only an answered call a human agent handled can be rated (server/ratings.ts). -->
+      <CustomerRating v-if="call && !live && call.kind === 'human' && call.answeredAt && permissions.includes('quality')" :tenant="tenant" kind="call" :id="call.id" />
     </template>
 
     <!-- Queue: from the Call dashboard's own data -->

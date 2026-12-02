@@ -52,7 +52,10 @@ test('finance: points, quotes and rules, limited to finance users and admins', a
   assert.equal(view.status, 200, JSON.stringify(view.data));
   const busiest = [...view.data.agents].sort((a, b) => b.totalPoints - a.totalPoints)[0];
   assert.ok(busiest.totalPoints > 0);
-  assert.equal(busiest.amount, Math.round(busiest.totalPoints * view.data.amountPerPoint * 100) / 100);
+  // The tier reached sets the multiplier; below the threshold there is none.
+  assert.equal(busiest.amount, Math.round(busiest.totalPoints * view.data.amountPerPoint * busiest.multiplier * 100) / 100);
+  assert.equal(busiest.multiplier, busiest.tier?.multiplier ?? 1);
+  assert.deepEqual(Object.keys(view.data.funnel).sort(), ['csat', 'mql', 'sql', 'uncredited', 'won']);
   assert.equal((await call(`${F}/points/2026-02-30~2026-03-01`, finance)).status, 400);
 
   const created = await call(F + '/quotes', finance, 'POST', { agentId: busiest.id, ...range });
@@ -61,6 +64,7 @@ test('finance: points, quotes and rules, limited to finance users and admins', a
   const detail = await call(`${F}/quotes/inc-${number}`, finance);
   assert.equal(detail.data.quote.status, 'draft');
   assert.equal(detail.data.quote.totalPoints, busiest.totalPoints);
+  assert.deepEqual([detail.data.quote.tier, detail.data.quote.multiplier], [busiest.tier?.name ?? null, busiest.multiplier]);
   // Generating again refreshes the same draft.
   const again = await call(F + '/quotes', finance, 'POST', { agentId: busiest.id, ...range });
   assert.deepEqual([again.data.quotes[0].number, again.data.quotes[0].refreshed], [number, true]);
@@ -80,5 +84,50 @@ test('finance: points, quotes and rules, limited to finance users and admins', a
   assert.equal((await call(`${F}/quotes/inc-${number}`, finance)).data.quote.currency, 'USD');
   assert.equal((await call(F + '/rules', finance, 'PUT', { ...rules, currency: 'euro' })).status, 400);
   assert.equal((await call(F + '/rules', manager, 'PUT', rules)).status, 403);
-  await call(F + '/rules', finance, 'PUT', { currency: rules.currency, amountPerPoint: rules.amountPerPoint, minPoints: rules.minPoints, rules: rules.rules });
+  // Tiers: saved with the rules, validated, and kept when a save leaves them out.
+  const tiers = [{ name: 'Starter', minPoints: 10, multiplier: 1 }, { name: 'Star', minPoints: 200, multiplier: 2 }];
+  assert.equal((await call(F + '/rules', finance, 'PUT', { ...rules, tiers: [{ name: 'A', minPoints: 50, multiplier: 2 }, { name: 'B', minPoints: 40, multiplier: 3 }] })).status, 400);
+  assert.deepEqual((await call(F + '/rules', finance, 'PUT', { ...rules, tiers })).data.tiers, tiers);
+  assert.deepEqual((await call(F + '/rules', finance, 'PUT', { currency: rules.currency, amountPerPoint: rules.amountPerPoint, minPoints: rules.minPoints, rules: rules.rules })).data.tiers, tiers);
+  await call(F + '/rules', finance, 'PUT', { currency: rules.currency, amountPerPoint: rules.amountPerPoint, minPoints: rules.minPoints, rules: rules.rules, tiers: rules.tiers });
+});
+
+test('customer ratings and lead stages feed the points', async () => {
+  const quality = await signIn('ns-quality');
+  const agent = await signIn('ns-agent');
+  const manager = await signIn('ns-manager');
+  const finance = await signIn('ns-finance');
+  const [northstar] = (await call('/me/tenants', quality)).data;
+  const N = `/tenants/${northstar.id}`;
+
+  // Quality records a rating for a conversation; the agent it belongs to sees it, other agents' ratings stay hidden.
+  type Row = { id: string; assignedUserId: string | null };
+  // An agent's list holds only their own conversations.
+  const [own] = (await call(N + '/conversations', agent)).data as Row[];
+  const other = ((await call(N + '/conversations', quality)).data as Row[]).find((item) => item.assignedUserId && item.assignedUserId !== own?.assignedUserId);
+  assert.ok(own && other, 'the demo has conversations for ns-agent and for others');
+  assert.equal((await call(N + '/ratings', quality, 'POST', { conversationId: own.id, score: 6 })).status, 400);
+  assert.equal((await call(N + '/ratings', quality, 'POST', { conversationId: own.id, callId: own.id, score: 5 })).status, 400);
+  assert.equal((await call(N + '/ratings', agent, 'POST', { conversationId: own.id, score: 5 })).status, 403);
+  const rated = await call(N + '/ratings', quality, 'POST', { conversationId: own.id, score: 5, comment: 'Thanked the agent' });
+  assert.equal(rated.status, 200, JSON.stringify(rated.data));
+  const seen = (await call(`${N}/ratings/conversation/${own.id}`, agent)).data;
+  assert.deepEqual([seen.rating.score, seen.canRate], [5, false]);
+  assert.equal((await call(`${N}/ratings/conversation/${other.id}`, agent)).status, 404);
+  assert.equal((await call(`${N}/ratings/conversation/${other.id}`, quality)).data.canRate, true);
+
+  // A lead moved to MQL records the stage once.
+  const people = (await call(N + '/contacts', manager)).data.people as { id: string; leadStatus: string | null }[];
+  const person = people.find((item) => !item.leadStatus);
+  assert.ok(person, 'a contact without a lead');
+  const lead = (await call(N + '/leads', manager, 'POST', { personId: person.id })).data;
+  assert.equal((await call(N + '/leads/' + lead.id, manager, 'PATCH', { status: 'mql' })).data.status, 'mql');
+  const today = new Date().toISOString().slice(0, 10);
+  const before = (await call(`${N}/finance/points/${today}~${today}`, finance)).data.funnel;
+  assert.equal((await call(N + '/leads/' + lead.id, manager, 'PATCH', { status: 'contacted' })).status, 200);
+  assert.equal((await call(N + '/leads/' + lead.id, manager, 'PATCH', { status: 'mql' })).status, 200);
+  const after = (await call(`${N}/finance/points/${today}~${today}`, finance)).data.funnel;
+  assert.equal(after.mql, before.mql, 'moving back and forth does not record MQL twice');
+  assert.ok(after.mql >= 1);
+  assert.ok(after.csat.ratings >= 1);
 });

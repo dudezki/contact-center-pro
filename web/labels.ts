@@ -2,7 +2,9 @@
 import type { EnrichmentField, LeadStatus, Segment } from './api';
 
 export const segmentLabels: Record<Segment, string> = { consumer: 'Consumer', small_business: 'Small business', enterprise: 'Enterprise' };
-export const leadLabels: Record<LeadStatus, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', converted: 'Converted', lost: 'Lost' };
+// mql is marketing qualified (interested and a fit); qualified is sales qualified (SQL: need, budget and timing confirmed).
+export const leadLabels: Record<LeadStatus, string> = { new: 'New', contacted: 'Contacted', mql: 'MQL', qualified: 'SQL', converted: 'Converted', lost: 'Lost' };
+export const openLeadStatuses: readonly string[] = ['new', 'contacted', 'mql', 'qualified'];
 export const leadSources: Record<string, string> = { outbound_campaign: 'Outbound campaign', inbound_call: 'Inbound call', prospecting: 'Prospecting', manual: 'Added by hand' };
 export const campaignLabels: Record<string, string> = { draft: 'Draft', active: 'Running', paused: 'Paused', completed: 'Completed' };
 export const enrichmentLabels: Record<EnrichmentField, string> = { email: 'Email', company: 'Company', title: 'Job title', location: 'Location',

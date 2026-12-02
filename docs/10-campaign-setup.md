@@ -10,9 +10,11 @@ Each campaign page has a **Setup** tab (Overview · Setup · Contacts · Team) t
 
 ## Creating a campaign: channels
 
-The Campaigns list has one **New campaign** button (`web/NewCampaignMenu.vue`). It opens a menu of channels from
-`web/campaign-channels.ts`: Inbound calls and Outbound calls can be created; Email marketing, SMS and Social media are
-listed as "Coming soon" for a later phase and cannot be chosen. The create form's type picker reads the same list.
+Campaigns has two lists (docs/08-call-center-modules.md, "Campaigns"), and each starts a campaign of its own
+direction. The Inbound list has a **New inbound campaign** button that opens the inbound form. The Outbound list has a
+**New campaign** button (`web/NewCampaignMenu.vue`, given the outbound channels through its `channels` prop) that opens a
+menu of channels from `web/campaign-channels.ts`: Outbound calls can be created; Email marketing, SMS and Social media
+are listed as "Coming soon" for a later phase and cannot be chosen. The create form reads the same list.
 To add a channel: build its create form and server support (`server/campaigns.ts`, which today accepts only
 `inbound` and `outbound`), then set `available: true` for it.
 

@@ -6,7 +6,7 @@ import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import ProfileState from './ProfileState.vue';
 import { api, ApiError, type LeadProfile } from './api';
-import { ago, leadLabels, leadSources, segmentLabels, stamp } from './labels';
+import { ago, leadLabels, leadSources, openLeadStatuses, segmentLabels, stamp } from './labels';
 
 const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string]; edit: [target: { kind: 'lead'; slug: string }]; title: [name: string] }>();
@@ -20,7 +20,7 @@ let controller = new AbortController();
 
 const page = (section: string, slug = '') => `/workspaces/${props.tenant}/${section}${slug ? '/' + slug : ''}`;
 const statusOptions: SelectOption[] = Object.entries(leadLabels).map(([value, label]) => ({ value, label, dot: 'lead-' + value }));
-const open = computed(() => !!data.value && ['new', 'contacted', 'qualified'].includes(data.value.lead.status));
+const open = computed(() => !!data.value && openLeadStatuses.includes(data.value.lead.status));
 
 async function load() {
   controller.abort(); controller = new AbortController();
@@ -40,7 +40,9 @@ async function setStatus(status: string) {
   busy.value = true; notice.value = ''; problem.value = '';
   try {
     await api(`/api/tenants/${props.tenant}/leads/${data.value.lead.id}`, 'PATCH', { status });
-    notice.value = `${data.value.lead.name} moved to ${leadLabels[status as keyof typeof leadLabels].toLowerCase()}.`;
+    const label = leadLabels[status as keyof typeof leadLabels];
+    // MQL and SQL stay in capitals.
+    notice.value = `${data.value.lead.name} moved to ${label === label.toUpperCase() ? label : label.toLowerCase()}.`;
     await load();
   } catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
   finally { busy.value = false; }

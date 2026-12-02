@@ -205,7 +205,9 @@ try {
   assert.equal(await viewCall.evaluate((element) => document.activeElement === element), true);
   await manager.getByRole('link', { name: 'Contacts' }).click();
   await manager.getByRole('heading', { name: 'Contacts' }).waitFor();
-  // Table headers stick under the top bar while the page scrolls.
+  // Table headers stick under the top bar while the page scrolls. The heading shows before the rows load, so wait for
+  // them: scrolling an empty page does nothing and the header stays where it started.
+  await manager.locator('.content table tbody tr').nth(10).waitFor();
   await manager.locator('.stage').evaluate((element) => element.scrollTo(0, 1200));
   await manager.waitForTimeout(400); // let the page transition finish moving the content
   const [headerTop, barBottom] = await manager.evaluate(() => [document.querySelector('.content table thead th')!.getBoundingClientRect().top,

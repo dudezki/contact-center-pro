@@ -2,10 +2,13 @@
 // One "New campaign" button for every channel (web/campaign-channels.ts). It opens a menu on the shared popover
 // surface; channels not built yet are listed as "Coming soon" and cannot be chosen. Keys: Enter, Space or Down opens
 // with focus on the first channel, Up and Down move, Escape closes and returns to the button.
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import { campaignChannels, type CampaignChannel } from './campaign-channels';
 
+// `channels` narrows the menu to the channels a page offers (the Outbound campaigns page leaves out Inbound calls).
+const props = defineProps<{ channels?: CampaignChannel[] }>();
+const shown = computed(() => props.channels ? campaignChannels.filter((item) => props.channels!.includes(item.key)) : campaignChannels);
 const emit = defineEmits<{ choose: [channel: CampaignChannel] }>();
 const open = ref(false);
 const root = ref<HTMLElement>();
@@ -75,7 +78,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
     </button>
     <div v-if="open" id="new-campaign-menu" ref="list" class="new-campaign-menu" :class="{ left: alignLeft }" role="menu" aria-label="Campaign channel" @keydown="onMenuKey">
       <p class="new-campaign-label" aria-hidden="true">Choose a channel</p>
-      <button v-for="channel in campaignChannels" :key="channel.key" type="button" role="menuitem" tabindex="-1"
+      <button v-for="channel in shown" :key="channel.key" type="button" role="menuitem" tabindex="-1"
         :aria-disabled="channel.available ? undefined : 'true'" :class="{ soon: !channel.available }" @click="pick(channel)">
         <span class="new-campaign-icon" aria-hidden="true"><Icon :name="channel.icon" /></span>
         <span class="new-campaign-text">

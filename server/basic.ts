@@ -90,12 +90,15 @@ export const formatters: Record<Exclude<Topic, 'briefing'>, (data: unknown, agen
   },
   leads(data) {
     const leads = list<Row>(data, 'leads').length ? list<Row>(data, 'leads') : list<Row>(data);
-    const open = leads.filter((item) => ['new', 'contacted', 'qualified'].includes(String(item.status)));
+    const open = leads.filter((item) => ['new', 'contacted', 'mql', 'qualified'].includes(String(item.status)));
     const by = (status: string) => leads.filter((item) => item.status === status).length;
-    const lines = [`**Leads:** ${open.length} open (${by('new')} new, ${by('contacted')} contacted, ${by('qualified')} qualified), ${by('converted')} converted, ${by('lost')} lost.`];
-    const first = [...open].sort((a, b) => (a.status === 'qualified' ? -1 : 0) - (b.status === 'qualified' ? -1 : 0)
+    // mql is marketing qualified; qualified is the sales-qualified (SQL) stage.
+    const stage = (status: unknown) => status === 'qualified' ? 'SQL' : status === 'mql' ? 'MQL' : String(status);
+    const rank = (status: unknown) => status === 'qualified' ? 0 : status === 'mql' ? 1 : 2;
+    const lines = [`**Leads:** ${open.length} open (${by('new')} new, ${by('contacted')} contacted, ${by('mql')} MQL, ${by('qualified')} SQL), ${by('converted')} converted, ${by('lost')} lost.`];
+    const first = [...open].sort((a, b) => rank(a.status) - rank(b.status)
       || String(a.updatedAt ?? '').localeCompare(String(b.updatedAt ?? ''))).slice(0, 5);
-    if (first.length) lines.push('Follow up first (qualified, then longest untouched):', ...first.map((item) => `- ${cell(item.name)}${item.company ? `, ${cell(item.company)}` : ''} (${cell(item.status)})`));
+    if (first.length) lines.push('Follow up first (SQL, then MQL, then longest untouched):', ...first.map((item) => `- ${cell(item.name)}${item.company ? `, ${cell(item.company)}` : ''} (${cell(stage(item.status))})`));
     return lines.join('\n');
   },
   quality(data, agent) {

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// Finance pages (docs/19-finance-incentives.md): Agent points (qualifying points per human agent for a period, and
-// generating incentive quotes from them), Incentive quotes (the list; a quote opens in a right-side drawer at
-// /quotes/inc-1001) and Point rules (points per metric, money per point, the qualifying threshold).
+// Finance pages (docs/19-finance-incentives.md): Agent points (qualifying points per human agent for a period, split
+// into every-call, inbound and outbound tracks, with the period's lead funnel and CSAT, and generating incentive
+// quotes from them), Incentive quotes (the list; a quote opens in a right-side drawer at /quotes/inc-1001) and Point
+// rules (points per metric, money per point, the qualifying threshold and the incentive tiers).
 // The server derives every figure and enforces who may change what (server/finance.ts).
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
@@ -9,15 +10,19 @@ import QuickView from './QuickView.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError } from './api';
 
-type Metric = { key: string; label: string; unit: string; points: number };
+type Track = 'all' | 'inbound' | 'outbound';
+type Metric = { key: string; track: Track; label: string; unit: string; points: number; help: string };
 type Rule = { metric: string; points: number; active: boolean };
-type Rules = { canManage: boolean; metrics: Metric[]; currency: string; amountPerPoint: number; minPoints: number; rules: Rule[] };
+type Tier = { name: string; minPoints: number; multiplier: number };
+type Rules = { canManage: boolean; metrics: Metric[]; currency: string; amountPerPoint: number; minPoints: number; tiers: Tier[]; rules: Rule[] };
 type Line = { metric: string; count: number; points: number; total: number };
 type AgentRow = { id: string; subject: string; slug: string; counts: Record<string, number>; lines: Line[]; totalPoints: number; amount: number;
-  qualifies: boolean; quote: { id: string; number: number; status: 'draft' | 'approved' } | null };
-type PointsView = Rules & { period: { from: string; to: string }; agents: AgentRow[] };
+  qualifies: boolean; tier: Tier | null; multiplier: number; trackPoints: Record<Track, number>; nextTier: (Tier & { needed: number }) | null;
+  quote: { id: string; number: number; status: 'draft' | 'approved' } | null };
+type Funnel = { mql: number; sql: number; won: number; uncredited: number; csat: { ratings: number; average: number | null; positive: number } };
+type PointsView = Rules & { period: { from: string; to: string }; agents: AgentRow[]; funnel: Funnel };
 type Quote = { id: string; number: number; agentId: string; agent: string; from: string; to: string; lines: Line[]; totalPoints: number;
-  amountPerPoint: number; amount: number; currency: string; status: 'draft' | 'approved'; note: string; createdByName: string; createdAt: string;
+  amountPerPoint: number; amount: number; currency: string; tier: string | null; multiplier: number; status: 'draft' | 'approved'; note: string; createdByName: string; createdAt: string;
   updatedAt: string; approvedByName: string | null; approvedAt: string | null };
 
 const props = defineProps<{ tenant: string; page: string; item: string }>();
@@ -56,7 +61,13 @@ const presetOptions: SelectOption[] = [{ value: 'last30', label: 'Last 30 days' 
 const range = ref({ ...presets.last30 });
 watch(preset, (value) => { if (value !== 'custom') { range.value = { ...presets[value] }; void loadPoints(); } });
 const label = (metrics: Metric[] | undefined, key: string) => metrics?.find((item) => item.key === key)?.label ?? key;
-const activeMetrics = computed(() => (points.value?.rules ?? []).filter((rule) => rule.active));
+const tracks: { key: Track; label: string }[] = [{ key: 'all', label: 'Every call' }, { key: 'inbound', label: 'Inbound service' }, { key: 'outbound', label: 'Outbound sales' }];
+const trackOf = (metrics: Metric[] | undefined, key: string) => metrics?.find((item) => item.key === key)?.track;
+// The tooltip on a track cell: each counted metric of that track, as count × points.
+const trackTip = (agent: AgentRow, track: Track) => agent.lines.filter((line) => trackOf(points.value?.metrics, line.metric) === track)
+  .map((line) => `${label(points.value?.metrics, line.metric)}: ${line.count} × ${num(line.points)}`).join(' · ') || 'No metrics counted';
+const tierTip = (agent: AgentRow) => agent.nextTier ? `${num(agent.nextTier.needed)} more points to ${agent.nextTier.name}` : 'Top tier reached';
+const multiplied = (value: number) => value > 1 ? ` × ${num(value)}` : '';
 const qualifying = computed(() => (points.value?.agents ?? []).filter((agent) => agent.qualifies && agent.quote?.status !== 'approved'));
 
 async function loadPoints() {
@@ -139,13 +150,22 @@ const drawerMetrics = computed(() => props.page === 'quotes' ? list.value?.metri
 
 // ---- Point rules ----
 const rules = ref<Rules>();
-const form = ref({ currency: 'USD', amountPerPoint: 0, minPoints: 0, rules: [] as Rule[] });
+const form = ref({ currency: 'USD', amountPerPoint: 0, minPoints: 0, rules: [] as Rule[], tiers: [] as Tier[] });
 const dirty = ref(false);
 function resetForm() {
   if (!rules.value) return;
-  form.value = { currency: rules.value.currency, amountPerPoint: rules.value.amountPerPoint, minPoints: rules.value.minPoints, rules: rules.value.rules.map((rule) => ({ ...rule })) };
+  form.value = { currency: rules.value.currency, amountPerPoint: rules.value.amountPerPoint, minPoints: rules.value.minPoints,
+    rules: rules.value.rules.map((rule) => ({ ...rule })), tiers: rules.value.tiers.map((tier) => ({ ...tier })) };
   dirty.value = false;
 }
+const rulesOf = (track: Track) => form.value.rules.filter((rule) => trackOf(rules.value?.metrics, rule.metric) === track);
+const help = (key: string) => rules.value?.metrics.find((item) => item.key === key)?.help ?? '';
+function addTier() {
+  const last = form.value.tiers[form.value.tiers.length - 1];
+  form.value.tiers.push({ name: '', minPoints: (last?.minPoints ?? form.value.minPoints) + 50, multiplier: last?.multiplier ?? 1 });
+  dirty.value = true;
+}
+function removeTier(index: number) { form.value.tiers.splice(index, 1); dirty.value = true; }
 async function loadRules() {
   problem.value = '';
   try { rules.value = await api<Rules>(`${base}/rules`); resetForm(); } catch (reason) { problem.value = describe(reason); }
@@ -155,7 +175,8 @@ async function saveRules() {
   try {
     rules.value = await api<Rules>(`${base}/rules`, 'PUT', { ...form.value, currency: form.value.currency.toUpperCase(),
       amountPerPoint: Number(form.value.amountPerPoint), minPoints: Number(form.value.minPoints),
-      rules: form.value.rules.map((rule) => ({ ...rule, points: Number(rule.points) })) });
+      rules: form.value.rules.map((rule) => ({ ...rule, points: Number(rule.points) })),
+      tiers: form.value.tiers.map((tier) => ({ name: tier.name.trim(), minPoints: Number(tier.minPoints), multiplier: Number(tier.multiplier) })) });
     resetForm();
     notice.value = 'Point rules saved. New and refreshed draft quotes use them; approved quotes keep theirs.';
   } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
@@ -189,16 +210,25 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
         Generate quotes{{ qualifying.length ? ` (${qualifying.length})` : '' }}</button>
     </div>
     <div v-if="!points && !problem" class="skeleton" role="status"><span class="sr-only">Loading points…</span><i></i><i></i></div>
+    <dl v-if="points" class="kpis finance-funnel" aria-label="Lead funnel and customer ratings for the period">
+      <div class="kpi"><dt>Marketing qualified</dt><dd>{{ points.funnel.mql }}</dd><span class="kpi-note">leads reached MQL</span></div>
+      <div class="kpi"><dt>Sales qualified</dt><dd>{{ points.funnel.sql }}</dd><span class="kpi-note">{{ points.funnel.mql ? Math.round(points.funnel.sql / points.funnel.mql * 100) + '% of MQL' : 'leads reached SQL' }}</span></div>
+      <div class="kpi"><dt>Won</dt><dd>{{ points.funnel.won }}</dd><span class="kpi-note">{{ points.funnel.uncredited ? points.funnel.uncredited + ' stages with no agent to credit' : 'leads converted' }}</span></div>
+      <div class="kpi"><dt>Customer rating</dt><dd>{{ points.funnel.csat.average === null ? '–' : num(points.funnel.csat.average) }}<small v-if="points.funnel.csat.average !== null">/5</small></dd>
+        <span class="kpi-note">{{ points.funnel.csat.ratings ? `${points.funnel.csat.positive} of ${points.funnel.csat.ratings} rated 4 or 5` : 'no ratings yet' }}</span></div>
+    </dl>
     <div v-if="points" class="table-wrap bleed"><table v-cards class="inbox" aria-label="Agent points">
       <thead><tr><th scope="col">Agent</th>
-        <th v-for="rule in activeMetrics" :key="rule.metric" scope="col" class="numeric hide-sm">{{ label(points.metrics, rule.metric) }}</th>
-        <th scope="col" class="numeric">Points</th><th scope="col" class="numeric">Incentive</th><th scope="col">Quote</th>
+        <th v-for="track in tracks" :key="track.key" scope="col" class="numeric hide-sm">{{ track.label }}</th>
+        <th scope="col" class="numeric">Points</th><th scope="col">Tier</th><th scope="col" class="numeric">Incentive</th><th scope="col">Quote</th>
         <th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
       <tbody>
         <tr v-for="agent in points.agents" :key="agent.id">
           <td><span class="subject">{{ agent.subject }}</span></td>
-          <td v-for="line in agent.lines" :key="line.metric" class="numeric hide-sm" :data-tip="`${line.count} × ${num(line.points)} points`">{{ line.count }}</td>
+          <td v-for="track in tracks" :key="track.key" class="numeric mono hide-sm" tabindex="0" :data-tip="trackTip(agent, track.key)">{{ num(agent.trackPoints[track.key]) }}</td>
           <td class="numeric mono"><strong>{{ num(agent.totalPoints) }}</strong></td>
+          <td><span v-if="agent.tier" class="status is-ready" tabindex="0" :data-tip="tierTip(agent)">{{ agent.tier.name }}{{ multiplied(agent.multiplier) }}</span>
+            <span v-else class="muted" tabindex="0" :data-tip="tierTip(agent)">–</span></td>
           <td class="numeric mono">{{ formatMoney(agent.amount, points.currency) }}</td>
           <td>
             <a v-if="agent.quote" :href="pageUrl('quotes', 'inc-' + agent.quote.number)" class="status" :class="agent.quote.status === 'approved' ? 'is-closed' : 'is-pending'"
@@ -211,11 +241,13 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
               :aria-label="(agent.quote ? 'Refresh quote for ' : 'Generate quote for ') + agent.subject" :data-tip="agent.quote ? 'Refresh draft' : 'Generate quote'" @click="generate(agent)"><Icon :name="agent.quote ? 'history' : 'plus'" /></button>
           </td>
         </tr>
-        <tr v-if="!points.agents.length"><td :colspan="activeMetrics.length + 5" class="empty">No human agents in this workspace.</td></tr>
+        <tr v-if="!points.agents.length"><td :colspan="tracks.length + 6" class="empty">No human agents in this workspace.</td></tr>
       </tbody>
     </table></div>
-    <p v-if="points" class="hint section-note">Points come from the platform's own records: answered calls and campaign calls on the Call dashboard,
-      conversations closed by the agent, and Quality scorecards of 85 or more. AI agents never earn points.</p>
+    <p v-if="points" class="hint section-note">Points come from the platform's own records. Every call: answered calls and closed conversations.
+      Inbound service: first-contact resolutions, customer ratings of 4 or 5, and Quality scorecards of 85 or more. Outbound sales: answered
+      campaign calls and leads reaching MQL, SQL and Won, credited once each to the agent who last spoke with the person. The tier reached
+      multiplies the incentive. AI agents never earn points.</p>
   </template>
 
   <template v-else-if="page === 'quotes'">
@@ -254,11 +286,14 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
         <h3>Qualifying points</h3>
         <table class="rate-table">
           <thead><tr><th scope="col">Counts</th><th scope="col">Metric</th><th scope="col">Points each</th></tr></thead>
-          <tbody><tr v-for="rule in form.rules" :key="rule.metric">
-            <td><input v-model="rule.active" type="checkbox" :aria-label="'Count ' + label(rules.metrics, rule.metric)" @change="dirty = true"></td>
-            <td>{{ label(rules.metrics, rule.metric) }}</td>
-            <td><input v-model.number="rule.points" type="number" min="0" max="1000" step="0.25" class="mono" :aria-label="'Points for ' + label(rules.metrics, rule.metric)"></td>
-          </tr></tbody>
+          <tbody v-for="track in tracks" :key="track.key">
+            <tr class="rate-group"><th scope="rowgroup" colspan="3">{{ track.label }}</th></tr>
+            <tr v-for="rule in rulesOf(track.key)" :key="rule.metric">
+              <td><input v-model="rule.active" type="checkbox" :aria-label="'Count ' + label(rules.metrics, rule.metric)" @change="dirty = true"></td>
+              <td>{{ label(rules.metrics, rule.metric) }}<span class="meta">{{ help(rule.metric) }}</span></td>
+              <td><input v-model.number="rule.points" type="number" min="0" max="1000" step="0.25" class="mono" :aria-label="'Points for ' + label(rules.metrics, rule.metric)"></td>
+            </tr>
+          </tbody>
         </table>
         <h3>Pricing</h3>
         <div class="pair three">
@@ -267,6 +302,18 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
           <label>Qualifies at<span class="with-unit"><input v-model.number="form.minPoints" required type="number" min="0" max="100000" step="1"> points</span></label>
         </div>
         <p class="hint">An agent qualifies for an incentive quote once their points for the period reach the threshold. Approved quotes keep the rules they were priced with.</p>
+        <h3>Incentive tiers</h3>
+        <table class="rate-table tier-table">
+          <thead><tr><th scope="col">Tier</th><th scope="col">From points</th><th scope="col">Multiplier</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
+          <tbody><tr v-for="(tier, index) in form.tiers" :key="index">
+            <td><input v-model="tier.name" required maxlength="30" :aria-label="'Name of tier ' + (index + 1)" autocomplete="off"></td>
+            <td><input v-model.number="tier.minPoints" required type="number" min="0" max="100000" step="1" class="mono" :aria-label="'Points for tier ' + (index + 1)"></td>
+            <td><input v-model.number="tier.multiplier" required type="number" min="1" max="5" step="0.05" class="mono" :aria-label="'Multiplier for tier ' + (index + 1)"></td>
+            <td class="view-col"><button v-if="form.tiers.length > 1" class="view-button" type="button" :aria-label="'Remove tier ' + (tier.name || index + 1)" data-tip="Remove tier" @click="removeTier(index)"><Icon name="close" /></button></td>
+          </tr></tbody>
+        </table>
+        <button v-if="form.tiers.length < 5" class="ghost small" type="button" @click="addTier"><Icon name="plus" /> Add tier</button>
+        <p class="hint">The highest tier an agent's qualifying points reach multiplies their incentive. List tiers from the lowest; points must rise and multipliers (1 to 5) must not fall.</p>
       </fieldset>
       <div v-if="rules.canManage" class="rate-actions">
         <span class="foot-spacer"></span>
@@ -285,7 +332,8 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
           <dl class="facts">
             <div><dt>Period</dt><dd>{{ span(open.from, open.to) }}</dd></div>
             <div><dt>Amount</dt><dd class="mono"><strong>{{ formatMoney(open.amount, open.currency) }}</strong></dd></div>
-            <div><dt>Points</dt><dd class="mono">{{ num(open.totalPoints) }} × {{ formatMoney(open.amountPerPoint, open.currency) }}</dd></div>
+            <div><dt>Points</dt><dd class="mono">{{ num(open.totalPoints) }} × {{ formatMoney(open.amountPerPoint, open.currency) }}{{ multiplied(open.multiplier) }}</dd></div>
+            <div><dt>Tier</dt><dd>{{ open.tier ?? 'None' }}</dd></div>
             <div><dt>Created</dt><dd>{{ open.createdByName }} · {{ stamp(open.createdAt) }}</dd></div>
             <div v-if="open.approvedAt"><dt>Approved</dt><dd>{{ open.approvedByName }} · {{ stamp(open.approvedAt) }}</dd></div>
           </dl>

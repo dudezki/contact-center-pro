@@ -25,6 +25,8 @@ const props = withDefaults(defineProps<{
   label?: string;
   // chip: a borderless, auto-width pill, for pickers inside another control such as the chat input's model picker.
   variant?: 'field' | 'cell' | 'switcher' | 'chip';
+  // Show the chosen option's detail under its label in the closed field too, such as a person's role.
+  showDetail?: boolean;
 }>(), { variant: 'field', placeholder: 'Choose…' });
 const emit = defineEmits<{ 'update:modelValue': [value: string]; change: [value: string] }>();
 
@@ -175,7 +177,8 @@ defineExpose({ focus: () => trigger.value?.focus() });
     :aria-required="required || undefined" :disabled="disabled" @click="open ? hide() : show()" @keydown="onTrigger">
     <span v-if="selected?.icon" class="ui-select-icon"><Icon :name="selected.icon" /></span>
     <span v-else-if="selected?.avatar && variant !== 'cell'" class="ui-select-avatar" :class="'tone-' + (selected.tone ?? tone(selected.avatar))" aria-hidden="true">{{ initials(selected.avatar) }}</span>
-    <span class="ui-select-value">{{ selected?.label ?? placeholder }}</span>
+    <span v-if="showDetail && selected?.detail" class="ui-select-text"><span class="ui-select-value">{{ selected.label }}</span><span class="ui-select-detail">{{ selected.detail }}</span></span>
+    <span v-else class="ui-select-value">{{ selected?.label ?? placeholder }}</span>
     <slot name="after" />
   </button>
   <input v-if="name" type="hidden" :name="name" :form="form" :value="value">

@@ -41,24 +41,35 @@ The CRM module (`crm`, Enterprise v2) is its own sidebar group with three pages.
 
 - **Contacts:** the People model: name, phone, email, company, job title, segment (consumer, small business, enterprise), owner, source and a do-not-call flag. Phone numbers are unique per tenant by their digits. Marking someone do not call removes them from every campaign that has not reached them yet.
 - **Prospecting:** prospect lists of up to 300 people, built by searching and filtering callable people who have no open lead. A list can be dialed by an outbound campaign, or turned straight into leads with Generate leads.
-- **Leads:** people with buying interest, with status New → Contacted → Qualified → Converted or Lost. A person has at most one open lead, and Converted and Lost are final. Leads come from outbound campaigns (an answered campaign call creates a Contacted lead), prospect lists, or by hand from Contacts.
+- **Leads:** people with buying interest, with status New → Contacted → MQL (marketing qualified: interested and a fit) → SQL (sales qualified: need, budget and timing confirmed; stored as `qualified`) → Converted or Lost. The first time a lead reaches MQL, SQL or Converted (Won) is recorded once in `lead_stage_events` and credited to the agent who last spoke with the person, for incentive points (docs/19-finance-incentives.md). A person has at most one open lead, and Converted and Lost are final. Leads come from outbound campaigns (an answered campaign call creates a Contacted lead), prospect lists, or by hand from Contacts.
 
 People are personal data. They live in tenant-scoped tables under row-level security, every write is audited, and call records, campaign calls and the Leads page show a masked number (last four digits) instead of the phone. Only the Contacts page shows full numbers. All seeded people are synthetic, with numbers in the reserved 555-01xx range and example.com addresses. A production deployment would still need encryption at rest, retention rules and consent records for real contact data.
 
 ## Campaigns
 
-The Campaigns page (`campaigns` module, Enterprise v2, requires the Call dashboard and CRM) sits under Operations. Admins and managers create and run campaigns, supervisors can view them, and agents and quality analysts have no access.
+The Campaigns pages (`campaigns` module, Enterprise v2, requires the Call dashboard and CRM) have their own sidebar group. Admins and managers create and run campaigns, supervisors can view them, agents see the campaigns they work, and quality analysts have no access.
 
 | Type | What it does | Settings |
 | --- | --- | --- |
 | Inbound | Puts a published number on a queue. Callers dial in and wait in the queue; nothing is dialed out. Calls the queue receives while the campaign is running belong to it. | Queue that answers, the number callers dial, and who answers: AI agents, human agents, or both. |
 | Outbound | Dials the people on a CRM prospect list in bulk at a set pace. | Who dials (AI dialer, human agents, or humans first with AI overflow), the AI agent that dials, lines at once (1 to 20), and the prospect list. |
 
-Campaigns sit on their own in the sidebar, between CRM and Operations, because a campaign spans both. Each campaign opens its own page at `/workspaces/<workspace>/campaigns/<campaign>` with three views:
+Campaigns is its own sidebar group, between CRM and Operations, because a campaign spans both. It has two sub-pages, each listing one direction with its own figures:
 
-- **Overview:** live calls and results, plus type, who dials or answers, queue, manager and staffing.
+| Page | Address | Lists | Figures | New campaign |
+| --- | --- | --- | --- | --- |
+| Inbound | `/workspaces/<workspace>/campaigns/inbound` | Inbound campaigns | Running, live calls, answered %, abandoned % | **New inbound campaign** opens the inbound form |
+| Outbound | `/workspaces/<workspace>/campaigns/outbound` | Outbound campaigns | Running, live calls, reached %, contacts left to dial | **New campaign** menu with outbound calls (and the planned email, SMS and social channels) |
+
+A campaign's direction is the `direction` column of `dashboard.campaigns` (`inbound` or `outbound`, fixed at creation). Each list page asks the server for one direction (`GET /api/tenants/:tenant/campaigns?direction=inbound|outbound`); any other value is a 400, and the role rules below still decide which campaigns come back. Without the parameter the endpoint returns both, which a campaign's own page and the Contacts page's Add to campaign (which asks for `outbound`) use. The bare `/campaigns` address opens the list this browser showed last (`localStorage` key `cc:campaign-list`, holding only `inbound` or `outbound`), or Outbound. In the sidebar, a campaign's own page marks the list of its direction.
+
+Each campaign opens its own page at `/workspaces/<workspace>/campaigns/<campaign>`. The words `inbound` and `outbound` are never a campaign slug, so the list addresses and campaign addresses cannot collide: migration `036_campaign_list_slugs.sql` makes a campaign named "Inbound" get `inbound-campaign`, renames any existing campaign that held one of the two words (its old address now opens the list of its direction) and adds a check constraint. Links that used a campaign's id still resolve to its slug.
+
+The campaign header shows what the campaign is (direction, status, queue, who dials or answers, manager). On its right, when an AI Layer agent speaks on the campaign's calls, that agent's card (nickname, Gatekeeper or role name, voice provider, and **Simulate** for people who may simulate) sits over a pill of who else works the campaign (`web/StaffStack.vue`): its teams and agents as overlapping avatars, three and then "+N". Each circle has the name as a tooltip, and the pill is one button named after the people in it. It opens everyone, the AI agent first, on the shared popover surface ("Staffed by · N", each with Team · N people or Agent) and a **Manage team** link (or **Open the Team tab** for people who cannot change it) to the Team tab, where staffing is edited. Without an agent card the AI agent leads the pill. A campaign with nobody assigned says "Any available agent"; its manager gets an Assign people link to the Team tab. On a phone the agent card takes the row and the pill wraps under it. The campaign page has these views:
+
+- **Overview:** one bordered row of four figures (live calls in the signal colour; inbound: answered, average wait with abandoned %, average talk with % handled by AI; outbound: reached, left to dial, average talk), then type, who dials or answers, number or starting list, queue and manager as columns under a rule.
 - **Contacts:** the CRM people on an outbound campaign with their dialing status, attempts and lead status (numbers masked). The campaign manager can add more people from CRM contacts here, and the Contacts page has a bulk Add to campaign action.
-- **Team:** the campaign manager, the teams and the individual agents who work it. Teams can be created here.
+- **Team** (`web/CampaignTeam.vue`): the campaign manager (a `UiSelect` with each person's role; only admins can change it), the teams and the individual agents as checkbox cards with "N selected" counts. A team card lists its members; an agent already in a selected team says "Already in <team>". **New team** opens the shared drawer to name a team and pick its members; the new team is then selected and saved with the staffing. A save bar sums up who will take human calls ("3 people will take human calls · Billing desk + maya.reyes") with **Discard** (back to what is saved) and **Save staffing**. People who cannot change staffing see the manager, the assigned teams and agents without checkboxes. `GET …/campaigns/:slug` returns each team's `memberIds` (in the order of its member names) and each manager option's `role` for this tab.
 
 **Ownership and staffing:**
 

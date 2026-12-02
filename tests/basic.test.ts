@@ -29,8 +29,8 @@ test('basic mode summarizes tool results without ids or contact details', () => 
   const leads = formatters.leads({ leads: [
     { id: 'x', name: 'Ana Cruz', company: 'Acme', phone: '+1 555 0100', status: 'qualified', updatedAt: '2026-11-01' },
     { name: 'Ben Ong', status: 'new', updatedAt: '2026-10-01' }, { name: 'Cy Lee', status: 'lost' }] }, false);
-  assert.match(leads, /2 open \(1 new, 0 contacted, 1 qualified\)/);
-  assert.match(leads, /- Ana Cruz, Acme \(qualified\)\n- Ben Ong \(new\)/);
+  assert.match(leads, /2 open \(1 new, 0 contacted, 0 MQL, 1 SQL\)/);
+  assert.match(leads, /- Ana Cruz, Acme \(SQL\)\n- Ben Ong \(new\)/);
   assert.doesNotMatch(leads, /555|x\b/);
   assert.match(formatters.quality({ evaluations: [{ score: 80, greeting: 5, accuracy: 3, compliance: 5, empathy: 4, resolution: 4 }], pending: [] }, true), /your average is 80%[\s\S]*Lowest area: \*\*accuracy/);
   assert.match(formatters.performance([{ subject: 'ana', handled: 5, score: 91 }, { subject: 'leo', handled: 9, score: 70 }], false), /Most handled: \*\*leo[\s\S]*Top quality: \*\*ana[\s\S]*coaching: \*\*leo/);

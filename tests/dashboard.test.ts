@@ -273,6 +273,15 @@ test('call center modules, roles and isolation', async () => {
   const plan = (await call(N + '/campaigns', manager)).data;
   assert.equal(plan.canManage, true);
   assert.ok(plan.campaigns.some((item: { direction: string; status: string }) => item.direction === 'inbound' && item.status === 'active'));
+  // The Inbound and Outbound pages each read one direction; any other value is refused, and roles still apply.
+  for (const direction of ['inbound', 'outbound']) {
+    const one = (await call(N + '/campaigns?direction=' + direction, manager)).data.campaigns;
+    assert.ok(one.length && one.every((item: { direction: string }) => item.direction === direction), direction);
+    assert.equal(one.length, plan.campaigns.filter((item: { direction: string }) => item.direction === direction).length);
+  }
+  assert.deepEqual((await call(N + '/campaigns?direction=inbound', agent)).data.campaigns, [], 'agents work only outbound campaigns here');
+  assert.equal((await call(N + '/campaigns?direction=sideways', manager)).status, 400);
+  assert.equal((await call(N + '/campaigns?direction=inbound', quality)).status, 403);
   const renewal = plan.campaigns.find((item: { name: string }) => item.name === 'Plan renewal reminders');
   const hotlineRow = plan.campaigns.find((item: { name: string }) => item.name === 'Billing hotline');
   assert.equal(renewal.canEdit, false, 'ns-admin manages the renewal drive');
@@ -406,6 +415,9 @@ test('call center modules, roles and isolation', async () => {
   const empty = (await call(N + '/campaigns', manager, 'POST', { ...outbound, agentMode: 'human', prospectListId: dncOnly.id })).data;
   assert.equal(empty.contacts, 0);
   assert.equal((await call(N + '/campaigns/' + empty.id, manager, 'PATCH', { status: 'active' })).status, 409, 'no contacts to dial');
+  // "inbound" and "outbound" are the list pages' addresses, so a campaign never takes them as its slug.
+  const reserved = (await call(N + '/campaigns', manager, 'POST', { ...outbound, name: 'Outbound', agentMode: 'human', prospectListId: dncOnly.id })).data;
+  assert.equal((await call(N + '/campaigns', manager)).data.campaigns.find((item: { id: string }) => item.id === reserved.id).slug, 'outbound-campaign');
   // Staffing: managers assign agents and teams to their own campaigns; only admins hand a campaign to another manager.
   const staff = (await call(N + '/campaigns/' + hotlineRow.slug, manager)).data;
   const agentRef = staff.options.agents.find((item: { name: string }) => item.name === 'ns-agent');

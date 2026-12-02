@@ -34,7 +34,7 @@ import CommandSearch, { type SearchPage } from './CommandSearch.vue';
 import { initials as personInitials, tone as personTone } from './chat';
 import { campaignChannels, type CampaignChannel } from './campaign-channels';
 import CampaignHead from './CampaignHead.vue';
-import StaffGrid from './StaffGrid.vue';
+import CampaignTeam from './CampaignTeam.vue';
 import { integrationTabs, isIntegrationTab, type IntegrationTab } from './integrationTabs';
 import AiLayer from './AiLayer.vue';
 import AgentPage from './AgentPage.vue';
@@ -50,7 +50,7 @@ import Messages from './Messages.vue';
 import { dms, followDms, openChat, unfollowDms } from './dms';
 import ChatList from './ChatList.vue';
 import ChatWindows from './ChatWindows.vue';
-import { api, ApiError, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
+import { api, ApiError, speakingAgent, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
 const workspaces = ref<Workspace[]>([]);
@@ -179,9 +179,32 @@ const itemId = ref('');
 // Settings, Integrations has one tab per category at /integrations/:tab; the bare address opens the first.
 const integrationTab = ref<IntegrationTab>('assistant');
 const integrationSubtitle = computed(() => integrationTabs.find((tab) => tab.key === integrationTab.value)?.subtitle);
+// Campaigns has two lists, /campaigns/inbound and /campaigns/outbound; a campaign opens at /campaigns/:slug, and the
+// server never gives a campaign one of those two words as its slug (migration 036). The bare /campaigns opens the
+// list this browser showed last, or Outbound.
+type CampaignDirection = 'inbound' | 'outbound';
+const campaignView = ref<CampaignDirection | ''>('');
+const campaignListKey = 'cc:campaign-list';
+const isDirection = (value: unknown): value is CampaignDirection => value === 'inbound' || value === 'outbound';
+function lastCampaignList(): CampaignDirection {
+  try { const saved = localStorage.getItem(campaignListKey); return isDirection(saved) ? saved : 'outbound'; } catch { return 'outbound'; }
+}
+const campaignListUrl = (direction: CampaignDirection) => '/workspaces/' + workspaceId.value + '/campaigns/' + direction;
 // The third path segment is a record slug on detail pages, or the tab on Integrations; anything else is not a page.
 function readPage(match: RegExpExecArray | null) {
-  const part = match?.[3]?.toLowerCase();
+  let part = match?.[3]?.toLowerCase();
+  campaignView.value = '';
+  if (section.value === 'campaigns' && !part) {
+    const remembered = lastCampaignList();
+    part = remembered;
+    lastRoute = campaignListUrl(remembered);
+    history.replaceState(history.state, '', lastRoute);
+  }
+  if (section.value === 'campaigns' && isDirection(part)) {
+    campaignView.value = part;
+    try { localStorage.setItem(campaignListKey, part); } catch { /* remembered for this page view only */ }
+    part = undefined;
+  }
   itemId.value = detailSections.includes(section.value) ? part ?? '' : '';
   if (section.value === 'integrations') integrationTab.value = isIntegrationTab(part) ? part : 'assistant';
   return !part || !!itemId.value || (section.value === 'integrations' && isIntegrationTab(part));
@@ -252,7 +275,7 @@ async function loadSection(controller: AbortController) {
       if (!signal.aborted) { floor.value = data; clockOffset = Date.parse(data.serverTime) - Date.now(); }
     } else if (selected === 'contacts') {
       const data = await api<{ canManage: boolean; people: Person[] }>(target, 'GET', {}, signal);
-      const boardData = current.value?.permissions.includes('campaign_manage') ? await api<CampaignBoard>(path('campaigns'), 'GET', {}, signal) : undefined;
+      const boardData = current.value?.permissions.includes('campaign_manage') ? await api<CampaignBoard>(path('campaigns?direction=outbound'), 'GET', {}, signal) : undefined;
       if (!signal.aborted) { people.value = data.people; crmCanManage.value = data.canManage; board.value = boardData; }
     } else if (selected === 'prospecting') {
       const data = await api<{ canManage: boolean; lists: ProspectList[]; prospects: Prospect[] }>(target, 'GET', {}, signal);
@@ -261,7 +284,8 @@ async function loadSection(controller: AbortController) {
       const data = await api<{ canManage: boolean; leads: Lead[] }>(target, 'GET', {}, signal);
       if (!signal.aborted) { leadRows.value = data.leads; crmCanManage.value = data.canManage; }
     } else if (selected === 'campaigns') {
-      const data = await api<CampaignBoard>(target, 'GET', {}, signal);
+      // A list page reads only its direction; a campaign's page reads every campaign for its own figures.
+      const data = await api<CampaignBoard>(campaignView.value ? target + '?direction=' + campaignView.value : target, 'GET', {}, signal);
       // Links from before slugs used the campaign id: resolve it and replace the address with the slug.
       const legacy = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(itemId.value) ? data.campaigns.find((item) => item.id === itemId.value) : undefined;
       if (legacy && !signal.aborted) {
@@ -726,9 +750,9 @@ async function submitScore(scores: Scores, notes: string, clips: Clip[]) {
 
 // CRM
 const segmentLabels: Record<Segment, string> = { consumer: 'Consumer', small_business: 'Small business', enterprise: 'Enterprise' };
-const leadLabels: Record<LeadStatus, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', converted: 'Converted', lost: 'Lost' };
+const leadLabels: Record<LeadStatus, string> = { new: 'New', contacted: 'Contacted', mql: 'MQL', qualified: 'SQL', converted: 'Converted', lost: 'Lost' };
 const leadSources: Record<string, string> = { outbound_campaign: 'Outbound campaign', inbound_call: 'Inbound call', prospecting: 'Prospecting', manual: 'Added by hand' };
-const openLeads: LeadStatus[] = ['new', 'contacted', 'qualified'];
+const openLeads: LeadStatus[] = ['new', 'contacted', 'mql', 'qualified'];
 const matches = (item: { name: string; company: string | null; segment: Segment }) => {
   const query = crmSearch.value.trim().toLowerCase();
   return (segmentFilter.value === 'all' || item.segment === segmentFilter.value) &&
@@ -748,7 +772,7 @@ const segmentCounts = computed(() => {
 const ownerFilterOptions = computed(() => [{ value: '', label: 'Anyone' },
   ...[...new Set(people.value.map((item) => item.owner).filter((owner): owner is string => !!owner))].sort().map((owner) => ({ value: owner, label: owner, avatar: owner }))]);
 const leadFilterOptions = [{ value: '', label: 'Any' }, { value: 'none', label: 'No lead yet' },
-  ...(['new', 'contacted', 'qualified', 'converted', 'lost'] as const).map((key) => ({ value: key, label: key[0]!.toUpperCase() + key.slice(1), dot: 'lead-' + key }))];
+  ...(Object.keys(leadLabels) as LeadStatus[]).map((key) => ({ value: key, label: leadLabels[key], dot: 'lead-' + key }))];
 const callingFilterOptions = [{ value: '', label: 'Any' }, { value: 'ok', label: 'Callable', dot: 'ink-closed' }, { value: 'dnc', label: 'Do not call', dot: 'ink-open' }];
 const shownProspects = computed(() => prospects.value.filter(matches));
 const shownLeads = computed(() => leadRows.value.filter((lead) => leadFilter.value === 'open' ? openLeads.includes(lead.status) : lead.status === leadFilter.value));
@@ -822,11 +846,22 @@ const saveSetup = (body: Record<string, unknown>) => crmAction(async () => {
   dirty.value = false;
   return 'Campaign setup saved. Agents on this campaign see it on the Setup tab.';
 });
+const discardTeam = () => {
+  if (detail.value) teamForm.value = { managerId: detail.value.campaign.managerId, agentIds: detail.value.agents.map((agent) => agent.id), teamIds: [...detail.value.teams] };
+  dirty.value = false;
+};
+// The AI agent named in the Team tab's routing note: the one that speaks on the campaign's calls.
+const speakingName = (item: CampaignDetail) => {
+  const agent = speakingAgent(item.voice);
+  return agent ? item.voice.options.find((option) => option.id === agent.id)?.nickname || agent.name : item.campaign.aiAgent;
+};
 const createTeamAction = () => crmAction(async () => {
   const form = newTeam.value;
   const created = await api<{ id: string }>(path('teams'), 'POST', { name: form.name, memberIds: form.memberIds });
   teamForm.value.teamIds = [...teamForm.value.teamIds, created.id];
   newTeam.value = { open: false, name: '', memberIds: [] };
+  // Unsaved, so the reload that follows keeps the new team picked.
+  dirty.value = true;
   return `${form.name} created and selected. Save staffing to assign it.`;
 });
 const addContactsTo = (campaignId: string, personIds: string[], name: string) => crmAction(async () => {
@@ -855,7 +890,8 @@ const campaignTotals = computed(() => {
     reached: pct(outbound.reduce((sum, item) => sum + item.connected, 0), attempted), attempted,
     answered: pct(inbound.reduce((sum, item) => sum + item.answered, 0), inbound.reduce((sum, item) => sum + item.calls, 0)),
     received,
-    pending: outbound.reduce((sum, item) => sum + item.pending, 0)
+    pending: outbound.reduce((sum, item) => sum + item.pending, 0),
+    abandoned: pct(inbound.reduce((sum, item) => sum + item.abandoned, 0), inbound.reduce((sum, item) => sum + item.calls, 0))
   };
 });
 // "Who dials / answers" is two switches over the one agentMode field: AI only, humans only, or both (blended).
@@ -871,7 +907,10 @@ const formUsesHumans = computed({
 // New contact and New campaign open their form in the drawer; the page behind is inert until it closes.
 const createDrawer = computed(() => creating.value && (section.value === 'contacts' || (section.value === 'campaigns' && !!board.value)));
 function cancelCreate() { creating.value = false; dirty.value = false; }
-// The "New campaign" menu lists every channel; only call campaigns can be created so far (web/campaign-channels.ts).
+// Inbound has one channel, so its page has a plain button. Outbound's "New campaign" menu lists the channels that reach
+// out to people (outbound calls now; email, SMS and social later); only call campaigns can be created so far
+// (web/campaign-channels.ts).
+const outboundChannels = campaignChannels.filter((item) => item.key !== 'inbound').map((item) => item.key);
 function openCampaignForm(channel: CampaignChannel) {
   if (channel !== 'inbound' && channel !== 'outbound') return;
   const direction = channel;
@@ -1012,7 +1051,8 @@ const filter = ref<'all'|'open'|'pending'|'closed'>('all');
 const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'performance'];
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
 const sectionLabels: Record<string, string> = { command: 'Command Center', agents: 'AI Layer', calls: 'Call dashboard', 'call-records': 'Call records', performance: 'Team performance', crm: 'CRM',
-  points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules', 'system-logs': 'System Logs' };
+  points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules', 'system-logs': 'System Logs',
+  'campaigns/inbound': 'Inbound', 'campaigns/outbound': 'Outbound' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
 const moduleNames: Record<string, string> = { calls: 'Call dashboard', crm: 'CRM', performance: 'Team performance', exports: 'Reports' };
 const roleOptions = ['admin', 'manager', 'supervisor', 'quality', 'finance', 'hr', 'agent', 'viewer'];
@@ -1182,31 +1222,36 @@ const searchPages = computed<SearchPage[]>(() => {
   if (!current.value) return [];
   const href = (item: string) => '/workspaces/' + current.value!.id + '/' + item;
   const top = sections.value.filter((item) => !grouped.includes(item)).map((item) => ({ key: item, label: label(item), href: href(item), icon: item }));
-  const campaigns = sections.value.includes('campaigns') ? [{ key: 'campaigns', label: 'Campaigns', href: href('campaigns'), icon: 'campaigns' }] : [];
   const inGroups = visibleGroups.value.flatMap((group) => group.items.map((item) => ({ key: item, label: label(item), href: href(item), icon: group.icon, group: group.label })));
-  return [...top, ...campaigns, ...inGroups];
+  return [...top, ...inGroups];
 });
 const flyoutGroup = computed(() => visibleGroups.value.find((group) => group.key === flyout.value?.key));
 const flyoutItems = computed<FlyoutItem[]>(() => current.value && flyoutGroup.value
-  ? flyoutGroup.value.items.map((item) => ({ key: item, label: label(item), href: '/workspaces/' + current.value!.id + '/' + item, current: section.value === item }))
+  ? flyoutGroup.value.items.map((item) => ({ key: item, label: label(item), href: '/workspaces/' + current.value!.id + '/' + item, current: navPage.value === item }))
   : []);
 watch(iconRail, (on) => { if (!on) flyout.value = null; });
 // CRM and contact center operations pages sit under their own sidebar groups. The sidebar lists only the
 // pages in `sections`, which come from the server's role and plan check, so each level sees its own menu:
 // agents their work, managers the floor and campaigns, tenant admins everything plus Members and Settings.
 // Settings is the tenant admin's group; its pages join `items` once they exist, and it stays hidden until then.
+// Campaigns sit between CRM and Operations, because a campaign spans both. Its items are sub-pages of the one
+// campaigns section (section/sub-page), so the group shows when the person may open campaigns at all.
 const navGroups = [
   { key: 'crm', label: 'CRM', icon: 'crm', items: ['contacts', 'prospecting', 'leads'] },
+  { key: 'campaigns', label: 'Campaigns', icon: 'campaigns', items: ['campaigns/inbound', 'campaigns/outbound'] },
   { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'call-records', 'quality', 'performance'] },
   { key: 'finance', label: 'Finance', icon: 'finance', items: ['points', 'quotes', 'rules'] },
   { key: 'hr', label: 'HR', icon: 'hr', items: hrSections },
   { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations', 'system-logs'] }
 ];
-// Campaigns sit on their own between CRM and Operations, because a campaign spans both.
-const grouped = [...navGroups.flatMap((group) => group.items), 'campaigns'];
-const visibleGroups = computed(() => navGroups.map((group) => ({ ...group, items: group.items.filter((item) => sections.value.includes(item)) }))
+const navSection = (item: string) => item.split('/')[0]!;
+const grouped = navGroups.flatMap((group) => group.items.map(navSection));
+const visibleGroups = computed(() => navGroups.map((group) => ({ ...group, items: group.items.filter((item) => sections.value.includes(navSection(item))) }))
   .filter((group) => group.items.length));
-const groupsOpen = ref<Record<string, boolean>>({ crm: true, operations: true, finance: true, hr: true, settings: true });
+// The sidebar entry for the open page: a campaign's own page marks the list of its direction.
+const navPage = computed(() => section.value !== 'campaigns' ? section.value
+  : campaignView.value ? 'campaigns/' + campaignView.value : detail.value ? 'campaigns/' + detail.value.campaign.direction : section.value);
+const groupsOpen = ref<Record<string, boolean>>({ crm: true, campaigns: true, operations: true, finance: true, hr: true, settings: true });
 // The plan card is for the people who manage the workspace; other roles cannot change the plan.
 const showPlan = computed(() => !!current.value?.permissions.includes('members'));
 // The plan card can be closed for the rest of the sign-in; signing in again (or out) brings it back.
@@ -1401,16 +1446,14 @@ onBeforeUnmount(() => {
         <a v-for="item in sections.filter((entry) => !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
           @click.prevent="item === 'messages' ? showChats() : navigate('/workspaces/' + current.id + '/' + item)" :title="iconRail ? label(item) : undefined"><Icon :name="item" /><span class="nav-label">{{ label(item) }}</span><span v-if="item === 'messages' && dms.unread" class="nav-count" :aria-label="dms.unread + ' unread'">{{ dms.unread > 99 ? '99+' : dms.unread }}</span></a>
         <template v-for="group in visibleGroups" :key="group.key">
-        <a v-if="group.key === 'operations' && sections.includes('campaigns')" class="nav-campaigns" :href="'/workspaces/' + current.id + '/campaigns'" :aria-current="section === 'campaigns' ? 'page' : undefined"
-          @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')" :title="iconRail ? 'Campaigns' : undefined"><Icon name="campaigns" /><span class="nav-label">Campaigns</span></a>
         <div class="nav-group">
-          <button type="button" class="nav-group-toggle" :class="{ 'has-current': group.items.includes(section), 'flyout-open': flyout?.key === group.key }"
+          <button type="button" class="nav-group-toggle" :class="{ 'has-current': group.items.some((item) => navSection(item) === section), 'flyout-open': flyout?.key === group.key }"
             :aria-expanded="iconRail ? flyout?.key === group.key : groupsOpen[group.key]" :aria-controls="group.key + '-menu'" :aria-haspopup="iconRail ? 'menu' : undefined"
             @click="toggleGroup(group.key, $event)" @pointerenter="hoverGroup(group.key, $event)" @pointerleave="leaveGroup">
             <Icon :name="group.icon" /><span class="nav-label">{{ group.label }}</span><svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
           </button>
           <div v-show="groupsOpen[group.key]" :id="group.key + '-menu'" class="nav-sub">
-            <a v-for="item in group.items" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
+            <a v-for="item in group.items" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="navPage === item ? 'page' : undefined"
               @click.prevent="navigate('/workspaces/' + current.id + '/' + item)">{{ label(item) }}</a>
           </div>
         </div>
@@ -1449,7 +1492,7 @@ onBeforeUnmount(() => {
           <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ person?.platform.map((item) => platformLabels[item] ?? item).join(' · ') }}</p><ThemeToggle /></div>
         </template>
         <template v-else>
-        <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
+        <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="campaignView"><span aria-hidden="true">/</span><span>{{ label('campaigns/' + campaignView) }}</span></template><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
         <CommandSearch :key="'search-' + current.id" :tenant="current.id" :sections="sections" :pages="searchPages" :url="pageUrl" @navigate="navigate" />
         <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
         </template>
@@ -1457,14 +1500,14 @@ onBeforeUnmount(() => {
 
       <main v-if="current" id="main" ref="main" tabindex="-1" class="content">
         <Transition name="page" mode="out-in">
-        <div :key="section + '/' + itemId" class="page">
+        <div :key="section + '/' + (campaignView || itemId)" class="page">
         <CampaignHead v-if="detail && !profile" :tenant="current.id" :detail="detail" :status-label="campaignStatus[detail.campaign.status]"
           :mode-label="modeLabels[detail.campaign.direction][detail.campaign.agentMode] + (detail.campaign.aiAgent ? ` · ${detail.campaign.aiAgent}` : '')"
-          :dirty="dirty" :back-url="'/workspaces/' + current.id + '/campaigns'" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
+          :dirty="dirty" :back-url="campaignListUrl(detail.campaign.direction)" @navigate="navigate" @drawer="(open) => settingsDrawer = open" @team="openCampaignTab('team')" />
         <div v-else-if="!profile && section !== 'command' && !hrSections.includes(section)" class="page-head">
           <div>
-            <p v-if="detail" class="back"><a :href="'/workspaces/' + current.id + '/campaigns'" @click.prevent="navigate('/workspaces/' + current.id + '/campaigns')">← Campaigns</a></p>
-            <h1>{{ detail ? detail.campaign.name : label(section) }}</h1>
+            <p v-if="detail" class="back"><a :href="campaignListUrl(detail.campaign.direction)" @click.prevent="navigate(campaignListUrl(detail!.campaign.direction))">← {{ label('campaigns/' + detail.campaign.direction) }} campaigns</a></p>
+            <h1>{{ detail ? detail.campaign.name : campaignView ? label('campaigns/' + campaignView) + ' campaigns' : label(section) }}</h1>
             <p v-if="section === 'messages'" class="subtitle">Direct messages with the people in this workspace. Only the two of you can read them.</p>
             <p v-else-if="section === 'command'" class="subtitle">Live figures for {{ current.role === 'agent' ? 'your work' : 'the workspace' }}, and an assistant that answers from the data your role can see.</p>
             <p v-else-if="section === 'overview'" class="subtitle">{{ current.role === 'agent' ? 'Counts include only the conversations assigned to you.' : 'Current workload across every queue in this workspace.' }}</p>
@@ -1483,8 +1526,9 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'prospecting'" class="subtitle">Build lists of people to call. Outbound campaigns dial a list, and a list can turn into leads.</p>
             <p v-else-if="section === 'leads'" class="subtitle">People with buying interest, from campaigns, prospecting and the team.</p>
             <p v-else-if="detail" class="subtitle">{{ detail.campaign.direction === 'inbound' ? 'Inbound' : 'Outbound' }} · {{ detail.campaign.queue }} · managed by {{ detail.campaign.manager.name }}</p>
-            <p v-else-if="section === 'campaigns' && current.role === 'agent'" class="subtitle">The campaigns you work, on your own or with your team.</p>
-            <p v-else-if="section === 'campaigns'" class="subtitle">Inbound numbers that queue callers, and outbound lists that AI or human agents dial in bulk.</p>
+            <p v-else-if="section === 'campaigns' && current.role === 'agent'" class="subtitle">The {{ campaignView }} campaigns you work, on your own or with your team.</p>
+            <p v-else-if="campaignView === 'inbound'" class="subtitle">Published numbers that queue callers for AI or human agents to answer. Nothing is dialed out.</p>
+            <p v-else-if="campaignView === 'outbound'" class="subtitle">Contact lists that AI or human agents dial in bulk, at the pace you set.</p>
             <p v-else-if="section === 'performance'" class="subtitle">Volume, resolution, handle time and quality for every agent.</p>
             <p v-else-if="section === 'points'" class="subtitle">Qualifying points each human agent earned in a period, and the incentive they are worth.</p>
             <p v-else-if="section === 'quotes'" class="subtitle">Incentive quotes for human agents. Drafts can be refreshed; approved quotes are final.</p>
@@ -1495,8 +1539,11 @@ onBeforeUnmount(() => {
             <button class="primary" type="button" @click="creating = true">New contact</button>
           </div>
           <span v-else-if="detail" class="status" :class="'camp-' + detail.campaign.status">{{ campaignStatus[detail.campaign.status] }}</span>
-          <div v-else-if="section === 'campaigns' && board?.canManage" class="actions">
-            <NewCampaignMenu @choose="openCampaignForm" />
+          <div v-else-if="campaignView === 'inbound' && board?.canManage" class="actions">
+            <button class="primary" type="button" @click="openCampaignForm('inbound')"><Icon name="plus" />New inbound campaign</button>
+          </div>
+          <div v-else-if="campaignView === 'outbound' && board?.canManage" class="actions">
+            <NewCampaignMenu :channels="outboundChannels" @choose="openCampaignForm" />
           </div>
           <div v-else-if="section === 'exports'" class="actions">
             <button class="ghost" type="button" @click="route()">Refresh</button>
@@ -1837,11 +1884,11 @@ onBeforeUnmount(() => {
           <dl class="kpis">
             <div class="kpi kpi-open"><dt>New</dt><dd>{{ leadCounts.new }}</dd><span class="kpi-note">not contacted yet</span></div>
             <div class="kpi"><dt>Contacted</dt><dd>{{ leadCounts.contacted }}</dd><span class="kpi-note">reached by phone</span></div>
-            <div class="kpi"><dt>Qualified</dt><dd>{{ leadCounts.qualified }}</dd><span class="kpi-note">ready for an offer</span></div>
+            <div class="kpi"><dt>Qualified</dt><dd>{{ leadCounts.mql + leadCounts.qualified }}</dd><span class="kpi-note">{{ leadCounts.mql }} MQL · {{ leadCounts.qualified }} SQL ready for an offer</span></div>
             <div class="kpi"><dt>Converted</dt><dd>{{ leadCounts.converted }}</dd><span class="kpi-note">{{ leadCounts.converted + leadCounts.lost ? pct(leadCounts.converted, leadCounts.converted + leadCounts.lost) + '% of closed leads' : 'no closed leads yet' }}</span></div>
           </dl>
           <div class="filters section-gap" role="group" aria-label="Lead status">
-            <button type="button" class="filter" :aria-pressed="leadFilter === 'open'" @click="leadFilter = 'open'">Open <span>{{ leadCounts.new + leadCounts.contacted + leadCounts.qualified }}</span></button>
+            <button type="button" class="filter" :aria-pressed="leadFilter === 'open'" @click="leadFilter = 'open'">Open <span>{{ leadCounts.new + leadCounts.contacted + leadCounts.mql + leadCounts.qualified }}</span></button>
             <button v-for="(text, key) in leadLabels" :key="key" type="button" class="filter" :aria-pressed="leadFilter === key" @click="leadFilter = key">{{ text }} <span>{{ leadCounts[key] }}</span></button>
           </div>
           <div v-if="shownLeads.length" class="table-wrap bleed"><table v-cards class="inbox">
@@ -1861,14 +1908,14 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="section === 'campaigns' && board && detail">
-          <div class="filters" role="group" aria-label="Campaign view">
+          <div class="filters campaign-tabs" role="group" aria-label="Campaign view">
             <button v-for="tab in (['overview', 'setup', 'contacts', 'team'] as const)" :key="tab" type="button" class="filter" :aria-pressed="campaignTab === tab" @click="openCampaignTab(tab)">
               {{ tab === 'overview' ? 'Overview' : tab === 'setup' ? 'Setup' : tab === 'contacts' ? (detail.campaign.direction === 'outbound' ? `Contacts · ${detail.contacts.length}` : 'Contacts') : 'Team' }}</button>
           </div>
 
-          <section class="panel" v-if="campaignTab === 'overview'">
+          <section class="panel campaign-overview" v-if="campaignTab === 'overview'">
             <template v-for="stats in board.campaigns.filter((item) => item.id === detail!.campaign.id)" :key="stats.id">
-              <dl class="kpis">
+              <dl class="kpis campaign-kpis">
                 <div class="kpi kpi-open"><dt>Live calls</dt><dd>{{ stats.live }}</dd><span class="kpi-note">{{ detail.campaign.direction === 'outbound' ? `of ${stats.pacing} lines` : 'ringing or talking now' }}</span></div>
                 <template v-if="detail.campaign.direction === 'outbound'">
                   <div class="kpi"><dt>Reached</dt><dd>{{ stats.connected }}</dd><span class="kpi-note">{{ stats.connected + stats.noAnswer ? pct(stats.connected, stats.connected + stats.noAnswer) + '% of attempts' : 'no attempts yet' }}</span></div>
@@ -1881,14 +1928,13 @@ onBeforeUnmount(() => {
                 <div class="kpi"><dt>Avg talk</dt><dd class="mono-num">{{ clock(stats.avgTalk) }}</dd><span class="kpi-note">{{ pct(stats.ai, stats.calls) ?? 0 }}% handled by AI</span></div>
               </dl>
             </template>
-            <dl class="facts section-gap">
+            <dl class="facts campaign-facts">
               <div><dt>Type</dt><dd>{{ detail.campaign.direction === 'inbound' ? 'Inbound: callers dial in and queue' : 'Outbound: dials contacts in bulk' }}</dd></div>
               <div><dt>{{ detail.campaign.direction === 'inbound' ? 'Who answers' : 'Who dials' }}</dt><dd>{{ modeLabels[detail.campaign.direction][detail.campaign.agentMode] }}<template v-if="detail.campaign.aiAgent"> · {{ detail.campaign.aiAgent }}</template></dd></div>
               <div v-if="detail.campaign.number"><dt>Number</dt><dd class="mono">{{ detail.campaign.number }}</dd></div>
               <div v-if="detail.campaign.prospectList"><dt>Started from list</dt><dd>{{ detail.campaign.prospectList }}</dd></div>
               <div><dt>Queue</dt><dd>{{ detail.campaign.queue }}</dd></div>
               <div><dt>Manager</dt><dd>{{ detail.campaign.manager.name }}</dd></div>
-              <div class="wide"><dt>Staffed by</dt><dd><StaffGrid :detail="detail" /></dd></div>
             </dl>
           </section>
 
@@ -1934,50 +1980,29 @@ onBeforeUnmount(() => {
           </section>
 
           <section class="panel" v-else>
-            <form v-if="detail.canEdit" class="staffing" @input="dirty = true" @submit.prevent="saveTeam">
-              <label class="manager-pick">Campaign manager
-                <UiSelect v-model="teamForm.managerId" label="Manager" :disabled="!detail.canChangeManager" :options="people_(detail.options.managers)" />
-                <span v-if="!detail.canChangeManager" class="hint">Only an admin can hand a campaign to another manager.</span></label>
-              <fieldset>
-                <legend>Teams</legend>
-                <div class="choice-list">
-                  <label v-for="team in detail.options.teams" :key="team.id" class="choice"><input v-model="teamForm.teamIds" type="checkbox" :value="team.id"><span><strong>{{ team.name }}</strong><span class="hint">{{ team.members.join(', ') || 'No members' }}</span></span></label>
-                </div>
-                <button v-if="!newTeam.open" class="ghost small" type="button" @click="newTeam.open = true">New team</button>
-                <div v-else class="new-team">
-                  <label>Team name<input v-model="newTeam.name" maxlength="60" @input.stop></label>
-                  <div class="choice-list compact"><label v-for="agent in detail.options.agents" :key="agent.id" class="choice"><input v-model="newTeam.memberIds" type="checkbox" :value="agent.id" @input.stop><span>{{ agent.name }}</span></label></div>
-                  <div class="actions"><button class="ghost small" type="button" :disabled="busy || !newTeam.name.trim()" @click="createTeamAction">Create team</button><button class="ghost small" type="button" @click="newTeam.open = false">Cancel</button></div>
-                </div>
-              </fieldset>
-              <fieldset>
-                <legend>Individual agents</legend>
-                <div class="choice-list compact">
-                  <label v-for="agent in detail.options.agents" :key="agent.id" class="choice"><input v-model="teamForm.agentIds" type="checkbox" :value="agent.id"><span>{{ agent.name }}</span></label>
-                </div>
-              </fieldset>
-              <p class="hint">Human calls for this campaign go only to the agents and teams chosen here. With nobody chosen, any available agent can take them. AI agents are not affected.</p>
-              <div class="actions"><button class="primary" :disabled="busy">Save staffing</button></div>
-            </form>
-            <dl v-else class="facts">
-              <div><dt>Manager</dt><dd>{{ detail.campaign.manager.name }}</dd></div>
-              <div><dt>Teams</dt><dd>{{ detail.options.teams.filter((team) => detail!.teams.includes(team.id)).map((team) => `${team.name} (${team.members.join(', ')})`).join('; ') || 'None' }}</dd></div>
-              <div><dt>Agents</dt><dd>{{ detail.agents.map((agent) => agent.name).join(', ') || 'None' }}</dd></div>
-            </dl>
+            <CampaignTeam v-model:form="teamForm" v-model:new-team="newTeam" :detail="detail" :busy="busy" :problem="error"
+              :ai-name="detail.campaign.agentMode !== 'human' ? speakingName(detail) : null"
+              @save="saveTeam" @discard="discardTeam" @create-team="createTeamAction" @dirty="(value) => dirty = value" @drawer="(open) => settingsDrawer = open" />
           </section>
         </template>
 
         <template v-else-if="section === 'campaigns' && board">
 
           <dl class="kpis">
-            <div class="kpi"><dt>Running</dt><dd>{{ campaignTotals.running }}</dd><span class="kpi-note">of {{ board.campaigns.length }} campaigns</span></div>
+            <div class="kpi"><dt>Running</dt><dd>{{ campaignTotals.running }}</dd><span class="kpi-note">of {{ board.campaigns.length }} {{ campaignView }} campaigns</span></div>
             <div class="kpi kpi-open"><dt>Live campaign calls</dt><dd>{{ campaignTotals.live }}</dd><span class="kpi-note">ringing or talking now</span></div>
-            <div class="kpi"><dt>Inbound answered</dt><dd>{{ campaignTotals.answered ?? '–' }}<small v-if="campaignTotals.answered !== null">%</small></dd><span class="kpi-note">{{ campaignTotals.received }} calls received</span></div>
-            <div class="kpi"><dt>Outbound reached</dt><dd>{{ campaignTotals.reached ?? '–' }}<small v-if="campaignTotals.reached !== null">%</small></dd><span class="kpi-note">{{ campaignTotals.attempted }} dialed · {{ campaignTotals.pending }} to go</span></div>
+            <template v-if="campaignView === 'inbound'">
+              <div class="kpi"><dt>Answered</dt><dd>{{ campaignTotals.answered ?? '–' }}<small v-if="campaignTotals.answered !== null">%</small></dd><span class="kpi-note">{{ campaignTotals.received }} calls received</span></div>
+              <div class="kpi"><dt>Abandoned</dt><dd>{{ campaignTotals.abandoned ?? '–' }}<small v-if="campaignTotals.abandoned !== null">%</small></dd><span class="kpi-note">callers who hung up waiting</span></div>
+            </template>
+            <template v-else>
+              <div class="kpi"><dt>Reached</dt><dd>{{ campaignTotals.reached ?? '–' }}<small v-if="campaignTotals.reached !== null">%</small></dd><span class="kpi-note">{{ campaignTotals.attempted }} dialed</span></div>
+              <div class="kpi"><dt>To dial</dt><dd>{{ campaignTotals.pending }}</dd><span class="kpi-note">contacts left to call</span></div>
+            </template>
           </dl>
 
-          <div class="block-head section-gap"><h2><Icon name="inbound" class="head-icon" />Inbound</h2><span>queues receive calls</span></div>
-          <div v-if="inboundCampaigns.length" class="table-wrap bleed"><table v-cards class="inbox campaigns">
+          <template v-if="campaignView === 'inbound'">
+          <div v-if="inboundCampaigns.length" class="table-wrap bleed section-gap"><table v-cards class="inbox campaigns">
             <thead><tr><th scope="col">Campaign</th><th scope="col" class="hide-sm">Queue</th><th scope="col" class="hide-sm">Answered by</th><th scope="col" class="numeric">Answered</th><th scope="col" class="numeric hide-sm">Avg wait</th><th scope="col" class="numeric hide-sm">Abandoned</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in inboundCampaigns" :key="item.id">
               <td><a class="subject row-link" :href="campaignUrl(item.slug)" @click.prevent="navigate(campaignUrl(item.slug))">{{ item.name }}</a><span class="meta"><span class="mono">{{ item.number }}</span><span class="hide-sm">{{ item.manager }}</span><span class="hide-sm">{{ staffSummary(item) }}</span><span v-if="item.live" class="live-dot">{{ item.live }} live</span></span></td>
@@ -1992,10 +2017,10 @@ onBeforeUnmount(() => {
               <td class="view-col"><a class="view-button" :href="campaignUrl(item.slug)" :aria-label="'Open campaign ' + item.name" data-tip="Open campaign" @click.prevent="navigate(campaignUrl(item.slug))"><Icon name="view" /></a></td>
             </tr></tbody>
           </table></div>
-          <p v-else class="empty">No inbound campaigns yet.</p>
-
-          <div class="block-head section-gap"><h2><Icon name="outbound" class="head-icon" />Outbound</h2><span>contact lists dialed in bulk</span></div>
-          <div v-if="outboundCampaigns.length" class="table-wrap bleed"><table v-cards class="inbox campaigns">
+          <p v-else class="empty section-gap">{{ current.role === 'agent' ? 'You work no inbound campaigns.' : 'No inbound campaigns yet.' }}</p>
+          </template>
+          <template v-else>
+          <div v-if="outboundCampaigns.length" class="table-wrap bleed section-gap"><table v-cards class="inbox campaigns">
             <thead><tr><th scope="col">Campaign</th><th scope="col">Progress</th><th scope="col" class="hide-sm">Dialed by</th><th scope="col" class="numeric hide-sm">Lines</th><th scope="col" class="numeric hide-sm">Avg talk</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="item in outboundCampaigns" :key="item.id">
               <td><a class="subject row-link" :href="campaignUrl(item.slug)" @click.prevent="navigate(campaignUrl(item.slug))">{{ item.name }}</a><span class="meta"><span>{{ modeLabels.outbound[item.agentMode] }}</span><span v-if="item.aiAgent" class="hide-sm">{{ item.aiAgent }}</span><span class="hide-sm">{{ item.manager }}</span><span v-if="item.agentMode !== 'ai'" class="hide-sm">{{ staffSummary(item) }}</span></span></td>
@@ -2014,7 +2039,8 @@ onBeforeUnmount(() => {
               <td class="view-col"><a class="view-button" :href="campaignUrl(item.slug)" :aria-label="'Open campaign ' + item.name" data-tip="Open campaign" @click.prevent="navigate(campaignUrl(item.slug))"><Icon name="view" /></a></td>
             </tr></tbody>
           </table></div>
-          <p v-else class="empty">No outbound campaigns yet.</p>
+          <p v-else class="empty section-gap">{{ current.role === 'agent' ? 'You work no outbound campaigns.' : 'No outbound campaigns yet.' }}</p>
+          </template>
         </template>
 
         <template v-else-if="section === 'performance'">

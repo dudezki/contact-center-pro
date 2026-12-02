@@ -42,8 +42,11 @@ export async function campaignReadable(db: Client, tenant: string, actor: Actor,
     AND ($3::boolean IS FALSE OR ${assignedTo('c', '$4::uuid')})`, [tenant, id, role === 'agent', actor.id]);
   if (!row) reject(404, 'campaign_not_found');
 }
-export async function campaigns(db: Client, tenant: string, actor: Actor) {
+// The Inbound and Outbound pages each ask for one direction (?direction=inbound|outbound); without it the list
+// holds both, for pages that need every campaign (a campaign's own page, Contacts' "Add to campaign").
+export async function campaigns(db: Client, tenant: string, actor: Actor, direction: string | null = null) {
   const workspace = await context(db, tenant, actor.id, 'campaigns');
+  if (direction !== null && direction !== 'inbound' && direction !== 'outbound') reject(400, 'invalid_direction');
   const names = new Map((await roster(db, tenant)).map((row) => [row.id, row.subject]));
   await enterTenant(db, tenant);
   const agentOnly = workspace.role === 'agent';
@@ -72,8 +75,8 @@ export async function campaigns(db: Client, tenant: string, actor: Actor) {
         round(avg(extract(epoch FROM answered_at - created_at)) FILTER (WHERE answered_at IS NOT NULL))::int AS avg_wait,
         round(avg(extract(epoch FROM ended_at - answered_at)) FILTER (WHERE answered_at IS NOT NULL AND ended_at IS NOT NULL))::int AS avg_talk
       FROM dashboard.calls WHERE tenant_id = c.tenant_id AND campaign_id = c.id) s ON true
-    WHERE c.tenant_id = $1 AND ($2::boolean IS FALSE OR ${assignedTo('c', '$3::uuid')})
-    ORDER BY c.status = 'completed', c.created_at DESC`, [tenant, agentOnly, actor.id]);
+    WHERE c.tenant_id = $1 AND ($2::boolean IS FALSE OR ${assignedTo('c', '$3::uuid')}) AND ($4::text IS NULL OR c.direction = $4)
+    ORDER BY c.status = 'completed', c.created_at DESC`, [tenant, agentOnly, actor.id, direction]);
   const { rows: queues } = await db.query('SELECT id, name FROM dashboard.queues WHERE tenant_id = $1 ORDER BY name', [tenant]);
   const { rows: prospectLists } = await db.query(`SELECT l.id, l.name, count(p.id) FILTER (WHERE NOT p.do_not_call)::int AS callable
     FROM dashboard.prospect_lists l
@@ -199,7 +202,7 @@ export async function campaignDetail(db: Client, tenant: string, actor: Actor, s
       k.status, k.attempts, k.updated_at AS "updatedAt", l.status AS "leadStatus"
     FROM dashboard.campaign_contacts k
     JOIN dashboard.people p ON (p.tenant_id, p.id) = (k.tenant_id, k.person_id)
-    LEFT JOIN dashboard.leads l ON (l.tenant_id, l.person_id) = (p.tenant_id, p.id) AND l.status IN ('new', 'contacted', 'qualified')
+    LEFT JOIN dashboard.leads l ON (l.tenant_id, l.person_id) = (p.tenant_id, p.id) AND l.status IN ('new', 'contacted', 'mql', 'qualified')
     WHERE k.tenant_id = $1 AND k.campaign_id = $2
     ORDER BY k.status = 'pending', k.updated_at DESC, p.full_name LIMIT 1000`, [tenant, id]);
   const setup = await readSetup(db, tenant, id, names);
@@ -215,9 +218,10 @@ export async function campaignDetail(db: Client, tenant: string, actor: Actor, s
     setup,
     voice: await campaignVoice(db, tenant, { id, direction: campaign.direction }, workspace.role),
     options: {
-      managers: members.filter((row) => row.active && ['admin', 'manager'].includes(row.role)).map((row) => person(row.id)),
+      // The role labels the manager picker; memberIds lets the Team tab show who a selected team already covers.
+      managers: members.filter((row) => row.active && ['admin', 'manager'].includes(row.role)).map((row) => ({ ...person(row.id), role: row.role as 'admin' | 'manager' })),
       agents: members.filter((row) => row.active && row.role === 'agent').map((row) => person(row.id)),
-      teams: teams.map((team) => ({ id: team.id, name: team.name, members: (team.members as string[]).map((member) => names.get(member) ?? 'Former member') }))
+      teams: teams.map((team) => ({ id: team.id, name: team.name, memberIds: team.members as string[], members: (team.members as string[]).map((member) => names.get(member) ?? 'Former member') }))
     }
   };
 }

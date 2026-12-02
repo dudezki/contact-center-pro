@@ -6,8 +6,9 @@ import { context, uuid } from './policy.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
 
 const segments = ['consumer', 'small_business', 'enterprise'] as const;
-const openLead = "('new', 'contacted', 'qualified')";
-const leadStatuses = ['new', 'contacted', 'qualified', 'converted', 'lost'] as const;
+const openLead = "('new', 'contacted', 'mql', 'qualified')";
+// mql is the marketing-qualified stage; qualified is the sales-qualified (SQL) stage.
+const leadStatuses = ['new', 'contacted', 'mql', 'qualified', 'converted', 'lost'] as const;
 export const maskSql = (column: string) => `'•••-•••-' || right(regexp_replace(${column}, '\\D', '', 'g'), 4)`;
 const maxListSize = 300;
 // Roles that hold the CRM permission (policy.ts), and so may own contacts and leads.
@@ -267,6 +268,8 @@ export async function updateLead(db: Client, tenant: string, actor: Actor, id: s
   await db.query(`UPDATE dashboard.leads SET status = $3,
       owner_id = CASE WHEN $5 THEN $6::uuid ELSE coalesce(owner_id, $4) END, updated_at = now() WHERE tenant_id = $1 AND id = $2`,
     [tenant, id, next, actor.id, reassign, owner]);
+  // MQL, SQL and Won are recorded once per lead and credited to the agent who last spoke with the person (migration 035).
+  if (status !== undefined) await db.query('SELECT dashboard.record_lead_stages($1, $2, $3, $4, now())', [tenant, id, next, actor.id]);
   await enterControl(db);
   if (status !== undefined) await audit(db, actor.id, tenant, 'lead.' + status, correlation, id);
   if (reassign) await audit(db, actor.id, tenant, 'lead.assign', correlation, id);
