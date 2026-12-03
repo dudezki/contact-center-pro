@@ -166,7 +166,7 @@ const thisWeek = computed(() => (data.value?.shifts ?? []).filter((shift) => shi
       </div>
       <section v-if="data" class="record-compose" aria-label="Activity">
         <h2 class="sr-only">Activity</h2>
-        <OverflowTabs :items="filters" :model-value="filter" label="Show activity" @update:model-value="setFilter" />
+        <OverflowTabs :items="filters" :model-value="filter" :max="4" label="Show activity" @update:model-value="setFilter" />
         <form v-if="data.canManage" class="note-compose" @submit.prevent="addNote">
           <label class="sr-only" for="hr-note">Add an HR note</label>
           <textarea id="hr-note" v-model="draft" :maxlength="noteLimit" rows="2" placeholder="Add an HR note about this person…" @keydown="noteKey"></textarea>

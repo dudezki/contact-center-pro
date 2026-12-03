@@ -240,13 +240,20 @@ try {
   await manager.getByLabel('Add a note').fill('Browser check note');
   await manager.getByRole('button', { name: 'Save note' }).click();
   await manager.locator('.timeline > li').first().getByText('Browser check note').waitFor();
-  // Exact: each record property now has its own "Edit <field>" button beside the drawer's "Edit".
-  await manager.getByRole('button', { name: 'Edit', exact: true }).click();
-  const editDrawer = manager.getByRole('dialog', { name: contactName ?? '' });
-  await editDrawer.getByLabel('Company').fill('Quick edit check');
-  await editDrawer.getByRole('button', { name: 'Save changes' }).click();
-  await editDrawer.waitFor({ state: 'hidden' });
+  // The page has no Edit button or edit drawer: each property is edited on its own in the anchored popover.
+  assert.equal(await manager.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
+  const companyProp = manager.locator('.record-props .prop').filter({ has: manager.getByRole('button', { name: 'Edit company' }) }).first();
+  await companyProp.hover();
+  await companyProp.getByRole('button', { name: 'Edit company' }).click();
+  const companyPop = manager.locator('.field-pop[role=dialog]');
+  await companyPop.getByLabel('Company').fill('Quick edit check');
+  await companyPop.getByRole('button', { name: 'Save' }).click();
+  await companyPop.waitFor({ state: 'hidden' });
   await manager.locator('.record-props').getByText('Quick edit check').waitFor();
+  // The right rail runs the full height beside the pinned head and scrolls on its own.
+  const rail = await manager.locator('.record-rail').evaluate((element) => [getComputedStyle(element).overflowY,
+    Math.round(element.getBoundingClientRect().top) === Math.round(document.querySelector('.record-head')!.getBoundingClientRect().top)]);
+  assert.deepEqual(rail, ['auto', true]);
   // A field's history opens in the anchored popover, like edit and clear: nothing on the page moves, Escape closes
   // it and focus returns to the History button.
   const companyRow = manager.locator('.record-props .prop').filter({ has: manager.getByRole('button', { name: 'Change history of company' }) }).first();
@@ -294,9 +301,9 @@ try {
   await manager.locator('.toast-list').getByText(/^Updated \d+ fields? on \d+ contacts? from Data Hub\./).waitFor();
   if (shots) {
     await manager.getByRole('link', { name: /^Open contact / }).nth(1).click();
-    await manager.getByRole('heading', { name: 'Enrichment history' }).waitFor();
+    await manager.getByRole('heading', { name: 'Integrations' }).waitFor();
     await manager.waitForTimeout(400);
-    await manager.getByRole('heading', { name: 'Enrichment history' }).scrollIntoViewIfNeeded();
+    await manager.getByRole('heading', { name: 'Integrations' }).scrollIntoViewIfNeeded();
     await manager.screenshot({ path: shots + '/enrich-profile.png' });
   }
   await managerContext.close();

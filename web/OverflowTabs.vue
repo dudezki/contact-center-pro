@@ -1,13 +1,17 @@
 <script setup lang="ts">
-// A full-width row of filter tabs (toggle buttons) that keeps to one line: tabs that do not fit move into a "…"
-// More menu at the end of the row, measured with a ResizeObserver so it works in any column width, not only at a
-// phone breakpoint. The menu opens in a layer on <body>, so a parent with overflow hidden cannot clip it.
+// A full-width row of filter tabs (toggle buttons) that keeps to one line: tabs that do not fit, or that pass the
+// optional `max`, move into a "More" menu at the end of the row. Fitting is measured with a ResizeObserver so it
+// works in any column width, not only at a phone breakpoint. While a tab from the menu is selected, the button shows
+// that tab's name so the row always says what is filtered. The menu opens in a layer on <body>, so a parent with
+// overflow hidden cannot clip it.
 // Keyboard: the menu opens with Enter/Space, moves with the arrow keys, and closes on Escape or a click outside.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import Icon from './Icon.vue';
 
 export type TabItem = { key: string; label: string; count?: number };
 
-const props = defineProps<{ items: TabItem[]; modelValue: string; label: string }>();
+// max: the most tabs shown in the row before the rest go into More, even when they would fit.
+const props = defineProps<{ items: TabItem[]; modelValue: string; label: string; max?: number }>();
 const emit = defineEmits<{ 'update:modelValue': [key: string] }>();
 
 const uid = useId();
@@ -23,19 +27,32 @@ const shown = computed(() => props.items.slice(0, fit.value));
 const extra = computed(() => props.items.slice(fit.value));
 const activeExtra = computed(() => extra.value.find((item) => item.key === props.modelValue));
 
-// Widths come from a hidden copy of every tab plus the More button, so measuring never depends on what is shown.
+// Widths come from a hidden copy of every tab, and of the More button with each label it can show, so measuring
+// never depends on what is shown. The copy uses the same <button> markup as the row (a span would miss the
+// buttons' border), and the row's own gap and padding are read from its style.
 function layout() {
   if (!row.value || !measure.value) return;
-  const width = row.value.clientWidth;
-  const tabs = [...measure.value.querySelectorAll<HTMLElement>('[data-tab]')].map((node) => node.offsetWidth);
-  const more = measure.value.querySelector<HTMLElement>('[data-more]')?.offsetWidth ?? 40;
-  const gap = 2, padding = 6;
+  const bar = row.value.querySelector<HTMLElement>('.filters');
+  const style = bar ? getComputedStyle(bar) : undefined;
+  const gap = parseFloat(style?.columnGap ?? '') || 0;
+  const padding = (parseFloat(style?.paddingLeft ?? '') || 0) + (parseFloat(style?.paddingRight ?? '') || 0);
+  const width = (bar ?? row.value).clientWidth;
+  const tabs = [...measure.value.querySelectorAll<HTMLElement>('[data-tab]')].map((node) => node.getBoundingClientRect().width);
+  const mores = [...measure.value.querySelectorAll<HTMLElement>('[data-more]')].map((node) => node.getBoundingClientRect().width);
+  const limit = Math.min(tabs.length, props.max ?? tabs.length);
   const total = tabs.reduce((sum, tab) => sum + tab + gap, padding - gap);
-  if (total <= width) { fit.value = tabs.length; return; }
-  let used = padding + more;
-  let count = 0;
-  while (count < tabs.length && used + tabs[count]! + gap <= width) { used += tabs[count]! + gap; count += 1; }
-  fit.value = Math.max(1, count);
+  if (limit === tabs.length && total <= width) { fit.value = tabs.length; return; }
+  const count = (more: number) => {
+    let used = padding + more, shown = 0;
+    while (shown < limit && used + tabs[shown]! + gap <= width) { used += tabs[shown]! + gap; shown += 1; }
+    return Math.max(1, shown);
+  };
+  // Room for "More" first; if the selected tab lands in the menu, the button shows its name instead, so fit again
+  // with that width (a wider button only moves more tabs into the menu, so the selected one stays there).
+  let fitted = count(mores[0] ?? 40);
+  const active = props.items.findIndex((item) => item.key === props.modelValue);
+  if (active >= fitted) fitted = Math.min(fitted, count(mores[active + 1] ?? mores[0] ?? 40));
+  fit.value = fitted;
 }
 let observer: ResizeObserver | undefined;
 onMounted(() => {
@@ -47,7 +64,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => { observer?.disconnect(); document.removeEventListener('pointerdown', outside); unlisten(); });
 // Counts change the tab widths.
-watch(() => props.items.map((item) => item.label + item.count).join('|'), () => void nextTick(layout));
+watch(() => props.items.map((item) => item.label + item.count).join('|') + props.max + props.modelValue, () => void nextTick(layout));
 
 function reposition() {
   const box = moreButton.value?.getBoundingClientRect();
@@ -91,12 +108,14 @@ function onMenu(event: KeyboardEvent) {
         {{ item.label }}<span v-if="item.count !== undefined"> {{ item.count }}</span></button>
       <button v-if="extra.length" ref="moreButton" type="button" class="filter tab-more-button" :aria-pressed="!!activeExtra" aria-haspopup="true"
         :aria-expanded="open" :aria-controls="uid + '-more'" :aria-label="activeExtra ? `More filters, showing ${activeExtra.label}` : 'More filters'"
-        :title="activeExtra ? activeExtra.label : 'More'" @click="toggle">…</button>
+        @click="toggle"><template v-if="activeExtra">{{ activeExtra.label }}<span v-if="activeExtra.count !== undefined"> {{ activeExtra.count }}</span></template>
+        <template v-else>More</template><Icon name="chevron" /></button>
     </div>
     <!-- Hidden copy used only for measuring. -->
     <div ref="measure" class="filters overflow-tabs-measure" aria-hidden="true">
-      <span v-for="item in items" :key="item.key" class="filter" data-tab>{{ item.label }}<span v-if="item.count !== undefined"> {{ item.count }}</span></span>
-      <span class="filter tab-more-button" data-more>…</span>
+      <button v-for="item in items" :key="item.key" type="button" tabindex="-1" class="filter" data-tab>{{ item.label }}<span v-if="item.count !== undefined"> {{ item.count }}</span></button>
+      <button type="button" tabindex="-1" class="filter tab-more-button" data-more>More<Icon name="chevron" /></button>
+      <button v-for="item in items" :key="'more-' + item.key" type="button" tabindex="-1" class="filter tab-more-button" data-more>{{ item.label }}<span v-if="item.count !== undefined"> {{ item.count }}</span><Icon name="chevron" /></button>
     </div>
   </div>
   <Teleport to="body">

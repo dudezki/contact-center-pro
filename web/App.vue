@@ -1743,7 +1743,7 @@ onBeforeUnmount(() => {
         <Messages v-else-if="section === 'messages'" :tenant="current.id" :slug="itemId" @navigate="navigate" />
         <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :first-name="person?.firstName || person?.name || ''" :sections="sections" @navigate="navigate" />
 
-        <ContactPage v-else-if="profile && section === 'contacts'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @quick="openQuick" @edit="openEdit" @enrich="openEnrich" @title="(name) => crumb = name" />
+        <ContactPage v-else-if="profile && section === 'contacts'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @quick="openQuick" @enrich="openEnrich" @title="(name) => crumb = name" />
         <LeadPage v-else-if="profile && section === 'leads'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
         <MemberPage v-else-if="profile && section === 'members'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
 

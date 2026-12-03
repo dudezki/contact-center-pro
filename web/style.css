@@ -1552,12 +1552,15 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .field-pop-history li { display: grid; gap: 2px; padding: 7px 0; border-bottom: 1px solid var(--line); }
 .field-pop-history li:last-child { border-bottom: 0; }
 .field-pop-history .meta { flex-wrap: wrap; gap: 2px 8px; }
-/* Activity filter tabs (web/OverflowTabs.vue): one full-width row; tabs that do not fit go into the "…" menu. */
+/* Activity filter tabs (web/OverflowTabs.vue): one full-width row; tabs that do not fit, or pass the row's limit,
+   go into the "More" menu. */
 .overflow-tabs { position: relative; width: 100%; margin-bottom: 10px; }
 .overflow-tabs > .filters { width: 100%; margin: 0; flex-wrap: nowrap; }
 .overflow-tabs .filter { flex: none; white-space: nowrap; }
 .overflow-tabs-measure { position: absolute; top: 0; left: 0; width: max-content; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; flex-wrap: nowrap; }
-.tab-more-button { letter-spacing: .08em; }
+.overflow-tabs .tab-more-button { gap: 4px; padding-right: 8px; }
+.overflow-tabs .tab-more-button .icon { width: 14px; height: 14px; color: var(--muted); }
+.overflow-tabs .tab-more-button[aria-expanded="true"] .icon { transform: rotate(180deg); }
 .tab-more-list.overflow-tabs-menu { position: fixed; z-index: 60; }
 .overflow-tabs-menu button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; padding: 6px 10px;
   border-radius: 6px; background: transparent; color: var(--ink); font-weight: 500; text-align: left; }
@@ -1630,6 +1633,124 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
   .record-feed { padding: 16px 0 24px; }
   .record-related { border-top: 1px solid var(--line); }
 }
+
+/* Contact record with a full-height rail (web/ContactPage.vue, .has-rail): the pinned head covers only the details and
+   activity columns, and the right rail runs from the top bar to the bottom of the window with its own scroll, so it can
+   take any number of cards (record actions, related records, one card per integration). On narrow screens it drops
+   under the activity as a plain section.
+   Spacing follows the approved Figma v2 on an 8px grid: every column has 24px padding, the first row of each column
+   (back link, tabs, rail actions) starts 24px under the top bar, cards are 12px apart with a 16px inset. */
+.contact-profile.has-rail { --rail-pad: 24px; --rail-width: clamp(296px, 29%, 344px); --contact-columns: clamp(240px, 34%, 288px) minmax(0, 1fr); }
+.has-rail .record-head { grid-template-areas: "summary composer"; }
+.has-rail .record { grid-template-areas: "about feed"; grid-template-rows: auto; }
+.record-main { min-width: 0; }
+@media (min-width: 901px) {
+  .page > .contact-profile.has-rail { --contact-columns: clamp(240px, 34%, 288px) minmax(0, 1fr); }
+  .contact-profile.has-rail { display: grid; grid-template-columns: minmax(0, 1fr) var(--rail-width); }
+  .has-rail .record-head > * { padding: var(--rail-pad); }
+  .has-rail .record-title { border-right: 1px solid var(--line); }
+  .has-rail .record-about { padding: var(--rail-pad); }
+  .has-rail .record-feed { padding: 8px var(--rail-pad) var(--rail-pad); }
+}
+@media (min-width: 901px) and (min-height: 500px) {
+  .contact-profile.has-rail { grid-template-rows: minmax(0, 1fr); }
+  .record-main { display: flex; flex-direction: column; min-height: 0; }
+  /* No reserved scrollbar track: it would make the rail's right padding wider than its left. */
+  .record-rail { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; }
+}
+@media (max-width: 900px) {
+  .has-rail .record-head { grid-template-areas: "summary composer"; }
+  .has-rail .record { grid-template-rows: auto; grid-template-areas: "about feed"; }
+  .record-rail { --rail-pad: 0px; padding-block: 24px; background: none; border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (max-width: 760px) {
+  .contact-profile.has-rail { --contact-columns: minmax(0, 1fr); }
+  .has-rail .record-head { grid-template-areas: "summary" "composer"; }
+  .has-rail .record { grid-template-areas: "about" "feed"; }
+  .has-rail .record-head .record-compose { padding-bottom: 16px; }
+}
+/* Head: back link, identity (48px avatar), phone and email with a fixed label column. */
+.has-rail .back { margin: 0 0 12px; line-height: 18px; }
+.has-rail .record-name { gap: 12px; }
+.has-rail .record-name h1 { font-size: 22px; line-height: 28px; }
+.has-rail .record-name .subtitle { margin-top: 0; line-height: 20px; }
+.has-rail .record-basics { grid-template-columns: 44px minmax(0, 1fr); gap: 4px 8px; margin-top: 12px; line-height: 20px; }
+.has-rail .record-basics .prop-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Activity head (Figma v3): edge to edge, no gaps. A 48px underlined tab row, then the note box flush under it with
+   no border of its own; tab labels and the note text share a 24px left edge. The box grows to the head's height. */
+@media (min-width: 901px) {
+  .has-rail .record-head > .record-compose { display: flex; flex-direction: column; padding: 0; }
+  /* No reserved scrollbar track in the head: the tab row and the note box's footer reach the column's right edge. */
+  .has-rail .record-head { scrollbar-gutter: auto; }
+}
+.has-rail .record-compose .note-compose { flex: 1; display: flex; flex-direction: column; }
+.has-rail .record-compose .note-compose textarea { flex: 1; }
+.has-rail .overflow-tabs { margin: 0; }
+.has-rail .overflow-tabs > .filters { gap: 4px; padding: 0 16px; border-radius: 0; background: none; align-items: flex-end; }
+.has-rail .overflow-tabs > .filters[role=group] { height: 48px; border-bottom: 1px solid var(--line); }
+.has-rail .overflow-tabs .filter { min-height: 40px; padding: 0 8px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; box-shadow: none; }
+.has-rail .overflow-tabs .filter:hover { color: var(--ink); }
+.has-rail .overflow-tabs .filter[aria-pressed="true"] { border-bottom-color: var(--ink); background: none; box-shadow: none; }
+.has-rail .note-compose { border: 0; border-radius: 0; }
+/* The box has no border now, so focus shows as a ring inside it. */
+.has-rail .note-compose:focus-within { box-shadow: inset 0 0 0 2px var(--focus); }
+.has-rail .note-compose textarea { min-height: 76px; padding: 16px 24px; border-radius: 0; }
+.has-rail .note-compose-foot { padding: 8px 16px 8px 24px; border-radius: 0; }
+.has-rail .note-compose-foot .small { min-height: 32px; }
+.has-rail .note-compose .alert { border-radius: 0; }
+.has-rail .timeline > li { padding: 16px 0; }
+.has-rail .timeline > li:first-child::before { top: 32px; }
+.has-rail .timeline > li:last-child::before { bottom: calc(100% - 32px); }
+/* About: label 12/16 over value 14/20, 16px apart. */
+.has-rail .record-about .record-label { margin-bottom: 16px; line-height: 16px; }
+.has-rail .record-about .record-props { gap: 16px; }
+.has-rail .record-about .record-props dt { line-height: 16px; }
+.has-rail .record-about .record-props dd { line-height: 20px; }
+
+/* The rail: a column of cards that never shrink, so it scrolls instead (a card clips its corners, which would
+   otherwise let a flex parent squash it). */
+.record-rail { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: var(--rail-pad, 24px);
+  background: var(--sunk); border-left: 1px solid var(--line); }
+.record-rail > * { flex: none; }
+.record-rail > .rail-label:first-child { margin-top: 0; }
+.record-rail:focus-visible { outline-offset: -2px; }
+.record-rail .rail-card-foot .small { min-height: 28px; padding: 0 12px 0 10px; }
+.record-rail .icon { width: 14px; height: 14px; }
+.record-rail .rail-label { margin: 12px 0 0; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.record-rail .rail-card { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
+.record-rail .rail-card-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
+.record-rail .rail-card-head h3 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; font-weight: 650; }
+.record-rail .rail-card-title { flex: 1; min-width: 0; display: grid; }
+.record-rail .rail-card-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 16px; color: var(--muted); }
+.record-rail .rail-icon { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--radius); }
+.record-rail .tone-signal { color: var(--signal); background: var(--signal-soft); }
+.record-rail .tone-blue { color: var(--blue); background: var(--blue-soft); }
+.record-rail .tone-violet { color: var(--violet); background: var(--violet-soft); }
+.record-rail .tone-pine { color: var(--pine); background: var(--pine-soft); }
+.record-rail .rail-count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.record-rail .rail-chip { flex: none; padding: 2px 10px; border-radius: 99px; font-size: 12px; line-height: 18px; font-weight: 600; color: var(--ink-2); background: var(--slate-soft); }
+.record-rail .rail-chip.mode-sandbox { color: var(--amber); background: var(--amber-soft); }
+.record-rail .rail-chip.mode-live { color: var(--pine); background: var(--pine-soft); }
+.record-rail .rail-rows { list-style: none; margin: 0; padding: 0 16px; border-top: 1px solid var(--line); }
+.record-rail .rail-rows > li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
+.record-rail .rail-rows > li + li { border-top: 1px solid var(--line); }
+.record-rail .rail-rows > li > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
+/* Titles, values and meta keep to one line with an ellipsis; the full text is in the title attribute. */
+.record-rail .rail-rows :is(a, strong, .history-change, .meta, .rail-field) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.record-rail .rail-rows :is(a, strong) { font-size: 14px; line-height: 20px; font-weight: 600; text-decoration: none; }
+.record-rail .rail-rows a:hover { text-decoration: underline; }
+.record-rail .rail-rows .meta { display: block; margin: 0; font-size: 12px; line-height: 16px; }
+.record-rail .rail-rows .meta > span + span::before { content: " · "; }
+.record-rail .rail-rows .status { flex: none; }
+.record-rail .rail-rows .view-button { flex: none; }
+.record-rail .rail-field { font-size: 12px; line-height: 16px; color: var(--muted); }
+.record-rail .rail-changes .history-change { font-size: 14px; line-height: 20px; font-weight: 600; }
+.record-rail .rail-changes .history-change .muted { font-weight: 500; }
+.record-rail .rail-empty { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; line-height: 20px; }
+.record-rail .rail-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 8px 16px;
+  border-top: 1px solid var(--line); background: var(--sunk); font-size: 12px; line-height: 16px; color: var(--muted); }
+.record-rail .rail-card-foot .link-button { font-size: 12px; }
+.record-rail .rail-card-foot > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Row cards (web/cards.ts): on phones each table row becomes a card, so no table scrolls sideways. The first
    cell is the card's title, the quick view and quick edit buttons sit at its top right, a checkbox at its top

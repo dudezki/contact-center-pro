@@ -165,8 +165,14 @@ Two tiers, both through `confirmAction` (`web/confirm.ts`). The result afterward
   and agent profiles follow it):
   - **Left: details.** Basic fields with hover actions, grouped under small headings.
   - **Center: activity.** A pinned header, then the activity tabs in one full-width row at the top of the column
-    (overflow in More), the note or composer box, and the activity feed (calls, notes, field changes).
-  - **Right: connections.** Linked records: company, campaigns, teams, owner, related people.
+    (`web/OverflowTabs.vue`: at most four tabs, `max`, and fewer when they do not fit; the rest go into a "More ▾"
+    menu, which shows the selected tab's name while one of its tabs is selected), the note or composer box, and the
+    activity feed (calls, notes, field changes).
+  - **Right: connections.** Linked records: company, campaigns, teams, owner, related people. On the contact page
+    this is a full-height rail of cards (`.has-rail`, `.record-rail`): the pinned header covers only the left and
+    center columns, the rail scrolls on its own, integrations add cards to it, and actions sit in their cards rather
+    than in a button row (docs/09-quick-view.md). The contact page's activity head is edge to edge: underlined tabs
+    and a borderless note box with no gaps.
   - On phones the columns stack: header, tabs, then details and connections as sections.
   - **Member profile** (`web/MemberPage.vue`) follows its own spec (`assets/ui specs/user profile specs.tiff`) instead
     of the three columns: a title with a summary of their counts and Share profile (copies the link); a profile card

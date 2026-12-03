@@ -1,9 +1,14 @@
 <script setup lang="ts">
 // A CRM contact's record page at /workspaces/:workspace/contacts/:slug. Only CRM roles can open it (the server
 // checks). Three columns on wide screens: the contact's details on the left, the activity timeline with notes in
-// the middle, and related records (leads, campaigns, lists) on the right. They stack on narrow screens.
+// the middle, and a full-height rail of cards on the right. The pinned head (name, tabs, note box) covers only the
+// left and middle columns; the rail runs from the top bar to the bottom of the window and scrolls on its own, so
+// it can hold any number of cards: related records (leads, campaigns, lists), then one card per integration that
+// has touched this contact (today, each enrichment source). Actions live in the card they belong to (Make lead in
+// Leads, Enrich in the enrichment cards); the rail has no buttons of its own. The notes area runs edge to edge. Everything stacks on narrow screens.
 // The timeline's filter tabs sit in a full-width row at the top of the middle header column, above the note box;
-// tabs that do not fit move into a "…" menu. Basic details are edited in place (ContactField) by managers.
+// tabs that do not fit move into a "…" menu. Basic details are edited in place (ContactField) by managers, one
+// field at a time in its popover, so the page has no Edit button or edit drawer.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
@@ -16,7 +21,7 @@ import { ago, campaignLabels, enrichmentLabels, leadLabels, leadSources, openLea
 import { toast } from './toasts';
 
 const props = defineProps<{ tenant: string; slug: string }>();
-const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; edit: [target: { kind: 'contact'; slug: string }]; enrich: [people: { id: string; name: string }[]]; title: [name: string] }>();
+const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; enrich: [people: { id: string; name: string }[]]; title: [name: string] }>();
 
 const data = ref<ContactProfile>();
 const problem = ref('');
@@ -90,6 +95,30 @@ function fieldSaved(field: FieldDef['field'], value: unknown) {
   void load();
 }
 
+// Integration cards in the rail: one per source that has written to this contact, newest first. A source's card
+// shows its latest few changes; the rest open in place. New integrations add a group here and a card in the rail.
+const modeLabels: Record<ContactProfile['enrichment'][number]['mode'], string> = { native: 'Built in', sandbox: 'Sample data', live: 'Live' };
+const changePreview = 3;
+const expanded = ref(new Set<string>());
+const integrations = computed(() => {
+  const groups = new Map<string, { name: string; mode: ContactProfile['enrichment'][number]['mode']; at: string; changes: ContactProfile['enrichment'] }>();
+  for (const item of data.value?.enrichment ?? []) {
+    const group = groups.get(item.source) ?? groups.set(item.source, { name: item.source, mode: item.mode, at: item.at, changes: [] }).get(item.source)!;
+    group.changes.push(item);
+  }
+  return [...groups.values()];
+});
+// Rail rows keep to one line, so a web address drops its scheme and "www." (the full value is in the tooltip).
+const shortValue = (value: string | null) => value?.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '') ?? '';
+function toggleChanges(name: string) {
+  const next = new Set(expanded.value);
+  if (!next.delete(name)) next.add(name);
+  expanded.value = next;
+}
+
+// The rail has no action buttons of its own: Make lead sits in the Leads card and Enrich in the integration cards.
+const canMakeLead = computed(() => !!data.value?.canManage && !data.value.person.doNotCall && !data.value.leads.some((lead) => openLead(lead.status)));
+
 const initials = computed(() => (data.value?.person.name ?? '').split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join(''));
 const lastTouch = computed(() => data.value?.activity.find((item) => item.kind === 'call' || item.kind === 'conversation'));
 
@@ -158,126 +187,165 @@ function noteKey(event: KeyboardEvent) {
 }
 
 onMounted(load);
-watch(() => props.slug, () => { draft.value = ''; filter.value = 'all'; void load(); });
+watch(() => props.slug, () => { draft.value = ''; filter.value = 'all'; expanded.value = new Set(); void load(); });
 onBeforeUnmount(() => controller.abort());
 </script>
 
 <template>
-  <div class="contact-profile">
-    <header class="record-head">
-      <div class="record-title">
-        <p class="back"><a :href="page('contacts')" @click.prevent="emit('navigate', page('contacts'))">← All contacts</a></p>
-        <div class="record-name">
-          <span v-if="data" class="record-avatar" aria-hidden="true">{{ initials }}</span>
-          <div>
-            <h1>{{ data?.person.name ?? 'Contact' }}</h1>
-            <p v-if="data" class="subtitle">{{ [data.person.title, data.person.company].filter(Boolean).join(' · ') || segmentLabels[data.person.segment] }}</p>
-          </div>
-        </div>
-        <dl v-if="data" class="record-basics">
-          <ContactField v-for="def in contactFields" :key="def.field" :def="def" :can-edit="data.canManage" :tenant="tenant" :person-id="data.person.id" @saved="fieldSaved" />
-        </dl>
-      </div>
-      <section v-if="data" class="record-compose" aria-label="Activity">
-        <h2 class="sr-only">Activity</h2>
-        <OverflowTabs :items="filters" :model-value="filter" label="Show activity" @update:model-value="setFilter" />
-        <form v-if="data.canNote" class="note-compose" @submit.prevent="addNote">
-          <label class="sr-only" for="contact-note">Add a note</label>
-          <textarea id="contact-note" v-model="draft" :maxlength="noteLimit" rows="2" placeholder="Add a note about this contact…" @keydown="noteKey"></textarea>
-          <div class="note-compose-foot">
-            <span class="hint" :class="{ warn: draft.length > noteLimit - 100 }">{{ draft.length > noteLimit - 300 ? `${noteLimit - draft.length} characters left` : 'Visible to everyone with CRM access. Notes can’t be edited.' }}</span>
-            <button class="primary small" :disabled="saving || !draft.trim()">{{ saving ? 'Saving…' : 'Save note' }}</button>
-          </div>
-        </form>
-      </section>
-      <div v-if="data" class="actions record-tools">
-        <button v-if="data.canManage" class="ghost" type="button" @click="emit('edit', { kind: 'contact', slug: data.person.slug })"><Icon name="edit" />Edit</button>
-        <button v-if="data.canManage" class="ghost" type="button" @click="emit('enrich', [{ id: data.person.id, name: data.person.name }])"><Icon name="enrich" />Enrich</button>
-        <button v-if="data.canManage && !data.person.doNotCall && !data.leads.some((lead) => openLead(lead.status))" class="ghost" type="button" :disabled="busy" @click="makeLead">Make lead</button>
-      </div>
-    </header>
-
-    <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page('contacts')" back-label="Back to contacts" @retry="load" @navigate="(url) => emit('navigate', url)" />
-
-    <div v-if="data" class="record" role="region" aria-label="Contact activity and details" tabindex="0">
-      <section class="record-about" aria-labelledby="record-about" tabindex="0">
-        <h2 id="record-about" class="record-label">About</h2>
-        <dl class="record-props">
-          <ContactField v-for="def in aboutFields" :key="def.field" :def="def" :can-edit="data.canManage" :tenant="tenant" :person-id="data.person.id" @saved="fieldSaved" />
-          <div class="prop"><dt>Owner</dt><dd>{{ data.person.owner ?? 'Unassigned' }}</dd></div>
-          <div class="prop"><dt>Source</dt><dd>{{ sourceLabels[data.person.source] ?? data.person.source }}</dd></div>
-          <div class="prop"><dt>Last contact</dt><dd>{{ lastTouch ? ago(lastTouch.at) : 'Never' }}</dd></div>
-          <div class="prop"><dt>Created</dt><dd>{{ stamp(data.person.createdAt) }}</dd></div>
-        </dl>
-        <template v-if="data.enrichment.length">
-          <div class="record-label-row section-gap"><h2 class="record-label">Enrichment history</h2><span>{{ data.person.enrichedAt ? ago(data.person.enrichedAt) : '' }}</span></div>
-          <ul class="related-list enrichment-history">
-            <li v-for="(item, index) in data.enrichment" :key="index">
-              <div><strong>{{ enrichmentLabels[item.field] }}</strong>
-                <span class="history-change"><span v-if="item.from" class="muted">{{ item.from }} → </span>{{ item.to }}</span>
-                <span class="meta"><span>{{ item.source }}</span><span v-if="item.mode === 'sandbox'">Sample data</span><span>{{ item.by ?? '–' }}</span><span>{{ stamp(item.at) }}</span></span></div>
-            </li>
-          </ul>
-        </template>
-      </section>
-
-      <section class="record-feed" aria-label="Activity timeline">
-        <ol v-if="shown.length" class="timeline">
-          <li v-for="item in shown" :key="item.kind + item.id" :class="'tl-' + item.kind">
-            <span class="tl-mark" aria-hidden="true"><Icon :name="icon(item)" /></span>
-            <div class="tl-body">
-              <div class="tl-head">
-                <strong>{{ item.title }}</strong>
-                <span v-if="badge(item)" class="status" :class="badge(item)![1]">{{ badge(item)![0] }}</span>
-                <span v-if="item.kind === 'conversation' && item.score != null" class="tl-score">Score {{ item.score }}</span>
-              </div>
-              <p v-if="item.body" class="tl-text">{{ item.body }}</p>
-              <p v-if="item.detail" class="tl-detail">{{ item.detail }}</p>
-              <p class="tl-meta"><time :datetime="item.at" :title="stamp(item.at)">{{ ago(item.at) }}</time><template v-if="item.kind === 'note' && item.by"> · {{ item.by }}</template></p>
+  <div class="contact-profile has-rail">
+    <div class="record-main">
+      <header class="record-head">
+        <div class="record-title">
+          <p class="back"><a :href="page('contacts')" @click.prevent="emit('navigate', page('contacts'))">← All contacts</a></p>
+          <div class="record-name">
+            <span v-if="data" class="record-avatar" aria-hidden="true">{{ initials }}</span>
+            <div>
+              <h1>{{ data?.person.name ?? 'Contact' }}</h1>
+              <p v-if="data" class="subtitle">{{ [data.person.title, data.person.company].filter(Boolean).join(' · ') || segmentLabels[data.person.segment] }}</p>
             </div>
-            <component :is="item.kind === 'call' || item.kind === 'conversation' ? 'button' : 'a'" v-if="opens(item)" class="view-button"
-              :type="item.kind === 'call' || item.kind === 'conversation' ? 'button' : undefined"
-              :href="item.kind === 'campaign' ? page('campaigns', item.slug!) : item.kind === 'lead' ? page('leads', item.slug!) : undefined"
-              :aria-label="openLabel(item)" :data-tip="item.kind === 'call' || item.kind === 'conversation' ? 'Quick view' : 'Open'"
-              @click.prevent="open(item)"><Icon name="view" /></component>
+          </div>
+          <dl v-if="data" class="record-basics">
+            <ContactField v-for="def in contactFields" :key="def.field" :def="def" :can-edit="data.canManage" :tenant="tenant" :person-id="data.person.id" @saved="fieldSaved" />
+          </dl>
+        </div>
+        <section v-if="data" class="record-compose" aria-label="Activity">
+          <h2 class="sr-only">Activity</h2>
+          <OverflowTabs :items="filters" :model-value="filter" :max="4" label="Show activity" @update:model-value="setFilter" />
+          <form v-if="data.canNote" class="note-compose" @submit.prevent="addNote">
+            <label class="sr-only" for="contact-note">Add a note</label>
+            <textarea id="contact-note" v-model="draft" :maxlength="noteLimit" rows="2" placeholder="Add a note about this contact…" @keydown="noteKey"></textarea>
+            <div class="note-compose-foot">
+              <span class="hint" :class="{ warn: draft.length > noteLimit - 100 }">{{ draft.length > noteLimit - 300 ? `${noteLimit - draft.length} characters left` : 'Visible to everyone with CRM access. Notes can’t be edited.' }}</span>
+              <button class="primary small" :disabled="saving || !draft.trim()">{{ saving ? 'Saving…' : 'Save note' }}</button>
+            </div>
+          </form>
+        </section>
+      </header>
+
+      <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page('contacts')" back-label="Back to contacts" @retry="load" @navigate="(url) => emit('navigate', url)" />
+
+      <div v-if="data" class="record" role="region" aria-label="Contact activity and details" tabindex="0">
+        <section class="record-about" aria-labelledby="record-about" tabindex="0">
+          <h2 id="record-about" class="record-label">About</h2>
+          <dl class="record-props">
+            <ContactField v-for="def in aboutFields" :key="def.field" :def="def" :can-edit="data.canManage" :tenant="tenant" :person-id="data.person.id" @saved="fieldSaved" />
+            <div class="prop"><dt>Owner</dt><dd>{{ data.person.owner ?? 'Unassigned' }}</dd></div>
+            <div class="prop"><dt>Source</dt><dd>{{ sourceLabels[data.person.source] ?? data.person.source }}</dd></div>
+            <div class="prop"><dt>Last contact</dt><dd>{{ lastTouch ? ago(lastTouch.at) : 'Never' }}</dd></div>
+            <div class="prop"><dt>Created</dt><dd>{{ stamp(data.person.createdAt) }}</dd></div>
+          </dl>
+        </section>
+
+        <section class="record-feed" aria-label="Activity timeline">
+          <ol v-if="shown.length" class="timeline">
+            <li v-for="item in shown" :key="item.kind + item.id" :class="'tl-' + item.kind">
+              <span class="tl-mark" aria-hidden="true"><Icon :name="icon(item)" /></span>
+              <div class="tl-body">
+                <div class="tl-head">
+                  <strong>{{ item.title }}</strong>
+                  <span v-if="badge(item)" class="status" :class="badge(item)![1]">{{ badge(item)![0] }}</span>
+                  <span v-if="item.kind === 'conversation' && item.score != null" class="tl-score">Score {{ item.score }}</span>
+                </div>
+                <p v-if="item.body" class="tl-text">{{ item.body }}</p>
+                <p v-if="item.detail" class="tl-detail">{{ item.detail }}</p>
+                <p class="tl-meta"><time :datetime="item.at" :title="stamp(item.at)">{{ ago(item.at) }}</time><template v-if="item.kind === 'note' && item.by"> · {{ item.by }}</template></p>
+              </div>
+              <component :is="item.kind === 'call' || item.kind === 'conversation' ? 'button' : 'a'" v-if="opens(item)" class="view-button"
+                :type="item.kind === 'call' || item.kind === 'conversation' ? 'button' : undefined"
+                :href="item.kind === 'campaign' ? page('campaigns', item.slug!) : item.kind === 'lead' ? page('leads', item.slug!) : undefined"
+                :aria-label="openLabel(item)" :data-tip="item.kind === 'call' || item.kind === 'conversation' ? 'Quick view' : 'Open'"
+                @click.prevent="open(item)"><Icon name="view" /></component>
+            </li>
+          </ol>
+          <p v-else class="empty">{{ filter === 'notes' ? 'No notes yet.' : 'Nothing here yet.' }}</p>
+        </section>
+      </div>
+    </div>
+
+    <aside v-if="data" class="record-rail" aria-label="Related records and integrations" tabindex="0">
+      <h2 class="rail-label">Related</h2>
+      <section class="rail-card" aria-labelledby="related-leads">
+        <header class="rail-card-head">
+          <span class="rail-icon tone-signal" aria-hidden="true"><Icon name="leads" /></span>
+          <h3 id="related-leads">Leads</h3><span class="rail-count">{{ data.leads.length }}</span>
+        </header>
+        <ul v-if="data.leads.length" class="rail-rows">
+          <li v-for="lead in data.leads" :key="lead.id">
+            <div><a :href="page('leads', lead.slug)" :title="leadSources[lead.source] ?? lead.source" @click.prevent="emit('navigate', page('leads', lead.slug))">{{ leadSources[lead.source] ?? lead.source }}</a>
+              <span class="meta" :title="[lead.campaign, lead.owner ?? 'Unassigned', 'opened ' + ago(lead.createdAt)].filter(Boolean).join(' · ')"><span v-if="lead.campaign">{{ lead.campaign }}</span><span>{{ lead.owner ?? 'Unassigned' }}</span><span>opened {{ ago(lead.createdAt) }}</span></span></div>
+            <span class="status" :class="'lead-' + lead.status">{{ leadLabels[lead.status] }}</span>
           </li>
-        </ol>
-        <p v-else class="empty">{{ filter === 'notes' ? 'No notes yet.' : 'Nothing here yet.' }}</p>
+        </ul>
+        <p v-else-if="!canMakeLead" class="rail-empty">No leads yet.</p>
+        <footer v-if="canMakeLead" class="rail-card-foot">
+          <span>No open lead</span>
+          <button class="ghost small" type="button" :disabled="busy" @click="makeLead"><Icon name="leads" />Make lead</button>
+        </footer>
+      </section>
+      <section class="rail-card" aria-labelledby="related-campaigns">
+        <header class="rail-card-head">
+          <span class="rail-icon tone-blue" aria-hidden="true"><Icon name="campaigns" /></span>
+          <h3 id="related-campaigns">Campaigns</h3><span class="rail-count">{{ data.campaigns.length }}</span>
+        </header>
+        <ul v-if="data.campaigns.length" class="rail-rows">
+          <li v-for="item in data.campaigns" :key="item.slug">
+            <div><a :href="page('campaigns', item.slug)" :title="item.name" @click.prevent="emit('navigate', page('campaigns', item.slug))">{{ item.name }}</a>
+              <span class="meta"><span>{{ campaignLabels[item.campaignStatus] }}</span><span>{{ item.attempts }} {{ item.attempts === 1 ? 'attempt' : 'attempts' }}</span></span></div>
+            <span class="status" :class="'contact-' + item.status">{{ contactStatus[item.status] ?? item.status }}</span>
+          </li>
+        </ul>
+        <p v-else class="rail-empty">Not in any campaign.</p>
+      </section>
+      <section class="rail-card" aria-labelledby="related-lists">
+        <header class="rail-card-head">
+          <span class="rail-icon tone-violet" aria-hidden="true"><Icon name="prospecting" /></span>
+          <h3 id="related-lists">Prospect lists</h3><span class="rail-count">{{ data.lists.length }}</span>
+        </header>
+        <ul v-if="data.lists.length" class="rail-rows">
+          <li v-for="list in data.lists" :key="list.id">
+            <div><strong :title="list.name">{{ list.name }}</strong></div>
+            <button class="view-button" type="button" :aria-label="'Quick view of list ' + list.name" data-tip="Quick view" @click="emit('quick', { kind: 'list', id: list.id })"><Icon name="view" /></button>
+          </li>
+        </ul>
+        <p v-else class="rail-empty">Not on any list.</p>
       </section>
 
-      <aside class="record-related" aria-label="Related records" tabindex="0">
-        <section aria-labelledby="related-leads">
-          <div class="record-label-row"><h2 id="related-leads" class="record-label">Leads</h2><span>{{ data.leads.length }}</span></div>
-          <ul v-if="data.leads.length" class="related-list">
-            <li v-for="lead in data.leads" :key="lead.id">
-              <div><a :href="page('leads', lead.slug)" @click.prevent="emit('navigate', page('leads', lead.slug))">{{ leadSources[lead.source] ?? lead.source }}</a>
-                <span class="meta"><span v-if="lead.campaign">{{ lead.campaign }}</span><span>{{ lead.owner ?? 'Unassigned' }}</span><span>opened {{ ago(lead.createdAt) }}</span></span></div>
-              <span class="status" :class="'lead-' + lead.status">{{ leadLabels[lead.status] }}</span>
+      <template v-if="integrations.length || data.canManage">
+        <h2 class="rail-label">Integrations</h2>
+        <section v-if="!integrations.length" class="rail-card" aria-labelledby="integration-none">
+          <header class="rail-card-head">
+            <span class="rail-icon tone-pine" aria-hidden="true"><Icon name="enrich" /></span>
+            <h3 id="integration-none">Enrichment</h3>
+          </header>
+          <footer class="rail-card-foot">
+            <span>Not enriched yet</span>
+            <button class="ghost small" type="button" @click="emit('enrich', [{ id: data.person.id, name: data.person.name }])"><Icon name="enrich" />Enrich</button>
+          </footer>
+        </section>
+        <section v-for="(source, index) in integrations" :key="source.name" class="rail-card" :aria-labelledby="'integration-' + index">
+          <header class="rail-card-head">
+            <span class="rail-icon tone-pine" aria-hidden="true"><Icon name="enrich" /></span>
+            <div class="rail-card-title">
+              <h3 :id="'integration-' + index">{{ source.name }}</h3>
+              <span>Enrichment · <time :datetime="source.at" :title="stamp(source.at)">{{ ago(source.at) }}</time></span>
+            </div>
+            <span class="rail-chip" :class="'mode-' + source.mode">{{ modeLabels[source.mode] }}</span>
+          </header>
+          <ul class="rail-rows rail-changes">
+            <li v-for="(item, row) in expanded.has(source.name) ? source.changes : source.changes.slice(0, changePreview)" :key="row">
+              <div><span class="rail-field">{{ enrichmentLabels[item.field] }}</span>
+                <span class="history-change" :title="(item.from ? item.from + ' → ' : '') + item.to"><span v-if="item.from" class="muted">{{ shortValue(item.from) }} → </span>{{ shortValue(item.to) }}</span>
+                <span class="meta"><span>{{ item.by ?? '–' }}</span><span>{{ stamp(item.at) }}</span></span></div>
             </li>
           </ul>
-          <p v-else class="related-empty">No leads yet.</p>
+          <footer class="rail-card-foot">
+            <button v-if="source.changes.length > changePreview" class="link-button" type="button" :aria-expanded="expanded.has(source.name)" @click="toggleChanges(source.name)">
+              {{ expanded.has(source.name) ? 'Show fewer' : `Show all ${source.changes.length} changes` }}</button>
+            <span v-else>{{ source.changes.length }} {{ source.changes.length === 1 ? 'field' : 'fields' }} updated</span>
+            <button v-if="data.canManage" class="ghost small" type="button" @click="emit('enrich', [{ id: data.person.id, name: data.person.name }])"><Icon name="enrich" />Enrich again</button>
+          </footer>
         </section>
-        <section v-if="data.campaigns.length" aria-labelledby="related-campaigns">
-          <div class="record-label-row"><h2 id="related-campaigns" class="record-label">Campaigns</h2><span>{{ data.campaigns.length }}</span></div>
-          <ul class="related-list">
-            <li v-for="item in data.campaigns" :key="item.slug">
-              <div><a :href="page('campaigns', item.slug)" @click.prevent="emit('navigate', page('campaigns', item.slug))">{{ item.name }}</a>
-                <span class="meta"><span>{{ campaignLabels[item.campaignStatus] }}</span><span>{{ item.attempts }} {{ item.attempts === 1 ? 'attempt' : 'attempts' }}</span></span></div>
-              <span class="status" :class="'contact-' + item.status">{{ contactStatus[item.status] ?? item.status }}</span>
-            </li>
-          </ul>
-        </section>
-        <section aria-labelledby="related-lists">
-          <div class="record-label-row"><h2 id="related-lists" class="record-label">Prospect lists</h2><span>{{ data.lists.length }}</span></div>
-          <ul v-if="data.lists.length" class="related-list">
-            <li v-for="list in data.lists" :key="list.id">
-              <div><strong>{{ list.name }}</strong></div>
-              <button class="view-button" type="button" :aria-label="'Quick view of list ' + list.name" data-tip="Quick view" @click="emit('quick', { kind: 'list', id: list.id })"><Icon name="view" /></button>
-            </li>
-          </ul>
-          <p v-else class="related-empty">Not on any list.</p>
-        </section>
-      </aside>
-    </div>
+      </template>
+    </aside>
   </div>
 </template>

@@ -24,7 +24,8 @@ segment, calling preference and owner are never enriched. Values from any provid
 
 Each lookup is a row in `enrichment_runs`; each proposed field is a row in `enrichment_proposals` with its old value,
 new value, confidence and outcome (`applied`, `kept`, `stale`). Applied rows are shown on the contact's page as
-**Enrichment history** (field, old to new, source, who, when), and sandbox values are labelled "Sample data".
+one integration card per source in the right rail (field, old to new, who, when), and sandbox values are labelled
+"Sample data".
 The audit log records `enrichment.preview`, `enrichment.apply`, one `person.enrich` per changed contact, and
 `enrichment_source.update` / `key_set` / `key_removed`.
 

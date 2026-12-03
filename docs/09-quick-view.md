@@ -75,10 +75,20 @@ At 640 px wide and below, every data table shows each row as a card, so no table
 The contact page is a three-column record:
 
 - **About (left).** Phone, email, company, job title, segment, owner, calling preference, source, last contact and created date.
-- **Activity (center).** A note box and a timeline, newest first, with filters for notes, calls, conversations, and leads and campaigns. Calls and conversations open in the drawer, and leads and campaigns open their pages.
-- **Related (right).** Leads, campaigns and prospect lists.
+- **Activity (center).** Edge to edge, with no padding around the head: an underlined tab row, the note box flush
+  under it (no border of its own), then a timeline, newest first, with filters for notes, calls, conversations, and leads and campaigns. Calls and conversations open in the drawer, and leads and campaigns open their pages.
+- **Rail (right).** A full-height column of cards with its own scroll. The pinned head (name, phone and email, the
+  activity tabs and the note box) sits over About and Activity only, so the rail runs from the top bar to the bottom
+  of the window. It has no buttons of its own; each action sits in its card. From the top: **Related** cards (leads,
+  campaigns, prospect lists, each with a count and an empty state; the Leads card's footer offers Make lead while the
+  contact has no open lead), then **Integrations**: one card per source that has written to this contact, or, for
+  managers, an Enrichment card with Enrich while nothing has. Today that is each enrichment source (Data Hub, Apollo): its mode (Built in, Sample data, Live), when it
+  last ran, its latest three changes with "Show all", and Enrich again for managers. A new integration adds a card
+  with the same parts (icon, title, status chip, rows, footer); the rail scrolls rather than squashing cards.
 
-Below 1240 px, the related records move under About. On phones the three sections stack.
+There is no Edit button or edit drawer on the page: managers change one field at a time in its popover
+(`web/ContactField.vue`). The Contacts table keeps its row Quick edit. At 900 px and below the rail drops under the
+activity as a plain section; on phones everything stacks.
 
 `db/migrations/010_contact_activity.sql` adds `contact_notes` and a nullable `person_id` on `calls` and `conversations`. The migration fills in `calls.person_id` for campaign calls that already name their contact, and the dialer now sets it on new calls. Each kind of activity appears only for roles that can read it on its own page.
 
