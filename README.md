@@ -1,6 +1,50 @@
-# Contact Center Dashboard
+# Lume: multi-tenant contact center platform
 
-A local, synthetic contact-center demo with tenant-specific roles, plan entitlements, conversation workflows, analytics and CSV reports. Product requirements are in [the specification package](docs/README.md).
+A full-stack contact-center app: a public marketing site with self-serve sign-up, and a multi-tenant workspace for calls, chat, campaigns, AI voice agents, CRM, quality, HR and incentives. Each workspace is isolated in PostgreSQL with row-level security. Every page you can open in the demo runs on synthetic data.
+
+**[Live demo →](https://contact-center-pro.vercel.app)** Click "Explore the live demo" and pick any demo account. The sign-in picker fills in the password, and all data is made up.
+
+![Public home page](docs/screenshots/home.png)
+
+| Command Center (AI assistant over workspace data) | Dark mode |
+| --- | --- |
+| ![Command Center](docs/screenshots/command-center-light.png) | ![Command Center in dark mode](docs/screenshots/command-center-dark.png) |
+| **Outbound campaigns with a live dialer** | **Call records** |
+| ![Outbound campaigns](docs/screenshots/campaigns.png) | ![Call records](docs/screenshots/call-records.png) |
+| **CRM contacts** | |
+| ![Contacts](docs/screenshots/contacts.png) | |
+
+## What it does
+
+- **Multi-tenant workspaces.** One deployment hosts many client workspaces, each with its own members, roles (admin, manager, supervisor, quality, agent, viewer) and plan. The plan decides which modules a workspace can use.
+- **Command Center.** An assistant answers questions about queues, calls, campaigns and people. It sees only the data the asker's role can see. It works with Claude, OpenAI, Google AI or a self-hosted Ollama server, and falls back to rule-based answers when no model is connected.
+- **Campaigns and dialer.** Inbound and outbound campaigns with contact lists, pacing, live progress, and AI or human agents dialing ("humans first, AI overflow").
+- **AI voice agents.** Telephony adapters for Twilio, Telnyx, Vonage, Vapi and LiveKit, plus a separate LiveKit voice-agent worker in `agent/`.
+- **CRM.** Contacts, prospecting, leads with stages, field-level audit, and enrichment from built-in data or Apollo.
+- **Operations.** Call dashboard with barge, call records with recordings, quality scorecards, team performance, CSAT, and exports to CSV.
+- **People.** Direct messages and chat windows, HR directory and schedules, finance, and incentive tiers.
+- **Live updates.** Through Ably when configured, with a polling fallback.
+- **Public site.** Marketing home page, pricing, and self-serve sign-up with email verification and a 14-day trial.
+
+## How it is built
+
+| Layer | Choice |
+| --- | --- |
+| Frontend | Vue 3 (SFCs, TypeScript), Vite, Tailwind CSS v4, light and dark themes, history-based routing without a router library |
+| Backend | Node.js 24 with TypeScript run natively (type stripping, no compile step), a hand-written router, no framework |
+| Database | PostgreSQL 16+: 48 forward-only SQL migrations and row-level security on every tenant table |
+| Hosting | Vercel: static SPA plus one Node.js function built with the Build Output API, and a managed Postgres database that each build migrates |
+| Integrations | Anthropic, OpenAI, Google AI, Ollama, Ably, LiveKit, Vapi, Twilio, Telnyx, Vonage, Apollo, Resend. Each sits behind an adapter and is optional |
+
+Security choices worth a look:
+
+- **Defence in depth for tenant isolation.** Every request runs in a transaction under a restricted database role. The server checks membership, role permissions and plan modules (`server/policy.ts`). PostgreSQL row-level security then filters every tenant table, and SQL tests in `db/tests/` prove it.
+- **A least-privilege runtime login.** The app refuses to start if its database login is a superuser, can bypass RLS or owns the schema.
+- **Strict CSP** (`script-src 'self'`, no inline styles), HttpOnly SameSite=Strict session cookies, and a CSRF header on every write.
+- **Guardrails enforced in code, not in prompts.** The assistant's tools are read-only, run as the caller, strip phone numbers and emails, and are rate-limited and audited.
+- **Encrypted integration secrets.** Workspace API keys are stored with AES-256-GCM.
+
+Product and engineering specs for every feature are in [docs/](docs/README.md).
 
 ## Run locally
 
@@ -110,4 +154,4 @@ The check script creates an isolated temporary PostgreSQL cluster, applies migra
 
 To roll back a local release, stop the app, restore the database backup taken before the migration, and run the matching earlier application build. Apply these migrations only once per disposable cluster. No reverse migrations are supplied.
 
-Live voice is deferred under Milestone 4. The dashboard has no LiveKit integration or connected media sessions. An external identity provider is outside this demo configuration. The Vercel deployment above is a hosted demo with synthetic accounts, not a production setup.
+An external identity provider is outside this demo configuration. The Vercel deployment above is a hosted demo with synthetic accounts, not a production setup.
