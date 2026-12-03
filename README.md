@@ -155,3 +155,7 @@ The check script creates an isolated temporary PostgreSQL cluster, applies migra
 To roll back a local release, stop the app, restore the database backup taken before the migration, and run the matching earlier application build. Apply these migrations only once per disposable cluster. No reverse migrations are supplied.
 
 An external identity provider is outside this demo configuration. The Vercel deployment above is a hosted demo with synthetic accounts, not a production setup.
+
+## License
+
+[MIT](LICENSE)
