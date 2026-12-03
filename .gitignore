@@ -1,6 +1,9 @@
 node_modules/
 dist/
 .env
+# Any local env file (vercel env pull writes .env.local); keys never go in git. Examples stay tracked.
+.env.*
+!.env.example
 .DS_Store
 ._*
 graphify-out/
