@@ -9,6 +9,7 @@ import HrProfile from './HrProfile.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError } from './api';
 import { roleLabel } from './labels';
+import { toast } from './toasts';
 
 type Step = { key: string; label: string };
 type TeamRef = { id: string; name: string };
@@ -37,7 +38,6 @@ const directory = ref<Directory>();
 const schedule = ref<Schedule>();
 const profile = ref<Profile>();
 const problem = ref('');
-const notice = ref('');
 const busy = ref(false);
 const filter = ref('all');
 let controller = new AbortController();
@@ -64,7 +64,7 @@ async function load() {
   }
 }
 onMounted(load);
-watch(() => [props.page, props.slug], () => { notice.value = ''; void load(); });
+watch(() => [props.page, props.slug], () => { void load(); });
 onBeforeUnmount(() => controller.abort());
 
 // Directory
@@ -80,24 +80,22 @@ const progress = (item: Employee, steps: Step[]) => `${item.onboarding.filter((k
 // Employee drawer: summary and HR edits.
 type EmployeeForm = { employee: Employee; name: string; title: string; department: string; employment: string; status: string; location: string; startDate: string; onboarding: string[] };
 const editing = ref<EmployeeForm>();
-const drawerProblem = ref('');
 function openEmployee(item: Employee) {
-  drawerProblem.value = '';
   editing.value = { employee: item, name: item.name, title: item.title, department: item.department, employment: item.employment ?? 'full_time',
     status: item.status === 'not_on_file' ? 'onboarding' : item.status, location: item.location, startDate: item.startDate ?? '', onboarding: [...item.onboarding] };
 }
 async function saveEmployee(sign = false) {
   const form = editing.value;
   if (!form) return;
-  busy.value = true; drawerProblem.value = '';
+  busy.value = true;
   try {
     await api(`${base.value}/hr-employees/${form.employee.id}`, 'PATCH', {
       name: form.name, title: form.title, department: form.department, employment: form.employment, status: form.status,
       location: form.location, startDate: form.startDate || null, onboarding: form.onboarding, sign });
-    notice.value = sign ? `${form.name} signed their agreement.` : `Saved ${form.name}.`;
+    toast.success(sign ? `${form.name} signed their agreement.` : `Saved ${form.name}.`);
     editing.value = undefined;
     await load();
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 // Teams: sign agents on and off, or start a new team.
@@ -105,18 +103,18 @@ type TeamForm = { id: string | null; name: string; memberIds: string[] };
 const teamForm = ref<TeamForm>();
 const signable = computed(() => (directory.value?.employees ?? []).filter((item) => item.active && item.status !== 'offboarded'));
 const nameOf = (id: string) => directory.value?.employees.find((item) => item.id === id)?.name ?? 'Former member';
-function openTeam(team?: Team) { drawerProblem.value = ''; teamForm.value = { id: team?.id ?? null, name: team?.name ?? '', memberIds: [...(team?.memberIds ?? [])] }; }
+function openTeam(team?: Team) { teamForm.value = { id: team?.id ?? null, name: team?.name ?? '', memberIds: [...(team?.memberIds ?? [])] }; }
 async function saveTeam() {
   const form = teamForm.value;
   if (!form) return;
-  busy.value = true; drawerProblem.value = '';
+  busy.value = true;
   try {
     if (form.id) await api(`${base.value}/hr-teams/${form.id}`, 'PUT', { memberIds: form.memberIds });
     else await api(`${base.value}/hr-teams`, 'POST', { name: form.name, memberIds: form.memberIds });
-    notice.value = `${form.name || 'Team'}: ${form.memberIds.length} signed.`;
+    toast.success(`${form.name || 'Team'}: ${form.memberIds.length} signed.`);
     teamForm.value = undefined;
     await load();
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 // Schedule
@@ -138,22 +136,22 @@ function shiftWeek(days: number) {
 type ShiftForm = { userId: string; name: string; day: string; starts: string; ends: string; kind: string };
 const shiftForm = ref<ShiftForm>();
 const dayOptions = computed(() => (schedule.value?.days ?? []).map((day) => ({ value: day, label: dayLabel(day) })));
-function openShift(person: { id: string; name: string }, day: string) { drawerProblem.value = ''; shiftForm.value = { userId: person.id, name: person.name, day, starts: '09:00', ends: '17:00', kind: 'shift' }; }
+function openShift(person: { id: string; name: string }, day: string) { shiftForm.value = { userId: person.id, name: person.name, day, starts: '09:00', ends: '17:00', kind: 'shift' }; }
 async function saveShift() {
   const form = shiftForm.value;
   if (!form) return;
-  busy.value = true; drawerProblem.value = '';
+  busy.value = true;
   try {
     await api(`${base.value}/hr-shifts`, 'POST', { userId: form.userId, day: form.day, starts: form.starts, ends: form.ends, kind: form.kind });
-    notice.value = `Added a ${kindLabels[form.kind]!.toLowerCase()} for ${form.name}.`;
+    toast.success(`Added a ${kindLabels[form.kind]!.toLowerCase()} for ${form.name}.`);
     shiftForm.value = undefined;
     await load();
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 async function removeShift(shift: Shift) {
   busy.value = true;
-  try { await api(`${base.value}/hr-shifts/${shift.id}`, 'DELETE'); await load(); }
-  catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+  try { await api(`${base.value}/hr-shifts/${shift.id}`, 'DELETE'); toast.success('Removed from the schedule.'); await load(); }
+  catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 watch(() => !!(editing.value || teamForm.value || shiftForm.value), (open) => emit('drawer', open));
 </script>
@@ -173,7 +171,6 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value), (open) => em
       <div v-else-if="page === 'directory'" class="actions"><UiSelect v-model="filter" label="Filter by status" :options="filterOptions" /></div>
     </div>
     <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" @click="load">Retry</button></p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <div v-if="!directory && !problem" class="skeleton" role="status"><span class="sr-only">Loading…</span><i></i><i></i><i></i></div>
     <template v-if="directory && page === 'directory'">
       <dl class="kpis">
@@ -185,7 +182,7 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value), (open) => em
       <div class="table-wrap bleed section-gap"><table v-cards class="inbox" aria-label="Employees">
         <thead><tr><th scope="col">Employee</th><th scope="col" class="hide-sm">Role</th><th scope="col" class="hide-sm">Department</th><th scope="col">Status</th><th scope="col">Onboarding</th><th scope="col" class="hide-sm">Teams</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
         <tbody><tr v-for="item in employees" :key="item.id" :class="{ inactive: !item.active }">
-          <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ item.name.slice(0, 1) }}</span><span><strong>{{ item.name }}</strong><span class="meta"><span>{{ item.title || item.subject }}</span></span></span></span></td>
+          <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ item.name.slice(0, 1) }}</span><span><strong>{{ item.name }}</strong><span class="meta"><span>{{ item.title || roleLabel(item.role) }}</span></span></span></span></td>
           <td class="hide-sm">{{ roleLabel(item.role) }}</td>
           <td class="hide-sm">{{ item.department || '–' }}</td>
           <td><span class="status" :class="statusClass[item.status]">{{ statusLabels[item.status] }}</span></td>
@@ -223,7 +220,6 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value), (open) => em
       </div>
     </div>
     <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" @click="load">Retry</button></p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <div v-if="!schedule && !problem" class="skeleton" role="status"><span class="sr-only">Loading schedule…</span><i></i><i></i><i></i></div>
     <div v-if="schedule" class="table-wrap bleed"><table v-cards class="inbox schedule-table" aria-label="Weekly schedule">
       <thead><tr><th scope="col">Person</th><th v-for="day in schedule.days" :key="day" scope="col" :class="{ today: day === today() }">{{ dayLabel(day) }}</th><th scope="col" class="numeric">Hours</th></tr></thead>
@@ -244,7 +240,7 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value), (open) => em
   <Teleport to="body">
     <Transition name="slide">
       <div v-if="editing" class="panel-layer">
-        <QuickView :title="editing.employee.name" :problem="drawerProblem" @close="editing = undefined">
+        <QuickView :title="editing.employee.name" @close="editing = undefined">
           <template #eyebrow>{{ statusLabels[editing.employee.status] }} · {{ roleLabel(editing.employee.role) }}</template>
           <form id="hr-employee" class="side-form" @submit.prevent="saveEmployee(false)">
             <fieldset :disabled="!directory?.canManage && !profile?.canManage" class="side-form">
@@ -273,7 +269,7 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value), (open) => em
         </QuickView>
       </div>
       <div v-else-if="teamForm" class="panel-layer">
-        <QuickView :title="teamForm.id ? teamForm.name : 'New team'" :problem="drawerProblem" @close="teamForm = undefined">
+        <QuickView :title="teamForm.id ? teamForm.name : 'New team'" @close="teamForm = undefined">
           <template #eyebrow>Team signing · {{ teamForm.memberIds.length }} selected</template>
           <form id="hr-team" class="side-form" @submit.prevent="saveTeam">
             <label v-if="!teamForm.id">Team name<input v-model="teamForm.name" required maxlength="60"></label>
@@ -287,7 +283,7 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value), (open) => em
         </QuickView>
       </div>
       <div v-else-if="shiftForm" class="panel-layer">
-        <QuickView :title="'Add to ' + shiftForm.name + '’s schedule'" :problem="drawerProblem" @close="shiftForm = undefined">
+        <QuickView :title="'Add to ' + shiftForm.name + '’s schedule'" @close="shiftForm = undefined">
           <template #eyebrow>Schedule · {{ weekLabel }}</template>
           <form id="hr-shift" class="side-form" @submit.prevent="saveShift">
             <label>Day<UiSelect v-model="shiftForm.day" label="Day" :options="dayOptions" /></label>

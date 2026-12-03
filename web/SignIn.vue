@@ -1,11 +1,20 @@
 <script setup lang="ts">
 import BrandLogo from './BrandLogo.vue';
+import { publicConfig } from './config';
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 
 const user = defineModel<string>('user', { required: true });
 const password = defineModel<string>('password', { required: true });
 defineProps<{ busy: boolean; error: string }>();
-const emit = defineEmits<{ submit: [] }>();
+const emit = defineEmits<{ submit: []; go: [path: string] }>();
+// With self-serve accounts open (docs/23-self-serve-signup.md) the same field takes an email.
+const selfServe = ref(false);
+onMounted(async () => { selfServe.value = (await publicConfig()).selfServe; });
+function go(event: MouseEvent, path: string) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+  event.preventDefault();
+  emit('go', path);
+}
 
 // Each option shows a photo when one exists, otherwise initials, with the name and position · tenant.
 type Account = { user: string; position: string; tenant: string; avatar?: string };
@@ -151,13 +160,13 @@ const index = (account: Account) => accounts.indexOf(account);
     <main id="main" tabindex="-1" class="auth-panel">
       <div class="auth-form-wrap">
         <h1>Sign in</h1>
-        <p class="subtitle">Use a demo account. Nothing here touches real customers.</p>
+        <p class="subtitle">{{ selfServe ? 'Use your work email, or a demo account.' : 'Use a demo account.' }} Nothing here touches real customers.</p>
 
         <form class="auth-form" @submit.prevent="emit('submit')">
           <div ref="picker" class="picker">
-            <label for="sign-in-user">Username</label>
+            <label for="sign-in-user">{{ selfServe ? 'Email or demo username' : 'Username' }}</label>
             <div class="field-group">
-              <input id="sign-in-user" v-model="user" autocomplete="username" required maxlength="100" spellcheck="false" autocapitalize="none">
+              <input id="sign-in-user" v-model="user" autocomplete="username" required maxlength="254" spellcheck="false" autocapitalize="none">
               <button ref="trigger" type="button" class="dots" aria-label="Choose a demo account" aria-haspopup="listbox"
                 :aria-expanded="open" aria-controls="demo-accounts" @click="open ? hide() : show()" @keydown.down.prevent="show">
                 <span aria-hidden="true"><i></i><i></i><i></i></span>
@@ -178,13 +187,14 @@ const index = (account: Account) => accounts.indexOf(account);
             </div>
           </div>
           <div class="field">
-            <label for="sign-in-password">Password</label>
+            <span class="label-row"><label for="sign-in-password">Password</label><a v-if="selfServe" href="/forgot-password" @click="go($event, '/forgot-password')">Forgot password?</a></span>
             <input id="sign-in-password" ref="passwordField" v-model="password" autocomplete="current-password" type="password" required maxlength="256">
           </div>
           <p v-if="error" class="alert" role="alert">{{ error }}</p>
           <button class="primary wide" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
         </form>
 
+        <p v-if="selfServe" class="auth-hint">New here? <a href="/signup" @click="go($event, '/signup')">Start a 14-day free trial</a>.</p>
         <p v-if="sharedPassword" class="auth-hint">Public demo: choose an account with the <b aria-hidden="true">•••</b> button and the password fills in.</p>
         <p v-else class="auth-hint">Passwords come from <code>scripts/seed.ts</code>. The seed prints them once and rotates them on every run.</p>
       </div>

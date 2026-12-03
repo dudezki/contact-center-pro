@@ -20,6 +20,10 @@ function tinyPdf(text: string) {
 const origin = process.env.CHECK_URL ?? 'http://127.0.0.1:4173';
 if (!process.env.TEST_CREDENTIALS) throw new Error('Use scripts/check-local.sh to create disposable demo credentials');
 const credentials = JSON.parse(await readFile(process.env.TEST_CREDENTIALS, 'utf8')) as { user: string; password: string }[];
+// The display names the API shows for demo sign-ins (person records from scripts/seed-hr.ts and scripts/seed-names.ts).
+// People are shown by name, never by sign-in name (docs/UI-STANDARDS.md).
+const named: Record<string, string> = { 'ns-admin': 'Lucky John Faderon', 'ns-manager': 'Nate Mercer', 'ns-agent': 'Sam Okafor',
+  'maya.reyes': 'Maya Reyes', 'ana.cruz': 'Ana Cruz' };
 const sharedInstructions = 'Only state that the office is open 9 to 5 on weekdays.';
 
 async function call(path: string, cookie = '', method = 'GET', body = {}, csrf = true) {
@@ -199,23 +203,25 @@ test('call center modules, roles and isolation', async () => {
   const floor = (await call(N + '/calls', manager)).data;
   assert.equal(floor.me, null);
   assert.ok(floor.agents.some((item: { kind: string }) => item.kind === 'ai'));
-  assert.ok(floor.agents.some((item: { name: string }) => item.name === 'ns-agent'));
-  assert.ok(floor.calls.length > 0 && floor.queues.length === 3);
+  assert.ok(floor.agents.some((item: { name: string }) => item.name === named['ns-agent']));
+  // The base demo's three queues, plus the demo campaigns' own queues (scripts/seed-campaigns.ts).
+  const queueNames = floor.queues.map((item: { name: string }) => item.name);
+  assert.ok(floor.calls.length > 0 && ['Billing line', 'Sales line', 'Tech support line'].every((name) => queueNames.includes(name)), JSON.stringify(queueNames));
   // Barge follows the reporting line: a manager joins their own reports' calls and the AI agents they own.
   type LiveCall = { id: string; agent: string; status: string; canBarge: boolean; barging: boolean; bargedBy: string | null };
   const live = (name: string) => floor.calls.find((item: LiveCall) => item.agent === name) as LiveCall;
-  for (const name of ['maya.reyes', 'Aria']) assert.equal(live(name).canBarge, true, name);
-  for (const name of ['ana.cruz', 'Orion']) assert.equal(live(name).canBarge, false, name);
-  assert.equal((await call(N + '/calls/' + live('ana.cruz').id + '/barge', manager, 'POST')).status, 403);
+  for (const name of [named['maya.reyes'], 'Aria']) assert.equal(live(name).canBarge, true, name);
+  for (const name of [named['ana.cruz'], 'Orion']) assert.equal(live(name).canBarge, false, name);
+  assert.equal((await call(N + '/calls/' + live(named['ana.cruz']).id + '/barge', manager, 'POST')).status, 403);
   assert.equal((await call(N + '/calls/' + live('Orion').id + '/barge', manager, 'POST')).status, 403);
-  assert.equal((await call(N + '/calls/' + live('maya.reyes').id + '/barge', quality, 'POST')).status, 403);
-  assert.equal((await call(N + '/calls/' + live('maya.reyes').id + '/barge', agent, 'POST')).status, 403);
+  assert.equal((await call(N + '/calls/' + live(named['maya.reyes']).id + '/barge', quality, 'POST')).status, 403);
+  assert.equal((await call(N + '/calls/' + live(named['maya.reyes']).id + '/barge', agent, 'POST')).status, 403);
   assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'DELETE')).status, 409);
   assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'POST')).status, 200);
   assert.equal((await call(N + '/calls/' + live('Aria').id + '/barge', manager, 'POST')).status, 200, 'joining twice is idempotent');
   const joined = ((await call(N + '/calls', manager)).data.calls as LiveCall[]).find((item) => item.id === live('Aria').id)!;
   assert.equal(joined.barging, true);
-  assert.equal(joined.bargedBy, 'ns-manager');
+  assert.equal(joined.bargedBy, named['ns-manager']);
   // The barge panel shows the call and its transcript only to the person on it.
   const panel = await call(N + '/calls/' + live('Aria').id + '/barge', manager);
   assert.equal(panel.status, 200, JSON.stringify(panel.data));
@@ -245,7 +251,7 @@ test('call center modules, roles and isolation', async () => {
   const ownCalls = (await call(N + '/call-records?range=30d', agent)).data as CallRecordPage;
   assert.equal(ownCalls.scope, 'own');
   assert.equal(ownCalls.canExport, false);
-  assert.ok(ownCalls.records.every((row) => row.agent === 'ns-agent' && row.agentKind === 'human'));
+  assert.ok(ownCalls.records.every((row) => row.agent === named['ns-agent'] && row.agentKind === 'human'));
   assert.equal((await call(N + '/call-records?range=1y', manager)).data.code, 'invalid_range');
   assert.equal((await call(N + '/call-records?before=yesterday', manager)).data.code, 'invalid_cursor');
   assert.equal((await call(N + '/call-records', jordan)).status, 404);
@@ -268,7 +274,10 @@ test('call center modules, roles and isolation', async () => {
   assert.equal((await call(N + '/campaigns', quality)).status, 403);
   const mine2 = (await call(N + '/campaigns', agent)).data;
   assert.equal(mine2.canManage, false);
-  assert.deepEqual(mine2.campaigns.map((item: { name: string }) => item.name).sort(), ['Plan renewal reminders', 'Win-back follow-ups']);
+  // ns-agent works the base demo's two outbound campaigns and, from scripts/seed-campaigns.ts, the blended collections
+  // through the Collections desk team. Nothing else.
+  assert.deepEqual(mine2.campaigns.map((item: { name: string }) => item.name).sort(),
+    ['Plan renewal reminders', 'RCBC credit card collections', 'Security Bank auto loan collections', 'Win-back follow-ups']);
   assert.equal(mine2.prospectLists.length, 0, 'agents get no CRM list names');
   const plan = (await call(N + '/campaigns', manager)).data;
   assert.equal(plan.canManage, true);
@@ -420,7 +429,7 @@ test('call center modules, roles and isolation', async () => {
   assert.equal((await call(N + '/campaigns', manager)).data.campaigns.find((item: { id: string }) => item.id === reserved.id).slug, 'outbound-campaign');
   // Staffing: managers assign agents and teams to their own campaigns; only admins hand a campaign to another manager.
   const staff = (await call(N + '/campaigns/' + hotlineRow.slug, manager)).data;
-  const agentRef = staff.options.agents.find((item: { name: string }) => item.name === 'ns-agent');
+  const agentRef = staff.options.agents.find((item: { name: string }) => item.name === named['ns-agent']);
   const managerId = (await call('/me', manager)).data.id;
   const adminId = (await call('/me', admin)).data.id;
   const qualityRef = (await call('/me', quality)).data.id;
@@ -476,11 +485,13 @@ test('call center modules, roles and isolation', async () => {
   const leadPage = (await call(N + '/leads/rhea-calder', manager)).data;
   assert.match(leadPage.lead.phone, /^•••-•••-0177$/, 'lead pages keep the masked number');
   assert.equal(leadPage.history.length, 1);
-  assert.ok(leadPage.owners.some((item: { name: string }) => item.name === 'ns-manager'));
+  assert.ok(leadPage.owners.some((item: { name: string }) => item.name === named['ns-manager']));
   assert.equal((await call(N + '/leads/rhea-calder', quality)).status, 403);
   // Members: admins only.
   const roster = (await call(N + '/members', admin)).data;
   assert.equal(roster.find((item: { subject: string }) => item.subject === 'maya.reyes').slug, 'maya-reyes');
+  // The roster carries both: the sign-in name for the Members page's sign-in column, and the name shown everywhere else.
+  assert.equal(roster.find((item: { subject: string }) => item.subject === 'ns-agent').name, named['ns-agent']);
   const maya = (await call(N + '/members/maya-reyes', admin)).data;
   assert.equal(maya.reportsTo.slug, 'ns-manager');
   assert.equal((await call(N + '/members/maya-reyes', manager)).status, 403);
@@ -493,7 +504,7 @@ test('call center modules, roles and isolation', async () => {
   const callView = (await call(N + '/calls/' + anyCall.id, manager)).data;
   assert.equal(callView.id, anyCall.id);
   assert.match(callView.customer, /•/, 'callers stay masked');
-  const othersCall = liveFloor.calls.find((item: { agent: string | null }) => item.agent && item.agent !== 'ns-agent');
+  const othersCall = liveFloor.calls.find((item: { agent: string | null }) => item.agent && item.agent !== named['ns-agent']);
   assert.equal((await call(N + '/calls/' + othersCall.id, agent)).status, 404, 'agents open only their own calls');
   assert.ok([403, 404].includes((await call(B + '/calls/' + anyCall.id, jordan)).status));
   const managed = (await call(N + '/conversations', manager)).data;
@@ -507,7 +518,7 @@ test('call center modules, roles and isolation', async () => {
   const agentView = (await call(N + '/performance/' + agentsBoard[0].id, manager)).data;
   assert.equal(agentView.slug, null, 'only admins get the member profile link');
   assert.ok(Array.isArray(agentView.scorecards));
-  assert.equal((await call(N + '/performance/' + agentsBoard[0].id, admin)).data.slug, agentsBoard[0].subject.replace('.', '-'));
+  assert.equal((await call(N + '/performance/' + agentsBoard[0].id, admin)).data.slug, roster.find((item: { id: string }) => item.id === agentsBoard[0].id).slug);
   assert.equal((await call(N + '/performance/' + managerId, admin)).status, 404, 'only agents have performance drawers');
   assert.equal((await call(N + '/performance/' + agentsBoard[0].id, agent)).status, 403);
 
@@ -528,7 +539,7 @@ test('call center modules, roles and isolation', async () => {
   const samActivity = (await call(N + '/contacts/sam-ortiz', manager)).data.activity;
   assert.equal(samActivity[0].kind, 'note');
   assert.equal(samActivity[0].body, 'Prefers <b>mornings</b>.\nCall the office line.', 'kept as plain text, trimmed, newlines normalized');
-  assert.equal(samActivity[0].by, 'ns-manager');
+  assert.equal(samActivity[0].by, named['ns-manager']);
   assert.ok(samActivity.some((item: { kind: string }) => item.kind === 'created'));
   for (let i = 1; i < samActivity.length; i++) assert.ok(new Date(samActivity[i - 1].at) >= new Date(samActivity[i].at), 'newest first');
   for (const bad of [{}, { body: '   ' }, { body: 'x'.repeat(2001) }, { body: 42 }]) {
@@ -539,13 +550,13 @@ test('call center modules, roles and isolation', async () => {
   assert.ok([403, 404].includes((await call(B + '/contacts/' + sam.id + '/notes', jordan, 'POST', { body: 'Nope' })).status), 'another workspace cannot note the contact');
   const openLeadRow = leadRows.find((item: { status: string }) => item.status === 'new');
   assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', { ownerId: adminId })).status, 200);
-  assert.equal((await call(N + '/leads/rhea-calder-2', manager)).data.lead.owner, 'ns-admin');
+  assert.equal((await call(N + '/leads/rhea-calder-2', manager)).data.lead.owner, named['ns-admin']);
   assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', { ownerId: qualityRef })).status, 400, 'owners need the CRM');
   assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', { ownerId: null, status: 'contacted' })).data.status, 'contacted');
   assert.equal((await call(N + '/leads/' + openLeadRow.id, manager, 'PATCH', {})).status, 400);
   const own = (await call(N + '/calls', agent)).data;
   assert.equal(own.me.state, 'available');
-  assert.ok(own.calls.every((item: { agent: string }) => item.agent === 'ns-agent'));
+  assert.ok(own.calls.every((item: { agent: string }) => item.agent === named['ns-agent']));
   assert.equal((await call(N + '/calls/state', agent, 'PUT', { state: 'break' })).data.state, 'break');
   assert.equal((await call(N + '/calls/state', agent, 'PUT', { state: 'on_call' })).status, 400);
   assert.equal((await call(N + '/calls/state', manager, 'PUT', { state: 'available' })).status, 403);
@@ -553,7 +564,7 @@ test('call center modules, roles and isolation', async () => {
   assert.equal((await call(N + '/performance', quality)).status, 403);
   assert.equal((await call(N + '/performance', agent)).status, 403);
   const team = (await call(N + '/performance', manager)).data;
-  assert.ok(team.find((row: { subject: string }) => row.subject === 'ns-agent'));
+  assert.ok(team.find((row: { name: string }) => row.name === named['ns-agent']));
 
   const agentId = (await call('/me', agent)).data.id;
   const mine = (await call(N + '/quality', agent)).data;
@@ -875,7 +886,7 @@ test('contact enrichment: providers, field review, integrity and isolation', asy
   const filledProfile = (await call(N + '/contacts/' + book.find((item) => item.id === filled.person)!.slug, manager)).data;
   assert.ok(filledProfile.person.enrichedAt);
   assert.ok(filledProfile.enrichment.some((item: { field: string; to: string; source: string; by: string; from: string | null }) =>
-    item.field === filled.field && item.to === filled.proposed && item.source === 'Data Hub' && item.by === 'ns-manager' && item.from === null));
+    item.field === filled.field && item.to === filled.proposed && item.source === 'Data Hub' && item.by === named['ns-manager'] && item.from === null));
 
   // Apollo sandbox: sample data, no request leaves the platform.
   const sandbox = (await call(N + '/enrichment/runs', manager, 'POST', { provider: 'apollo', personIds: ids })).data as Run;
@@ -1166,7 +1177,7 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.deepEqual(log1.map((item: { name: string }) => item.name), ['ai_agent.edited', 'ai_agent.created']);
   assert.deepEqual([log1[0].type, log1[0].status, log1[0].output], ['event', 'success', 'Changed purpose']);
   assert.deepEqual(log1[0].metadata, { version: created.data.version + 1, fields: ['purpose'] });
-  assert.equal(log1[0].by.name, 'ns-admin');
+  assert.equal(log1[0].by.name, named['ns-admin']);
   // Nicknames: letters first, unique in the workspace ignoring case; absent keeps it, empty clears it.
   const scout = (await call(N + '/ai-agents', admin)).data.agents.find((item: { id: string }) => item.id === created.data.id);
   const patchScout = async (nickname: unknown) => call(N + '/ai-agents/' + created.data.id, admin, 'PATCH',
@@ -1174,9 +1185,9 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.equal((await patchScout('1st scout')).data.code, 'invalid_nickname');
   assert.equal((await patchScout('<b>Scout</b>')).data.code, 'invalid_nickname');
   assert.equal((await patchScout('cara')).data.code, 'nickname_taken', 'the Campaign analyst is already Cara');
-  const named = await patchScout('  Scout ');
-  assert.equal(named.status, 200, JSON.stringify(named.data));
-  assert.equal(named.data.nickname, 'Scout');
+  const renamed = await patchScout('  Scout ');
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.data));
+  assert.equal(renamed.data.nickname, 'Scout');
   const { nickname: _keep, ...withoutNickname } = (await call(N + '/ai-agents', admin)).data.agents.find((item: { id: string }) => item.id === created.data.id);
   assert.equal((await call(N + '/ai-agents/' + created.data.id, admin, 'PATCH', withoutNickname)).data.nickname, 'Scout', 'absent keeps it');
   assert.equal(scout.nickname, null);
@@ -1239,7 +1250,7 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.equal(asked?.status, 'success');
   assert.ok(asked.steps >= 2, 'the hand-off run carries its model and tool steps');
   assert.ok((await call(N + '/ai-agents/campaign-analyst', admin)).data.logs.some((item: { type: string }) => item.type === 'agent'));
-  assert.ok(!(await call(N + '/ai-agents/campaign-analyst', manager)).data.logs.some((item: { type: string; by: { name: string } | null }) => item.type === 'agent' && item.by?.name === 'ns-agent'));
+  assert.ok(!(await call(N + '/ai-agents/campaign-analyst', manager)).data.logs.some((item: { type: string; by: { name: string } | null }) => item.type === 'agent' && item.by?.name === named['ns-agent']));
   // The question is one trace, like a LangSmith run tree: the Command Center chain, its model calls, and the hand-off
   // with the agent's own model calls and data tool reads nested under it. Previews only, never whole results.
   const tree = await call(N + '/logs/' + asked.traceId, agent);
@@ -1287,7 +1298,7 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   // Usage by model and by person, for admins.
   const breakdown = (await call(N + '/ai-agents', admin)).data.usage;
   assert.ok(breakdown.byModel.some((row: { provider: string; model: string; runs: number }) => row.provider === 'ollama' && row.model === 'llama-test' && row.runs >= 1));
-  assert.ok(breakdown.byPerson.some((row: { name: string; questions: number }) => row.name === 'ns-agent' && row.questions >= 2));
+  assert.ok(breakdown.byPerson.some((row: { name: string; questions: number }) => row.name === named['ns-agent'] && row.questions >= 2));
   assert.equal((await call(N + '/ai-agents', agent)).data.usage, null);
   assert.equal((await call(N + '/ai-agents/' + analyst.id, admin, 'PATCH', { ...analyst, version: fallback.data.version, models: [] })).status, 200);
 
@@ -1364,6 +1375,7 @@ test('direct messages: only the two people read them, pushed live to both', asyn
   // Reading the chat marks it read and tells the sender.
   const chat = (await call(N + '/messages/ns-agent', manager)).data;
   assert.equal(chat.person.slug, 'ns-agent');
+  assert.equal(chat.person.name, named['ns-agent'], 'chats name the person, not their sign-in');
   assert.ok(chat.messages.some((item: { id: string; readAt: string | null }) => item.id === sent.data.id && item.readAt));
   assert.ok(await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'dm-read' && data.by === managerId));
   // Reading the chat also clears its bell notification, and the manager's other tabs hear about it.
@@ -1631,8 +1643,17 @@ test('voice agent: managers start browser test calls; the worker reads setups an
   // Phone calls: the dialed number names exactly one inbound AI campaign; unknown numbers are refused.
   assert.equal((await worker('/sessions', { dialedNumber: '+15559990000', callerNumber: '+14155550123', room: 'phone-unknown' })).status, 404);
   // Its own line, so other tests' changes to the seeded campaigns cannot affect it.
-  const line = await call(N + '/campaigns', manager, 'POST', { name: 'Voice check line', direction: 'inbound', queueId: board.queues[0].id, agentMode: 'ai', number: '+1 (555) 019-7731' });
+  // A queue with no running inbound campaign, so this line can be started (one running inbound campaign per queue).
+  const busyQueues = new Set((await call(N + '/campaigns?direction=inbound', manager)).data.campaigns
+    .filter((item: { status: string }) => item.status === 'active').map((item: { queueId: string }) => item.queueId));
+  const freeQueue = board.queues.find((item: { id: string }) => !busyQueues.has(item.id));
+  assert.ok(freeQueue, 'a queue without a running inbound campaign');
+  const line = await call(N + '/campaigns', manager, 'POST', { name: 'Voice check line', direction: 'inbound', queueId: freeQueue.id, agentMode: 'ai', number: '+1 (555) 019-7731' });
   assert.equal(line.status, 200, JSON.stringify(line.data));
+  // The campaign's status decides: a draft (and a paused or completed) campaign takes no real calls.
+  const refused = await worker('/sessions', { dialedNumber: '+15550197731', callerNumber: '+14155550123', room: 'phone-check-draft' });
+  assert.equal(refused.data.code, 'campaign_not_running', JSON.stringify(refused.data));
+  assert.equal((await call(N + '/campaigns/' + line.data.id, manager, 'PATCH', { status: 'active' })).status, 200);
   const phone = await worker('/sessions', { dialedNumber: '+15550197731', callerNumber: '+14155550123', room: 'phone-check-1' });
   assert.equal(phone.status, 200, JSON.stringify(phone.data));
   assert.match(phone.data.agent.instructions, /Voice check line/);
@@ -1640,6 +1661,9 @@ test('voice agent: managers start browser test calls; the worker reads setups an
   const phoneFloor = (await call(N + '/calls', manager)).data;
   assert.ok(phoneFloor.calls.some((item: { customer: string }) => item.customer === '•••-•••-0123'), 'the caller number is masked');
   assert.equal((await worker(`/sessions/${phone.data.sessionId}/events`, { events: [{ type: 'end', reason: 'hung_up' }] }, { 'x-voice-session': phone.data.sessionToken })).status, 200);
+  // Paused again: refused, and its queue is free for later tests.
+  assert.equal((await call(N + '/campaigns/' + line.data.id, manager, 'PATCH', { status: 'paused' })).status, 200);
+  assert.equal((await worker('/sessions', { dialedNumber: '+15550197731', room: 'phone-check-paused' })).data.code, 'campaign_not_running');
 
   // At most two open test calls per person.
   const open = [await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST'), await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')];
@@ -2038,6 +2062,24 @@ test('vapi: a workspace links its own Vapi assistants; numbers, webhooks and pho
   assert.equal(linked.data.assistantName, 'Check concierge');
   status = (await call(N + '/voice/vapi', admin)).data;
   assert.equal(status.linkedAgents, 1);
+
+  // "Create in Vapi" makes an assistant from a template (model, tools and voice; never its prompt) and links it.
+  const createPath = N + `/ai-agents/${gatekeeper}/voice/vapi`;
+  assert.equal((await call(createPath, manager, 'POST', { templateId: 'asst_check_1' })).status, 403);
+  assert.ok([403, 404].includes((await call(`/tenants/${beacon.id}/ai-agents/${gatekeeper}/voice/vapi`, beaconAdmin, 'POST', {})).status));
+  assert.equal((await call(createPath, admin, 'POST', { templateId: 'not an id!' })).data.code, 'invalid_vapi_assistant');
+  const created = await call(createPath, admin, 'POST', { templateId: 'asst_check_1' });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.match(created.data.assistantId, /^asst_created_/);
+  const sent = (await (await fetch(mock + '/bridge-log')).json()).findLast((entry: any) => entry.url === '/vapi/assistant').body;
+  assert.ok(sent.name.length <= 40);
+  assert.equal(created.data.assistantName, sent.name);
+  assert.equal(sent.model.model, 'gpt-4o');
+  assert.deepEqual(sent.model.toolIds, ['tool_lookup_order']);
+  assert.equal(sent.voice.voiceId, 'check-voice');
+  assert.doesNotMatch(JSON.stringify(sent), /concierge built in Vapi/, 'the template’s prompt is not copied');
+  // Back to the listed assistant for the rest of the test.
+  assert.equal((await call(createPath, admin, 'PUT', { assistantId: 'asst_check_1' })).data.assistantId, 'asst_check_1');
 
   // Inbound: the number (routed to a queue) has no assistant in Vapi, so Vapi asks; the Gatekeeper's assistant
   // receives the shared AI Layer instructions, replacing its own prompt while keeping its tools.

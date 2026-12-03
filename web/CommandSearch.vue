@@ -45,7 +45,7 @@ async function load() {
   for (const item of contacts?.people ?? []) hits.push({ id: 'c' + item.id, label: item.name, detail: [item.company, item.phone].filter(Boolean).join(' · '), href: props.url('contacts', item.slug), icon: 'contacts', group: 'Contacts' });
   for (const item of leads?.leads ?? []) hits.push({ id: 'l' + item.id, label: item.name, detail: ['Lead', item.status, item.company].filter(Boolean).join(' · '), href: props.url('leads', item.slug), icon: 'leads', group: 'Leads' });
   for (const item of board?.campaigns ?? []) hits.push({ id: 'k' + item.id, label: item.name, detail: [item.direction === 'inbound' ? 'Inbound' : 'Outbound', item.status, item.queue].join(' · '), href: props.url('campaigns', item.slug), icon: 'campaigns', group: 'Campaigns' });
-  for (const item of members ?? []) if (item.slug) hits.push({ id: 'm' + item.id, label: item.subject, detail: item.role + (item.active ? '' : ' · inactive'), href: props.url('members', item.slug), icon: 'members', group: 'Members' });
+  for (const item of members ?? []) if (item.slug) hits.push({ id: 'm' + item.id, label: item.name, detail: item.role + (item.active ? '' : ' · inactive'), href: props.url('members', item.slug), icon: 'members', group: 'Members' });
   records.value = hits;
   loadedFor = props.tenant;
   loading.value = false;

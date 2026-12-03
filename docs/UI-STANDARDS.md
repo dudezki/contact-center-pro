@@ -27,6 +27,9 @@ a one-off copy of these styles; if a shared piece lacks something, extend it in 
 | On/off choice in a form | `web/UiSwitch.vue` (native checkbox, `role="switch"`), several under one legend in `.switch-group` | No tabs, pill groups or big option cards for data entry. A choice among many is a `UiSelect`. Reference: "Who dials" in New campaign (two switches over one `agentMode` field; one always stays on) |
 | Create forms (New contact, New campaign, any "New …") | The shared drawer (`web/QuickView.vue`) with the form's submit and Cancel in its footer (`form="…-create-form"`), or a page of its own when the form is long | Never inline above a list. Reference: New campaign and New contact in `web/App.vue` |
 | Who works a record (people, teams, AI agent) | `web/StaffStack.vue`: a pill of overlapping avatar circles ringed in `--surface`, three then "+N", one button that opens everyone in a popover on the shared surface with a link to where they are changed; `with-agent` tucks it under an AI agent card | Reference: the campaign header. No grid of staff cards on an overview |
+| Live call marker | `web/LiveIndicator.vue` (`size="sm|md"`, `live`, `label`): red dot in a pulsing halo, or the grey idle dot | Tokens `--live`, `--live-row`, `--live-soft`, `--idle-dot`. Still under reduced motion. Reference: campaign lists |
+| Row actions on a list | `web/RowMenu.vue`: one "⋯" button opening a menu on the shared popover surface, teleported so tables never clip it | Arrow keys, Home/End, Escape back to the button. Reference: campaign lists |
+| Who works a row, in a table cell | `web/StaffAvatars.vue`: AI badge (optional dialer name), up to three avatars and "+N", or an "any agent" icon | For an overview header with a popover use `StaffStack.vue` |
 | Avatars (people, teams, AI agents) | `web/AgentAvatar.vue`: picture or initials (words split on spaces and hyphens) on a name-derived `tone-*`, sizes `xs` 24, `sm` 30, `md` 38, `lg` 56; in a row use `.avatar-row` (overlap, ring) | Decorative (`aria-hidden`); the name is always beside it or in the control's label |
 | Picking a few named things to assign (teams, agents) | Checkbox cards (`.pick-card` with a visually hidden native checkbox and `.pick-box`), as on the campaign Team tab (`web/CampaignTeam.vue`) | For assignment where members and coverage must stay visible; on/off settings stay `UiSwitch`, one choice among many stays `UiSelect` |
 | Expand-in-place sections | Don't: settings open in the drawer (`web/QuickView.vue`) from a summary card with an Edit button | No `<details>` fold-outs for forms (the Campaign persona is the reference) |
@@ -40,6 +43,49 @@ a one-off copy of these styles; if a shared piece lacks something, extend it in 
 | Icons | `web/Icon.vue` | Add a path there, not an inline SVG |
 | Product logo and favicon | `web/BrandLogo.vue`; favicons in `index.html` | Web-sized copies of `assets/images/logo-new.png` and `favicon-new.png` in `assets/images/web/` (light and dark logo). Regenerate them when the originals change; never ship the full-size originals |
 | Motion | the `slide` transition and the existing keyframes in `web/style.css` | Short, purposeful, with a `prefers-reduced-motion` fallback |
+| Feedback after an action (saved, updated, confirmed, deleted, or why it failed) | `toast.success(text)`, `toast.error(text)`, `toast.info(text)` from `web/toasts.ts`; the stack is `web/Toasts.vue`, mounted once in the App.vue shell | Bottom right (full width on phones), newest at the bottom, at most four; success and info leave after 4 s, errors after 7 s; hover or focus pauses the timer and its progress bar; a short Web Audio chime (rising for success, low for errors) with a mute toggle remembered per browser (`cc-toast-sound`). Polite live region for success and info, assertive for errors; never takes focus. Rules and tests: `web/toast-queue.ts`, `tests/toasts.test.ts`. See "Action feedback" below |
+| Asking before an action | `await confirmAction({ title, body, confirmLabel, danger, typeToConfirm, matchCase })` or `confirmDiscard()` from `web/confirm.ts`; the dialog is `web/ConfirmDialog.vue`, mounted once in the App.vue shell | Never `window.confirm`. A small centered `alertdialog` over everything (drawers included): the rest of the page is inert, Tab stays inside, Escape or Cancel answer no, Enter confirms only when Confirm is enabled, focus starts in the type field or on Cancel and returns to the opener. See "Confirming actions" below |
+
+## Action feedback is a toast, not inline
+
+- The result of something the person did (save, update, confirm, delete, archive, link, sign) is a toast from
+  `web/toasts.ts`, not a banner in the page or the drawer. Do not add `notice` refs or `<p class="notice" role="status">`
+  for it, and do not show a save or delete failure as an inline alert: `toast.error(message)`.
+- What stays inline: field validation next to its field (the field popover in `web/ContactField.vue`, the JSON check
+  in Model providers), page-load errors with their Retry (`.alert` at the top of a page, `ProfileState`), empty states,
+  standing warnings (`.notice.warn`, such as "This server cannot store API keys yet"), and live status inside a tool
+  that is running (call and test-call status in the dialer, barge panel, simulator and test call, connection test
+  results in a settings drawer).
+- Write the toast as the outcome in plain words with the record's name: "Spring renewals archived.", "INC-1010
+  approved.", "Amara Haddad updated.".
+
+## Confirming actions
+
+Two tiers, both through `confirmAction` (`web/confirm.ts`). The result afterwards is a toast, as above.
+
+- **Plain Confirm and Cancel** for questions that are easy to undo or only change settings: discarding unsaved
+  changes (`confirmDiscard`), saving an agent without data tools, saving a new model provider version that
+  workspaces use, making an older version current, turning a model provider off, running voice calls on another
+  service, disconnecting the Vapi bridge, removing an agent's picture. Destructive ones pass `danger: true`.
+- **Type to confirm** (`typeToConfirm`) for sensitive or irreversible actions. Confirm stays disabled until the
+  person types the phrase shown in a monospace chip ("Type `win-back-follow-ups` to confirm"). Surrounding spaces
+  never count; case counts only for ids and slugs (`matchCase: false` for names). Use the shortest identifier the
+  person can see on screen:
+
+  | Action | Phrase |
+  |---|---|
+  | Mark a campaign completed, archive a campaign (campaign "⋯" menu) | the campaign slug |
+  | Delete an AI agent (agent page, agent editor drawer) | the agent slug |
+  | Delete a draft incentive quote | the quote number, such as `INC-1010` |
+  | Remove a member's access (Members page, member quick edit) | the sign-in name on the Members page; the member's name in quick edit |
+  | Move or release a phone number that already routes calls (Telephony numbers) | the number's last four digits |
+  | Remove a telephony provider with its credentials, numbers and events | the provider name |
+  | Remove a workspace LLM key | the provider name |
+  | Revoke or replace the voice worker credential | the last characters of the credential shown in step 2 |
+  | Remove a campaign knowledge document | the document name |
+
+  Matching lives in `web/confirm-match.ts` (tested in `tests/toasts.test.ts`). Add a new sensitive action to this
+  table when you add it.
 
 ## Layout and density
 
@@ -48,7 +94,9 @@ a one-off copy of these styles; if a shared piece lacks something, extend it in 
 - **Tables run edge to edge** in their container: no outer card, no side padding around the table, dividers reach
   the container edges.
 - **Compact rows, 44px** tall. One line per cell; truncate with an ellipsis and show the full value in a tooltip or
-  the drawer, never wrap a row to two lines.
+  the drawer, never wrap a row to two lines. `.cell-clip` ellipsizes one value; give the one flexible column
+  (a subject or route) a percentage width with `max-width: 0` so it shrinks instead of making the table scroll
+  sideways (reference: Call records and Quality, `web/style.css`).
 - **Sticky table headers.** The header row stays visible while the body scrolls. Page-level controls (filters,
   tabs, the profile's pinned header) stay pinned above scrolling panels.
 - **Thin scrollbars** everywhere (`web/scrollbars.ts`).
@@ -95,6 +143,18 @@ a one-off copy of these styles; if a shared piece lacks something, extend it in 
   (docs/10-tenant-settings.md).
 - **Clean URLs.** Lowercase, hyphenated slugs or opaque ids: `/workspaces/<id>/contacts/ana-cruz`. Never put
   personal data, secrets or tokens in a URL. A new deep link must be added to all three SPA fallbacks (CLAUDE.md).
+
+## People and teams are shown by name
+
+- Show a person by their name everywhere: a member or user by their full name, a CRM contact by theirs, a team by
+  its team name, an AI agent by its name or nickname. This covers table cells, chips, avatar initials and tooltips,
+  select options, drawer and window titles, activity feeds, notifications, chat headers, search results, CSV
+  exports, aria-labels and assistant answers.
+- Never show a sign-in name (`ns-agent`), a slug or a uuid as a label. Slugs and ids belong in URLs and keys only.
+- The sign-in name appears only where it is the information itself: "Signed in as" in the user menu, the sign-in
+  column or row on the Members page and member/HR profiles, platform grants (which are keyed by sign-in), and demo
+  account lists. Removed people read "Former member".
+- The server returns the name (`name` fields, server/names.ts); the browser never derives a name from a sign-in.
 
 ## Records: pages vs drawers
 

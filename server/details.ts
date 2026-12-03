@@ -6,19 +6,20 @@ import { audit, enterControl, enterTenant, reject, type Actor, type Client } fro
 import { crmRoles, maskSql } from './crm.ts';
 import { context } from './policy.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
+import { displayName } from './names.ts';
 
 const openLead = "('new', 'contacted', 'mql', 'qualified')";
 const scoreSql = '(e.greeting + e.accuracy + e.compliance + e.empathy + e.resolution) * 4';
 
-type Member = { id: string; subject: string; slug: string; role: string; active: boolean; reportsTo: string | null };
+type Member = { id: string; subject: string; name: string; slug: string; role: string; active: boolean; reportsTo: string | null };
 
 // Members with their slugs, read under the control role because user names live outside tenant scope.
 async function roster(db: Client, tenant: string) {
-  const { rows } = await db.query(`SELECT m.user_id AS id, u.subject, m.slug, m.role, m.active, m.reports_to AS "reportsTo"
-    FROM dashboard.memberships m JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1 ORDER BY u.subject`, [tenant]);
+  const { rows } = await db.query(`SELECT m.user_id AS id, u.subject, ${displayName()} AS name, m.slug, m.role, m.active, m.reports_to AS "reportsTo"
+    FROM dashboard.memberships m JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1 ORDER BY 3`, [tenant]);
   return new Map((rows as Member[]).map((row) => [row.id, row]));
 }
-const nameOf = (members: Map<string, Member>, id: string | null) => id ? members.get(id)?.subject ?? 'Former member' : null;
+const nameOf = (members: Map<string, Member>, id: string | null) => id ? members.get(id)?.name ?? 'Former member' : null;
 
 // A CRM contact's profile: who they are, their leads, the campaigns that dial them and the lists they are on.
 export async function contactProfile(db: Client, tenant: string, actor: Actor, slug: string) {
@@ -170,7 +171,7 @@ export async function leadProfile(db: Client, tenant: string, actor: Actor, slug
     lead: { ...rest, ownerId, owner: nameOf(members, ownerId), campaignSlug: workspace.permissions.includes('campaigns') ? campaignSlug : null },
     history,
     // Quick edit: who can own a lead (active members with the CRM permission).
-    owners: canManage ? [...members.values()].filter((row) => row.active && crmRoles.includes(row.role)).map((row) => ({ id: row.id, name: row.subject })) : []
+    owners: canManage ? [...members.values()].filter((row) => row.active && crmRoles.includes(row.role)).map((row) => ({ id: row.id, name: row.name })) : []
   };
 }
 
@@ -181,7 +182,7 @@ export async function memberProfile(db: Client, tenant: string, actor: Actor, sl
   const members = await roster(db, tenant);
   const member = [...members.values()].find((row) => row.slug === slug);
   if (!member) reject(404, 'member_not_found');
-  const ref = (id: string) => ({ name: members.get(id)?.subject ?? 'Former member', slug: members.get(id)?.slug ?? null });
+  const ref = (id: string) => ({ name: members.get(id)?.name ?? 'Former member', slug: members.get(id)?.slug ?? null });
   // Who they are: the central person record (control role only, after the permission check above) and HR's record.
   await enterControl(db);
   const { rows: [person] } = await db.query(`SELECT p.full_name AS "fullName", p.email, p.phone, p.avatar_url AS "avatarUrl",
@@ -232,10 +233,10 @@ export async function memberProfile(db: Client, tenant: string, actor: Actor, sl
       (SELECT count(*) FROM dashboard.runs WHERE tenant_id = $1 AND actor_id = $2 AND parent_id IS NULL)::int AS run`, [tenant, id]);
   const updated = [person?.updatedAt, hr?.updatedAt].filter(Boolean).map((value) => new Date(value).getTime());
   return {
-    member: { id: member!.id, subject: member!.subject, slug: member!.slug, role: member!.role, active: member!.active, you: member!.id === actor.id },
+    member: { id: member!.id, subject: member!.subject, name: member!.name, slug: member!.slug, role: member!.role, active: member!.active, you: member!.id === actor.id },
     reportsTo: member!.reportsTo ? ref(member!.reportsTo) : null,
     reports: [...members.values()].filter((row) => row.reportsTo === member!.id)
-      .map((row) => ({ name: row.subject, slug: row.slug, role: row.role, active: row.active })),
+      .map((row) => ({ name: row.name, slug: row.slug, role: row.role, active: row.active })),
     teams: teams.map((row) => row.name as string),
     campaigns,
     work, quality,
@@ -343,7 +344,7 @@ export async function agentDetail(db: Client, tenant: string, actor: Actor, id: 
     JOIN dashboard.teams t ON (t.tenant_id, t.id) = (tm.tenant_id, tm.team_id)
     WHERE tm.tenant_id = $1 AND tm.user_id = $2 ORDER BY t.name`, [tenant, id]);
   return {
-    id, name: agent!.subject,
+    id, name: agent!.name,
     // The member profile is for admins, who manage the roster.
     slug: workspace.permissions.includes('members') ? agent!.slug : null,
     reportsTo: nameOf(members, agent!.reportsTo),

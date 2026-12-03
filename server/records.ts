@@ -8,6 +8,7 @@
 import type { ServerResponse } from 'node:http';
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context } from './policy.ts';
+import { memberNames } from './names.ts';
 
 const PAGE = 100;
 const EXPORT_ROWS = 5000;
@@ -78,9 +79,7 @@ async function dialerBilling(db: Client, tenant: string, ids: string[]) {
 async function load(db: Client, tenant: string, actor: Actor, filters: Filters, limit: number) {
   const workspace = await context(db, tenant, actor.id, 'calls');
   await enterControl(db);
-  const { rows: people } = await db.query(`SELECT m.user_id AS id, u.subject FROM dashboard.memberships m
-    JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1`, [tenant]);
-  const names = new Map(people.map((row) => [row.id as string, row.subject as string]));
+  const names = await memberNames(db, tenant);
   await enterTenant(db, tenant);
   const params = [tenant, since(filters.range), workspace.role === 'agent' ? actor.id : null, filters.direction, filters.outcome];
   const { rows } = await db.query(`SELECT c.id, c.created_at, c.answered_at, c.ended_at, c.direction, c.status, ${outcomeSql} AS outcome,

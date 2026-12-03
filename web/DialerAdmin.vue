@@ -7,9 +7,11 @@ import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError } from './api';
+import { toast } from './toasts';
+import { confirmDiscard } from './confirm';
 import { countries, countryFor, formatE164 } from './dialing';
 
-type Person = { id: string; subject: string; role: string; enabled: boolean; international: boolean; countries: string[];
+type Person = { id: string; subject: string; name: string; role: string; enabled: boolean; international: boolean; countries: string[];
   monthlyAllowance: string; defaultNumberId: string | null; balance: string; numberIds: string[]; callsThisMonth: number };
 type View = { currency: string; defaultRate: string; holdMinutes: number; rates: { prefix: string; label: string; rate: string }[];
   people: Person[]; numbers: { id: string; e164: string; label: string | null; provider: string }[] };
@@ -19,7 +21,6 @@ const emit = defineEmits<{ drawer: [open: boolean] }>();
 const base = `/api/tenants/${props.tenant}/dialer`;
 const view = ref<View | null>();
 const problem = ref('');
-const notice = ref('');
 const busy = ref(false);
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 
@@ -55,32 +56,30 @@ watch(addRate, (code) => {
   addRate.value = '';
 });
 async function saveSettings() {
-  busy.value = true; problem.value = ''; notice.value = '';
+  busy.value = true;
   try {
     view.value = await api<View>(`${base}/settings`, 'PUT', { ...settings.value, currency: settings.value.currency.toUpperCase() });
     resetSettings();
-    notice.value = 'Dialer rates saved.';
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+    toast.success('Dialer rates saved.');
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 // ---- A person's dialer ----
 type Form = { person: Person; enabled: boolean; international: boolean; countries: string[]; monthlyAllowance: string;
   numberIds: string[]; defaultNumberId: string; amount: string; note: string };
 const drawer = ref<Form>();
-const drawerProblem = ref('');
-const drawerNotice = ref('');
 const dirty = ref(false);
 watch(drawer, (value, previous) => { if (!!value !== !!previous) emit('drawer', !!value); });
 const addCountry = ref('');
 watch(addCountry, (code) => { if (code && drawer.value && !drawer.value.countries.includes(code)) { drawer.value.countries.push(code); dirty.value = true; } addCountry.value = ''; });
 
 function edit(person: Person) {
-  drawerProblem.value = ''; drawerNotice.value = ''; dirty.value = false;
+  dirty.value = false;
   drawer.value = { person, enabled: person.enabled, international: person.international, countries: [...person.countries],
     monthlyAllowance: person.monthlyAllowance, numberIds: [...person.numberIds], defaultNumberId: person.defaultNumberId ?? '', amount: '', note: '' };
 }
-function close() {
-  if (dirty.value && !window.confirm('Discard unsaved changes?')) return;
+async function close() {
+  if (dirty.value && !(await confirmDiscard())) return;
   drawer.value = undefined;
 }
 function refresh(next: View) {
@@ -93,25 +92,25 @@ function refresh(next: View) {
 async function savePerson() {
   const form = drawer.value;
   if (!form) return;
-  busy.value = true; drawerProblem.value = ''; drawerNotice.value = '';
+  busy.value = true;
   try {
     refresh(await api<View>(`${base}/accounts/${form.person.id}`, 'PUT', {
       enabled: form.enabled, international: form.international, countries: form.international ? form.countries : [],
       monthlyAllowance: form.monthlyAllowance || '0', numberIds: form.numberIds, defaultNumberId: form.defaultNumberId || null,
     }));
     dirty.value = false;
-    drawerNotice.value = 'Saved.';
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+    toast.success(`Dialer settings saved for ${form.person.name}.`);
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 async function credit() {
   const form = drawer.value;
   if (!form?.amount.trim()) return;
-  busy.value = true; drawerProblem.value = ''; drawerNotice.value = '';
+  busy.value = true;
   try {
     refresh(await api<View>(`${base}/accounts/${form.person.id}/credit`, 'POST', { amount: form.amount.trim(), note: form.note }));
-    drawerNotice.value = `${form.amount.trim().startsWith('-') ? 'Adjusted' : 'Added'} ${money(form.amount.trim().replace(/^-/, ''))}.`;
+    toast.success(`${form.amount.trim().startsWith('-') ? 'Adjusted' : 'Added'} ${money(form.amount.trim().replace(/^-/, ''))} for ${form.person.name}.`);
     form.amount = ''; form.note = '';
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 const defaultOptions = computed<SelectOption[]>(() => (view.value?.numbers ?? []).filter((item) => drawer.value?.numberIds.includes(item.id))
   .map((item) => ({ value: item.id, label: formatE164(item.e164), detail: item.label ?? undefined })));
@@ -128,7 +127,6 @@ onBeforeUnmount(() => { if (drawer.value) emit('drawer', false); });
   <template v-if="view !== null">
     <div class="block-head section-gap"><h2 id="dialer-title"><Icon name="calls" class="head-icon" />Dialer</h2><span>who can dial out, caller IDs and credit</span></div>
     <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" type="button" @click="load">Retry</button></p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <div v-if="view === undefined && !problem" class="skeleton" role="status"><span class="sr-only">Loading dialer…</span><i></i><i></i></div>
     <template v-if="view">
       <p class="hint section-note">Calls from the dialer are simulated for now: they appear on the Call dashboard and are charged, but no audio is connected.
@@ -136,13 +134,13 @@ onBeforeUnmount(() => { if (drawer.value) emit('drawer', false); });
       <div class="table-wrap bleed"><table v-cards class="inbox" aria-labelledby="dialer-title">
         <thead><tr><th scope="col">Member</th><th scope="col">Dialer</th><th scope="col" class="hide-sm">Caller IDs</th><th scope="col" class="hide-sm">International</th><th scope="col" class="numeric">Balance</th><th scope="col" class="numeric hide-sm">Calls this month</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
         <tbody><tr v-for="person in view.people" :key="person.id">
-          <td><span class="subject">{{ person.subject }}</span><span class="meta"><span>{{ person.role }}</span><span v-if="Number(person.monthlyAllowance) > 0">{{ money(person.monthlyAllowance) }} a month</span></span></td>
+          <td><span class="subject">{{ person.name }}</span><span class="meta"><span>{{ person.role }}</span><span v-if="Number(person.monthlyAllowance) > 0">{{ money(person.monthlyAllowance) }} a month</span></span></td>
           <td><span v-if="person.enabled" class="status is-closed">On</span><span v-else class="status muted-status">Off</span></td>
           <td class="hide-sm mono caller-ids">{{ callerSummary(person) }}</td>
           <td class="hide-sm">{{ !person.international ? 'No' : person.countries.length ? person.countries.map(countryName).join(', ') : 'Any country' }}</td>
           <td class="numeric mono">{{ money(person.balance) }}</td>
           <td class="numeric hide-sm">{{ person.callsThisMonth }}</td>
-          <td class="view-col"><button class="view-button" type="button" :aria-label="'Dialer for ' + person.subject" data-tip="Dialer and credit" @click="edit(person)"><Icon name="edit" /></button></td>
+          <td class="view-col"><button class="view-button" type="button" :aria-label="'Dialer for ' + person.name" data-tip="Dialer and credit" @click="edit(person)"><Icon name="edit" /></button></td>
         </tr></tbody>
       </table></div>
 
@@ -176,7 +174,7 @@ onBeforeUnmount(() => { if (drawer.value) emit('drawer', false); });
   <Teleport to="body">
     <Transition name="slide">
       <div v-if="drawer" class="panel-layer">
-        <QuickView :title="drawer.person.subject" :problem="drawerProblem" @close="close">
+        <QuickView :title="drawer.person.name" @close="close">
           <template #eyebrow>Dialer · balance {{ money(drawer.person.balance) }}</template>
           <form id="dialer-account" class="side-form" @input="dirty = true" @submit.prevent="savePerson">
             <label class="check"><input v-model="drawer.enabled" type="checkbox"> Can use the dialer</label>
@@ -205,7 +203,6 @@ onBeforeUnmount(() => { if (drawer.value) emit('drawer', false); });
               <label>Note <span class="hint">optional</span><input v-model="drawer.note" maxlength="200"></label>
             </div>
             <button class="ghost" :disabled="busy || !drawer.amount.trim()">Add to balance</button>
-            <p v-if="drawerNotice" class="test-result ok" role="status">{{ drawerNotice }}</p>
           </form>
           <template #footer>
             <span class="foot-spacer"></span>

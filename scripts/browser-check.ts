@@ -9,7 +9,7 @@ const browser = await chromium.launch({
   headless: true
 });
 
-async function login(page: Page, user: string, route = '/') {
+async function login(page: Page, user: string, route = '/login') {
   const account = credentials.find((item) => item.user === user);
   assert.ok(account);
   await page.goto(origin + route);
@@ -23,7 +23,14 @@ try {
   const page = await desktop.newPage();
   const failures: string[] = [];
   page.on('pageerror', (error) => failures.push(error.message));
+  // Signed out, the bare address is the public home page (web/Home.vue); its pricing links open the sign-up page.
   await page.goto(origin + '/');
+  await page.getByRole('heading', { level: 1, name: /Run every client floor/ }).waitFor();
+  await page.locator('#pricing').getByRole('link', { name: 'Choose Pro' }).click();
+  await page.getByRole('heading', { name: 'Start with Pro' }).waitFor();
+  assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, '/signup?plan=pro');
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  await page.getByRole('heading', { name: 'Sign in' }).waitFor();
   assert.equal(await page.getByRole('alert').count(), 0);
   // The product logo and favicon load (web/BrandLogo.vue, index.html), as hashed assets the server serves.
   await page.locator('.brand-logo img').first().waitFor();
@@ -162,6 +169,12 @@ try {
   await memberRow.getByRole('checkbox', { name: 'Active' }).uncheck();
   const revokedAt = Date.now();
   await memberRow.getByRole('button', { name: 'Save access' }).click();
+  // Removing access is a sensitive action: Confirm stays disabled until the sign-in name is typed (web/ConfirmDialog.vue).
+  const removal = admin.getByRole('alertdialog');
+  const removeButton = removal.getByRole('button', { name: 'Remove access' });
+  assert.equal(await removeButton.isDisabled(), true);
+  await removal.getByLabel('Type atlas-agent to confirm').fill('atlas-agent');
+  await removeButton.click();
   await small.getByRole('heading', { name: 'Workspace unavailable' }).waitFor({ timeout: 25_000 });
   assert.ok(Date.now() - revokedAt < 25_000);
   assert.equal(await small.getByText('Account support').count(), 0);
@@ -193,7 +206,7 @@ try {
   await manager.getByRole('button', { name: /^Open call with/ }).first().click();
   await bargePanel.getByRole('button', { name: 'Leave call' }).click();
   await bargePanel.waitFor({ state: 'hidden' });
-  await manager.getByText('You left the call.').waitFor();
+  await manager.locator('.toast-list').getByText('You left the call.').waitFor();
   // Quick view: the magnifier opens a drawer for summarized rows and a slug page for profiles; the page survives a reload.
   const viewCall = manager.getByRole('button', { name: /^Quick view of the (inbound|outbound) call/ }).first();
   await viewCall.click();
@@ -278,7 +291,7 @@ try {
   if (shots) await manager.screenshot({ path: shots + '/enrich-review.png' });
   await review.getByRole('button', { name: /^Apply \d+ change/ }).click();
   await review.waitFor({ state: 'hidden' });
-  await manager.getByText(/^Updated \d+ fields? on \d+ contacts? from Data Hub\./).waitFor();
+  await manager.locator('.toast-list').getByText(/^Updated \d+ fields? on \d+ contacts? from Data Hub\./).waitFor();
   if (shots) {
     await manager.getByRole('link', { name: /^Open contact / }).nth(1).click();
     await manager.getByRole('heading', { name: 'Enrichment history' }).waitFor();
@@ -394,7 +407,7 @@ try {
   await sim.getByText('Voice is off for this agent.').waitFor();
   assert.equal(await sim.getByRole('tab').count(), 0, 'simulation should not split chat and voice into tabs');
   await sim.getByLabel('Your reply').waitFor();
-  assert.equal(await sim.getByRole('button', { name: 'Set up voice to talk' }).isDisabled(), true);
+  assert.equal(await sim.getByRole('button', { name: 'Set up voice to call' }).isDisabled(), true);
   assert.equal(await sim.getByRole('button', { name: 'Edit agent' }).count(), 0, 'simulation should not open a separate agent editor');
   if (shots) { await ai.waitForTimeout(400); await ai.screenshot({ path: shots + '/agent-simulator.png' }); }
   await sim.getByRole('button', { name: 'Set up voice', exact: true }).click();
@@ -404,13 +417,13 @@ try {
   await ai.getByRole('combobox', { name: 'Takes calls' }).click();
   await ai.getByRole('option', { name: /Inbound/ }).click();
   await ai.getByRole('button', { name: 'Save voice profile' }).click();
-  await ai.getByText('Voice profile saved. New calls and simulations use it.').waitFor();
+  await ai.locator('.toast-list').getByText('Voice profile saved. New calls and simulations use it.').waitFor();
   await voiceAdapter.getByRole('button', { name: 'Close panel' }).click();
   await ai.getByRole('tab', { name: /^Logs/ }).click();
   await ai.getByRole('button', { name: 'Simulate' }).click();
   const unifiedSim = ai.getByRole('dialog', { name: /LiveKit simulation/ });
   assert.equal(await unifiedSim.getByRole('tab').count(), 0, 'chat and voice share one conversation surface');
-  await unifiedSim.getByRole('button', { name: 'Talk to agent' }).waitFor();
+  await unifiedSim.getByRole('button', { name: /^Call [A-Z]/ }).waitFor();
   const compose = unifiedSim.getByLabel('Your reply');
   await unifiedSim.locator('.sim-compose textarea:not(:disabled)').waitFor();
   const composeBox = await unifiedSim.locator('.side-panel-foot').boundingBox();
@@ -423,15 +436,16 @@ try {
   await unifiedSim.getByRole('button', { name: 'Send' }).click();
   const transcript = unifiedSim.getByRole('list', { name: 'Conversation transcript' });
   await transcript.locator('li').nth(0).waitFor();
-  const writingBubble = transcript.locator('li.sim-writing .chat-bubble');
+  const writingBubble = transcript.locator('.sim-writing .chat-bubble');
   await writingBubble.waitFor();
   const firstPart = await writingBubble.innerText();
   await ai.waitForTimeout(45);
   assert.ok((await writingBubble.innerText()).length > firstPart.length, 'the reply should grow while streaming');
   await transcript.locator('li').nth(1).waitFor();
   await writingBubble.waitFor({ state: 'hidden' });
-  const callerBubble = await transcript.locator('li').nth(0).boundingBox();
-  const agentBubble = await transcript.locator('li').nth(1).boundingBox();
+  // The thread groups messages by sender (web/ChatThread.vue): the caller's group is "mine", the agent's "theirs".
+  const callerBubble = await transcript.locator('li.mine .chat-bubble').first().boundingBox();
+  const agentBubble = await transcript.locator('li.theirs .chat-bubble').first().boundingBox();
   assert.ok(agentBubble && callerBubble && callerBubble.x > agentBubble.x, 'agent bubbles should be left and caller bubbles right');
   if (shots) { await ai.waitForTimeout(300); await ai.screenshot({ path: shots + '/agent-simulator-response.png' }); }
   // A call starts only from the green phone: after a call, closing and reopening the drawer must not dial again.
@@ -441,14 +455,14 @@ try {
   // Counted here but stopped in the browser, so it uses none of the person's daily test calls the API tests rely on.
   const callRoute = /\/voice\/(test|simulate)$/;
   await ai.route(callRoute, (route) => route.request().method() === 'POST' ? route.abort() : route.continue());
-  await unifiedSim.getByRole('button', { name: 'Talk to agent' }).click();
+  await unifiedSim.getByRole('button', { name: /^Call [A-Z]/ }).click();
   await ai.waitForTimeout(800);
   assert.equal(callStarts, 1, 'the green phone starts one call');
-  if (await unifiedSim.getByRole('button', { name: 'Hang up' }).count()) await unifiedSim.getByRole('button', { name: 'Hang up' }).click();
+  if (await unifiedSim.getByRole('button', { name: 'End call' }).count()) await unifiedSim.getByRole('button', { name: 'End call' }).click();
   await unifiedSim.getByRole('button', { name: 'Close panel' }).click();
   await unifiedSim.waitFor({ state: 'hidden' });
   await ai.getByRole('button', { name: 'Simulate' }).click();
-  await unifiedSim.getByRole('button', { name: /Talk to agent|Call again/ }).waitFor();
+  await unifiedSim.getByRole('button', { name: /^Call ([A-Z]|again$)/ }).waitFor();
   await ai.waitForTimeout(1000);
   assert.equal(callStarts, 1, 'reopening the simulator must not start a call');
   ai.off('request', countStarts);
@@ -506,12 +520,11 @@ try {
     return button instanceof HTMLButtonElement && button.disabled && button.textContent?.trim() === 'Save changes';
   });
   await ai.getByRole('textbox', { name: 'System prompt' }).fill('Unsaved browser-check text');
-  const discardPrompt = ai.waitForEvent('dialog');
-  const discardClick = ai.getByRole('button', { name: 'Discard', exact: true }).click();
-  const discardDialog = await discardPrompt;
-  assert.match(discardDialog.message(), /Discard unsaved agent changes/);
-  await discardDialog.accept();
-  await discardClick;
+  // The in-app confirm dialog (web/ConfirmDialog.vue) asks instead of window.confirm.
+  await ai.getByRole('button', { name: 'Discard', exact: true }).click();
+  const discardDialog = ai.getByRole('alertdialog', { name: 'Discard unsaved agent changes?' });
+  await discardDialog.getByRole('button', { name: 'Discard', exact: true }).click();
+  await discardDialog.waitFor({ state: 'detached' });
   assert.equal(await instructions.inputValue(), originalInstructions);
   await ai.reload();
   await ai.getByLabel('Nickname').waitFor();
@@ -561,9 +574,9 @@ try {
   await campaignSim.getByText('Campaign analyst').waitFor();
   await campaignSim.getByRole('button', { name: 'Simulate' }).click();
   await ai.getByRole('dialog', { name: /simulation/ }).waitFor();
-  assert.equal(await ai.getByRole('button', { name: /^(Talk to agent|Call again)$/ }).count(), 1, 'the simulator offers chat and voice');
+  assert.equal(await ai.getByRole('button', { name: /^Call ([A-Z].*|again)$/ }).count(), 1, 'the simulator offers chat and voice');
   // "View prompt" shows the one compiled prompt the agent gets for this campaign.
-  await ai.getByRole('button', { name: 'View prompt' }).click();
+  await ai.getByRole('button', { name: 'Prompt', exact: true }).click();
   await ai.locator('.sim-prompt-text').waitFor();
   assert.match(await ai.locator('.sim-prompt-text').innerText(), /After-hours tech line/);
   await ai.getByRole('button', { name: 'Conversation' }).click();
@@ -608,49 +621,49 @@ try {
   const chatDrawer = await list.boundingBox();
   assert.ok(chatDrawer && Math.round(chatDrawer.x + chatDrawer.width) === 1440 && chatDrawer.y === 0 && chatDrawer.height === 900, 'contact list is a right drawer');
   await list.getByLabel('Search people').fill('quality');
-  await list.getByRole('button', { name: /ns-quality/ }).waitFor();
-  assert.equal(await list.getByRole('button', { name: /ns-agent/ }).count(), 0);
-  await list.getByLabel('Search people').fill('ns-agent');
+  await list.getByRole('button', { name: /Quinn Alvarez/ }).waitFor();
+  assert.equal(await list.getByRole('button', { name: /Sam Okafor/ }).count(), 0);
+  await list.getByLabel('Search people').fill('Sam');
   if (process.env.CHECK_CHAT_SHOTS) {
     await list.getByLabel('Search people').fill('');
     await chatter.screenshot({ path: process.env.CHECK_CHAT_SHOTS + '/chat-list.png' });
-    await list.getByLabel('Search people').fill('ns-agent');
+    await list.getByLabel('Search people').fill('Sam');
   }
-  await list.getByRole('button', { name: /ns-agent/ }).click();
+  await list.getByRole('button', { name: /Sam Okafor/ }).click();
   await list.waitFor({ state: 'detached' });
-  const chatWindow = chatter.getByRole('region', { name: 'ns-agent' });
+  const chatWindow = chatter.getByRole('region', { name: 'Sam Okafor' });
   await chatWindow.getByText('Only the two of you can read this chat.').waitFor();
-  await chatWindow.getByLabel('Message ns-agent').fill('Can you take the 3pm callback?');
-  await chatWindow.getByLabel('Message ns-agent').press('Enter');
+  await chatWindow.getByLabel('Message Sam Okafor').fill('Can you take the 3pm callback?');
+  await chatWindow.getByLabel('Message Sam Okafor').press('Enter');
   await chatWindow.locator('.chat-bubble', { hasText: 'Can you take the 3pm callback?' }).waitFor();
   if (process.env.CHECK_CHAT_SHOTS) {
-    await chatWindow.getByLabel('Message ns-agent').fill('Thanks! Also, the Q4 list is ready.');
-    await chatWindow.getByLabel('Message ns-agent').press('Enter');
+    await chatWindow.getByLabel('Message Sam Okafor').fill('Thanks! Also, the Q4 list is ready.');
+    await chatWindow.getByLabel('Message Sam Okafor').press('Enter');
     await chatWindow.locator('.chat-bubble', { hasText: 'Q4 list' }).waitFor();
     await chatter.screenshot({ path: process.env.CHECK_CHAT_SHOTS + '/chat-window.png' });
   }
   const box = await chatWindow.boundingBox();
   assert.ok(box && box.x + box.width <= 1440 - 20 && box.y + box.height >= 899, 'window docked at the bottom right');
   await chatWindow.getByRole('button', { name: 'Minimize', exact: true }).click();
-  assert.equal(await chatWindow.getByLabel('Message ns-agent').count(), 0);
-  await chatWindow.getByRole('button', { name: 'Expand chat with ns-agent' }).click();
-  await chatWindow.getByLabel('Message ns-agent').waitFor();
-  await chatWindow.getByRole('button', { name: 'Close chat with ns-agent' }).click();
+  assert.equal(await chatWindow.getByLabel('Message Sam Okafor').count(), 0);
+  await chatWindow.getByRole('button', { name: 'Expand chat with Sam Okafor' }).click();
+  await chatWindow.getByLabel('Message Sam Okafor').waitFor();
+  await chatWindow.getByRole('button', { name: 'Close chat with Sam Okafor' }).click();
   await chatter.locator('.chat-window').waitFor({ state: 'detached' });
   // A long chat opens on its newest message with the composer pinned at the bottom of the window.
   await chatter.evaluate(async (path) => {
     for (let i = 0; i < 25; i++) await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dashboard-action': '1' }, body: JSON.stringify({ body: 'Backlog note ' + i }) });
   }, '/api/tenants/' + chatter.url().split('/')[4] + '/messages/ns-agent');
   await chatter.getByRole('button', { name: /^Chats/ }).click();
-  await chatter.getByRole('dialog', { name: 'Chats', exact: true }).getByRole('button', { name: /ns-agent/ }).click();
+  await chatter.getByRole('dialog', { name: 'Chats', exact: true }).getByRole('button', { name: /Sam Okafor/ }).click();
   await chatter.locator('.chat-bubble', { hasText: 'Backlog note 24' }).waitFor();
   await chatter.waitForFunction(() => { const b = document.querySelector('.chat-window-body')!; return b.scrollHeight - b.scrollTop - b.clientHeight < 2; });
   const pinned = await chatter.evaluate(() => [document.querySelector('.chat-compose')!.getBoundingClientRect().bottom, innerHeight]);
   assert.equal(Math.round(pinned[0]!), pinned[1], 'composer sits at the bottom of the window');
-  await chatter.getByRole('button', { name: 'Close chat with ns-agent' }).click();
+  await chatter.getByRole('button', { name: 'Close chat with Sam Okafor' }).click();
   // The full-page view still works for direct links.
   await chatter.goto(chatter.url().replace(/\/command$/, '/messages/ns-agent'));
-  await chatter.locator('.dm-bubble', { hasText: 'Backlog note 24' }).waitFor();
+  await chatter.locator('.dm-log .chat-bubble', { hasText: 'Backlog note 24' }).waitFor();
   // The page itself does not scroll: the list of messages does, and the composer stays in view.
   await chatter.waitForFunction(() => { const l = document.querySelector('.dm-log')!; return l.scrollHeight - l.scrollTop - l.clientHeight < 2; });
   assert.ok(await chatter.evaluate(() => { const stage = document.querySelector('.stage')!; return stage.scrollHeight <= stage.clientHeight + 1; }), 'Messages page fits the screen');
@@ -661,8 +674,8 @@ try {
   await login(reader, 'ns-agent');
   await reader.getByRole('heading', { name: 'Command Center' }).waitFor();
   await reader.getByRole('button', { name: /^Chats, \d+ unread$/ }).click();
-  await reader.getByRole('dialog', { name: 'Chats', exact: true }).getByRole('button', { name: /ns-manager.*unread/ }).click();
-  const phoneWindow = reader.getByRole('region', { name: 'ns-manager' });
+  await reader.getByRole('dialog', { name: 'Chats', exact: true }).getByRole('button', { name: /Nate Mercer.*unread/ }).click();
+  const phoneWindow = reader.getByRole('region', { name: 'Nate Mercer' });
   await phoneWindow.locator('.chat-bubble', { hasText: 'Can you take the 3pm callback?' }).waitFor();
   const phoneBox = await phoneWindow.boundingBox();
   assert.ok(phoneBox && phoneBox.width === 390 && phoneBox.height >= 840, 'chat fills the phone screen');
@@ -771,16 +784,47 @@ try {
   await recordsPage.getByRole('heading', { name: 'Call records', level: 1 }).waitFor();
   assert.match(recordsPage.url(), /\/call-records$/);
   await recordsPage.locator('.records-table tbody tr').first().waitFor();
-  await recordsPage.getByRole('group', { name: 'Period' }).getByRole('button', { name: '30 days' }).click();
+  // Period is a chip select (web/UiSelect.vue), not a button group.
+  await recordsPage.getByRole('combobox', { name: 'Period' }).click();
+  await recordsPage.getByRole('option', { name: '30 days' }).click();
   await recordsPage.waitForURL(/\/call-records\?range=30d$/);
   await recordsPage.reload();
   await recordsPage.getByRole('heading', { name: 'Call records', level: 1 }).waitFor();
-  assert.equal(await recordsPage.getByRole('group', { name: 'Period' }).getByRole('button', { name: '30 days' }).getAttribute('aria-pressed'), 'true');
+  assert.match(await recordsPage.getByRole('combobox', { name: 'Period' }).innerText(), /30 days/);
   await recordsPage.getByRole('link', { name: 'Export CSV' }).waitFor();
   await recordsDesk.close();
+
+  // Self-serve sign-up (server/accounts.ts): a Basic trial, the email link (from the Resend stand-in), one click to
+  // confirm, and the new workspace opens on its trial.
+  const trialDesk = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const trial = await trialDesk.newPage();
+  trial.on('pageerror', (error) => failures.push(error.message));
+  const ownerEmail = `browser.${Date.now()}@example.test`;
+  await trial.goto(origin + '/signup?plan=basic');
+  await trial.getByRole('heading', { name: 'Start your 14-day free trial' }).waitFor();
+  await trial.getByLabel('Full name').fill('Avery Lindqvist');
+  await trial.getByLabel('Work email').fill(ownerEmail);
+  await trial.getByLabel('Company').fill('Lindqvist Care');
+  await trial.getByRole('combobox', { name: 'Team size' }).click();
+  await trial.getByRole('option', { name: '1–10 seats' }).click();
+  await trial.getByLabel('Password').fill('browser check passphrase');
+  await trial.getByLabel(/I agree/).check();
+  await trial.getByRole('button', { name: 'Start free trial' }).click();
+  await trial.getByRole('heading', { name: 'Check your email' }).waitFor();
+  const outbox = await (await fetch((process.env.MOCK_ANTHROPIC_URL ?? 'http://127.0.0.1:4181') + '/email-log')).json() as { to: string[]; text: string }[];
+  const verifyLink = /https?:\/\/\S+\/verify#token=[\w-]{43}/.exec(outbox.filter((item) => item.to.includes(ownerEmail)).at(-1)?.text ?? '')?.[0];
+  assert.ok(verifyLink, 'the sign-up sent a verification link');
+  await trial.goto(verifyLink);
+  await trial.getByRole('heading', { name: 'Confirm your email' }).waitFor();
+  assert.equal(new URL(trial.url()).hash, '', 'the token leaves the address bar');
+  await trial.getByRole('button', { name: 'Open my workspace' }).click();
+  await trial.getByRole('heading', { name: 'Command Center' }).waitFor();
+  assert.match(trial.url(), /\/workspaces\/[0-9a-f-]{36}\/command$/);
+  await trial.getByText('Trial · 14 days left').waitFor();
+  await trialDesk.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the AI Layer page by role, chat list and chat windows on desktop and phone, Integrations tabs, Quality drawer waveform clips, and sign-out.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the AI Layer page by role, chat list and chat windows on desktop and phone, Integrations tabs, Quality drawer waveform clips, sign-out, and self-serve sign-up into a trial workspace.');
 } finally {
   await browser.close();
 }

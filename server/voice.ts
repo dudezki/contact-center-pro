@@ -177,7 +177,7 @@ async function openBrowserSession(db: Client, tenant: string, actor: Actor, valu
   await enterControl(db);
   await audit(db, actor.id, tenant, audited, correlation, session.id);
   const voiceToken = signToken({ kind: 'start', tenant, session: session.id, exp: Date.now() + startTtl });
-  const grant = await browserGrant(access, session.room, `tester-${session.id}`, actor.subject, voiceToken);
+  const grant = await browserGrant(access, session.room, `tester-${session.id}`, actor.name, voiceToken);
   return { sessionId: session.id as string, room: session.room as string, ...grant };
 }
 
@@ -212,7 +212,7 @@ export async function bargeAudio(db: Client, tenant: string, actor: Actor, id: s
   await enterControl(db);
   const access = await backendAccess(db, tenant, settings.backend, settings.agentName);
   await audit(db, actor.id, tenant, 'call.barge.audio', correlation, id);
-  return { ...await bargeGrant(access, session.room, `barge-${actor.id}`, actor.subject), isolateMic: session.brain === 'vapi' };
+  return { ...await bargeGrant(access, session.room, `barge-${actor.id}`, actor.name), isolateMic: session.brain === 'vapi' };
 }
 
 // ---- Outbound test call to a phone ------------------------------------------------------------------------------
@@ -648,6 +648,12 @@ export async function workerStart(body: Record<string, unknown>, scope: string |
       tenant = found!.tenant;
       if (scope && tenant !== scope) reject(404, 'number_not_assigned');
       await enterTenant(db, tenant);
+      // The campaign's status decides: only a running campaign takes real calls. Paused, draft and completed ones
+      // are refused (the provider ends the call), so nothing answers for a campaign someone stopped.
+      if (found!.campaign) {
+        const { rows: [campaign] } = await db.query('SELECT status FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, found!.campaign]);
+        if (campaign?.status !== 'active') reject(409, 'campaign_not_running');
+      }
       // A number with no campaign needs a Gatekeeper to answer it.
       const gatekeeper = found!.campaign ? null : await resolveAgent(db, tenant, 'inbound', null, null);
       if (!found!.campaign && !gatekeeper) reject(404, 'number_not_assigned');

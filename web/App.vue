@@ -1,12 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import SignIn from './SignIn.vue';
+import Home from './Home.vue';
+import Signup from './Signup.vue';
+import AccountFlow from './AccountFlow.vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import CommandCenter from './CommandCenter.vue';
 import AssistantDock from './AssistantDock.vue';
 import ThemeToggle from './ThemeToggle.vue';
 import UserMenu from './UserMenu.vue';
+import Toasts from './Toasts.vue';
+import ConfirmDialog from './ConfirmDialog.vue';
+import { clearToasts, toast } from './toasts';
+import { confirmAction, confirmDiscard } from './confirm';
 import { assistant, resetAssistant } from './assistant';
 import BargePanel from './BargePanel.vue';
 import QuickDetails, { type QuickTarget } from './QuickDetails.vue';
@@ -34,6 +41,12 @@ import CommandSearch, { type SearchPage } from './CommandSearch.vue';
 import { initials as personInitials, tone as personTone } from './chat';
 import { campaignChannels, type CampaignChannel } from './campaign-channels';
 import CampaignHead from './CampaignHead.vue';
+import AgentSimulator from './AgentSimulator.vue';
+import StaffAvatars from './StaffAvatars.vue';
+import AgentAvatar from './AgentAvatar.vue';
+import LiveIndicator from './LiveIndicator.vue';
+import RowMenu, { type RowAction } from './RowMenu.vue';
+import { filterCounts, isLive as campaignIsLive, listFilters, liveChip, liveSummary, toggleAction, visibleRows, type ListFilter } from './campaign-live';
 import CampaignTeam from './CampaignTeam.vue';
 import { integrationTabs, isIntegrationTab, type IntegrationTab } from './integrationTabs';
 import AiLayer from './AiLayer.vue';
@@ -57,9 +70,14 @@ const workspaces = ref<Workspace[]>([]);
 const current = ref<Context>();
 const section = ref('');
 const workspaceId = ref('');
-const view = ref<'loading'|'login'|'select'|'workspace'|'platform'|'error'>('loading');
+const view = ref<'loading'|'home'|'signup'|'account'|'login'|'select'|'workspace'|'platform'|'error'>('loading');
+const signupPlan = ref('basic');
+// Email links and password recovery (web/AccountFlow.vue), public like the sign-up page.
+const accountPages = { '/verify': 'verify', '/forgot-password': 'forgot', '/reset-password': 'reset' } as const;
+const accountMode = ref<(typeof accountPages)[keyof typeof accountPages]>('verify');
+// Set when the open workspace refused because its self-serve trial ended (server/policy.ts).
+const trialEnded = ref(false);
 const error = ref('');
-const notice = ref('');
 const busy = ref(false);
 const counts = ref<Count[]>([]);
 const queues = ref<{ name: string; count: number }[]>([]);
@@ -132,7 +150,6 @@ const blankContact = () => ({ name: '', phone: '', email: '', company: '', title
 const contactForm = ref(blankContact());
 const listForm = ref({ name: '', picked: [] as string[] });
 const scoring = ref<Reviewable>();
-const scoreProblem = ref('');
 const now = ref(Date.now());
 let clockOffset = 0;
 const grantForm = ref({ user: '', role: 'provisioner', active: true });
@@ -158,6 +175,9 @@ const bootstrapId = ref('');
 const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'], calls: ['calls', 'call-records'] };
 const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'members', 'general', 'integrations', 'system-logs'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
+// Whole days left in a self-serve trial, counting today; null for a workspace that is not on a trial.
+const trialDays = computed(() => current.value?.trialEndsAt
+  ? Math.max(1, Math.ceil((Date.parse(current.value.trialEndsAt) - Date.now()) / 86_400_000)) : null);
 const sections = computed(() => [
   // The AI Layer is on every plan: everyone sees the agents they may use, and admins set them up.
   ...(current.value?.modules.includes('overview') ? ['command', 'agents'] : []),
@@ -231,10 +251,10 @@ const describe = (reason: unknown) => reason instanceof ApiError ? reason.messag
 function resetContent() {
   bargeOpen.value = ''; quick.value = undefined; edit.value = undefined; enriching.value = undefined; crumb.value = '';
   counts.value = []; queues.value = []; records.value = []; reports.value = []; members.value = [];
-  floor.value = undefined; board.value = undefined; creating.value = false; detail.value = undefined; campaignTab.value = 'overview';
+  floor.value = undefined; board.value = undefined; creating.value = false; detail.value = undefined; listSim.value = undefined; campaignTab.value = 'overview';
   newTeam.value = { open: false, name: '', memberIds: [] }; contactPick.value = []; addTarget.value = '';
   people.value = []; prospectLists.value = []; prospects.value = []; leadRows.value = []; crmCanManage.value = false;
-  crmSearch.value = ''; segmentFilter.value = 'all'; contactOwner.value = ''; contactLead.value = ''; contactCalling.value = ''; contactPage.value = 1; leadFilter.value = 'open'; listForm.value = { name: '', picked: [] }; evaluations.value = []; reviewables.value = []; team.value = []; scoring.value = undefined; scoreProblem.value = '';
+  crmSearch.value = ''; segmentFilter.value = 'all'; contactOwner.value = ''; contactLead.value = ''; contactCalling.value = ''; contactPage.value = 1; leadFilter.value = 'open'; listForm.value = { name: '', picked: [] }; evaluations.value = []; reviewables.value = []; resetQualityFilters(); qualityTab.value = ''; team.value = []; scoring.value = undefined;
   invitationToken.value = ''; bootstrapId.value = ''; memberForm.value = { invitee: '', role: 'agent' };
   filter.value = 'all';
 }
@@ -295,7 +315,7 @@ async function loadSection(controller: AbortController) {
       }
       const one = itemId.value ? await api<CampaignDetail>(path('campaigns/' + itemId.value), 'GET', {}, signal) : undefined;
       if (!signal.aborted) {
-        board.value = data; clockOffset = 0; detail.value = one;
+        board.value = data; clockOffset = Date.parse(data.serverTime) - Date.now(); detail.value = one;
         if (one && !dirty.value) teamForm.value = { managerId: one.campaign.managerId, agentIds: one.agents.map((agent) => agent.id), teamIds: [...one.teams] };
       }
       // Adding contacts picks people from the CRM.
@@ -327,10 +347,32 @@ async function loadSection(controller: AbortController) {
 
 async function route(moveFocus = false) {
   const previous = view.value;
+  // The sign-up page is public and needs no session, so it opens without asking the API (web/Signup.vue).
+  if (location.pathname === '/signup') {
+    pending.value?.abort();
+    signupPlan.value = new URLSearchParams(location.search).get('plan') ?? 'basic';
+    lastRoute = location.pathname + location.search;
+    error.value = '';
+    view.value = 'signup';
+    scrollTo(0, 0);
+    return;
+  }
+  const accountPage = accountPages[location.pathname as keyof typeof accountPages];
+  if (accountPage) {
+    pending.value?.abort();
+    accountMode.value = accountPage;
+    lastRoute = location.pathname;
+    error.value = '';
+    view.value = 'account';
+    scrollTo(0, 0);
+    return;
+  }
+  trialEnded.value = false;
   // The AI Layer moved from /ai to /agents (agent profiles at /agents/:slug); old links land on the new address.
   const moved = /^(\/workspaces\/[a-f\d-]{36})\/ai(\/[a-z\d-]{1,100})?$/i.exec(location.pathname);
   if (moved) history.replaceState(history.state, '', `${moved[1]}/agents${moved[2] ?? ''}${location.search}`);
-  const routePath = location.pathname;
+  // /login is the sign-in form for visitors; with a session it behaves like the bare address and opens the app.
+  const routePath = location.pathname === '/login' ? '/' : location.pathname;
   const match = /^\/workspaces\/([a-f\d-]{36})(?:\/([a-z]+(?:-[a-z]+)*)(?:\/([a-z\d-]{1,100}))?)?$/i.exec(routePath);
   // Moving between pages of the open workspace keeps the shell (sidebar and top bar) mounted; only the
   // content area changes. The workspace context is still re-read, so plan and role changes apply.
@@ -340,7 +382,7 @@ async function route(moveFocus = false) {
   pending.value = controller;
   if (!soft) current.value = undefined;
   loadingSection.value = false;
-  error.value = ''; notice.value = ''; resetContent();
+  error.value = ''; resetContent();
   // Platform pages keep their shell too, so only the content changes between them.
   const platformSoft = previous === 'platform' && /^\/platform(?:\/[a-z]+)?$/.test(routePath);
   if (!soft && !platformSoft) view.value = 'loading';
@@ -372,6 +414,7 @@ async function route(moveFocus = false) {
     ]);
     if (signal.aborted) return;
     person.value = identity; workspaces.value = memberships;
+    if (location.pathname === '/login') { history.replaceState(null,'','/'); lastRoute = '/'; }
     const platformMatch = /^\/platform(?:\/([a-z]+))?$/.exec(routePath);
     // Sign-in and the bare address open a Command Center: the remembered or first available workspace's,
     // or the platform's for staff who belong to no workspace. ?choose=1 still shows the workspace list.
@@ -436,8 +479,11 @@ async function route(moveFocus = false) {
     if (!controller.signal.aborted) {
       view.value = 'error';
       showError(reason);
+      trialEnded.value = reason instanceof ApiError && reason.code === 'trial_ended';
       // A missing session on first load or right after sign-out is the normal signed-out state, not an expiry.
-      if (reason instanceof ApiError && reason.status === 401 && (signingOut || previous === 'loading' || previous === 'login')) error.value = '';
+      if (reason instanceof ApiError && reason.status === 401 && (signingOut || previous === 'loading' || previous === 'login' || previous === 'home' || previous === 'signup' || previous === 'account')) error.value = '';
+      // Signed-out visitors at the bare address see the public home page; every other address asks them to sign in.
+      if (reason instanceof ApiError && reason.status === 401 && location.pathname === '/') { view.value = 'home'; error.value = ''; }
     }
   } finally {
     signingOut = false;
@@ -449,13 +495,13 @@ async function route(moveFocus = false) {
   }
 }
 
-function canLeave() {
-  return !dirty.value || window.confirm('Discard unsaved changes?');
+async function canLeave() {
+  return !dirty.value || await confirmDiscard();
 }
 
-function navigate(destination: string) {
+async function navigate(destination: string) {
   closeDrawer(false);
-  if (!canLeave()) return;
+  if (!(await canLeave())) return;
   history.pushState(null,'',destination);
   void route(true);
 }
@@ -475,9 +521,14 @@ function showChats() {
 async function run(work: () => Promise<void>) {
   if (busy.value) return;
   const controller = pending.value;
-  busy.value = true; error.value = ''; notice.value = '';
+  busy.value = true; error.value = '';
   try { await work(); }
-  catch (reason) { if (controller === pending.value) showError(reason); }
+  catch (reason) {
+    if (controller !== pending.value) return;
+    // Action feedback is a toast. Sign-in mistakes stay on the sign-in form, and an expired session goes back to it.
+    if (view.value === 'login' || (reason instanceof ApiError && reason.status === 401)) showError(reason);
+    else toast.error(describe(reason));
+  }
   finally { busy.value = false; }
 }
 
@@ -492,14 +543,15 @@ async function login() {
 
 async function logout() {
   await run(async () => {
-    if (!canLeave()) return;
+    if (!(await canLeave())) return;
     await api('/api/sign-out','POST');
+    clearToasts();
     showPlanAgain();
     signingOut = true;
     resetAssistant();
     exportRequests.clear();
     dirty.value = false;
-    navigate('/');
+    navigate('/login');
   });
 }
 
@@ -515,7 +567,7 @@ async function saveStatus(status: string, record: Conversation) {
   const controller = pending.value;
   await run(async () => {
     const result = await api<Conversation>(path('conversations/' + record.id),'PATCH',{ status });
-    if (controller === pending.value) { record.status = result.status; notice.value = 'Conversation updated.'; }
+    if (controller === pending.value) { record.status = result.status; toast.success('Conversation updated.'); }
   });
 }
 
@@ -524,7 +576,7 @@ async function saveAssignment(value: string, record: Conversation) {
   const assignedUserId = value || null;
   await run(async () => {
     const result = await api<Conversation>(path('conversations/' + record.id),'PATCH',{ assignedUserId });
-    if (controller === pending.value) { record.assignedUserId = result.assignedUserId; notice.value = 'Assignment updated.'; }
+    if (controller === pending.value) { record.assignedUserId = result.assignedUserId; toast.success('Assignment updated.'); }
   });
 }
 
@@ -538,7 +590,7 @@ async function requestExport() {
     exportRequests.delete(tenant);
     if (controller && controller === pending.value) {
       await loadSection(controller);
-      notice.value = 'Report queued. Refresh to check when it is ready.';
+      toast.success('Report queued. Refresh to check when it is ready.');
     }
   });
 }
@@ -552,7 +604,7 @@ async function issueInvite(bootstrap: boolean) {
       invitationToken.value = result.token;
       if (bootstrap) bootstrapId.value = result.id;
       dirty.value = false;
-      notice.value = 'Invitation created. Share the token with the intended demo account.';
+      toast.success('Invitation created. Share the token with the intended demo account.');
     }
   });
 }
@@ -567,7 +619,7 @@ async function createTenant() {
     if (controller === pending.value) {
       bootstrapForm.value.tenant = result.id;
       dirty.value = false;
-      notice.value = 'Workspace created. Invite its administrator.';
+      toast.success('Workspace created. Invite its administrator.');
     }
   });
 }
@@ -579,7 +631,7 @@ async function changeSubscription(item: Catalog, form: Event) {
     await api(`/api/platform/tenants/${item.id}/subscription`,'PUT',
       { plan: data.get('plan'), status: data.get('status'), revision: item.revision });
     const response = await api<Catalog[]>('/api/platform/tenants');
-    if (controller === pending.value) { dirty.value = false; catalog.value = response; notice.value = 'Subscription updated.'; }
+    if (controller === pending.value) { dirty.value = false; catalog.value = response; toast.success('Subscription updated.'); }
   });
 }
 
@@ -590,18 +642,24 @@ async function saveSettings() {
     if (controller === pending.value) {
       dirty.value = false;
       await route();
-      notice.value = 'Workspace name saved.';
+      toast.success('Workspace name saved.');
     }
   });
 }
 
 async function changeMember(member: Member, event: Event) {
   const values = new FormData(event.target as HTMLFormElement);
+  const active = values.get('active') === 'on';
+  // Deactivating someone signs them out of this workspace: they type their sign-in name to confirm.
+  if (member.active && !active && !(await confirmAction({ title: `Remove ${member.name} from this workspace?`,
+    body: 'They lose access right away and their seat is freed. Their history stays. You can turn them back on later.',
+    confirmLabel: 'Remove access', danger: true, typeToConfirm: member.subject }))) return;
   const controller = pending.value;
   await run(async () => {
-    await api(path('members/' + member.id),'PATCH',{ role: values.get('role'), active: values.get('active') === 'on' });
+    await api(path('members/' + member.id),'PATCH',{ role: values.get('role'), active });
     if (controller && controller === pending.value) {
       dirty.value = false;
+      toast.success(member.active && !active ? `${member.name} no longer has access.` : `${member.name}’s access saved.`);
       if (member.id === person.value?.id) await route(true);
       else await loadSection(controller);
     }
@@ -614,7 +672,7 @@ async function cancelInvitation() {
   await run(async () => {
     await api(request, 'DELETE');
     if (controller === pending.value) {
-      invitationToken.value = ''; bootstrapId.value = ''; notice.value = 'Invitation canceled.';
+      invitationToken.value = ''; bootstrapId.value = ''; toast.success('Invitation canceled.');
     }
   });
 }
@@ -627,7 +685,7 @@ async function changeGrant() {
       dirty.value = false;
       if (grantForm.value.user === person.value?.subject) { await route(true); return; }
       const result = await api<Grant[]>('/api/platform/grants');
-      if (controller === pending.value) { grants.value = result; notice.value = 'Grant saved.'; }
+      if (controller === pending.value) { grants.value = result; toast.success('Grant saved.'); }
     }
   });
 }
@@ -636,7 +694,7 @@ async function setMyState(state: string) {
   const controller = pending.value;
   await run(async () => {
     await api(path('calls/state'), 'PUT', { state });
-    if (controller && controller === pending.value) { await loadSection(controller); notice.value = `Status set to ${stateLabels[state]}.`; }
+    if (controller && controller === pending.value) { await loadSection(controller); toast.success(`Status set to ${stateLabels[state]}.`); }
   });
 }
 
@@ -684,7 +742,7 @@ async function editSaved(message: string) {
   const controller = pending.value;
   if (profile.value) profileRevision.value++;
   else if (controller) await loadSection(controller);
-  if (controller === pending.value) notice.value = message;
+  if (controller === pending.value) toast.success(message);
 }
 const quickQueue = computed(() => {
   if (quick.value?.kind !== 'queue' || !floor.value) return undefined;
@@ -704,18 +762,17 @@ async function bargeCall(call: { id: string; agent: string | null }, join: boole
     else if (bargeOpen.value === call.id) closeBarge();
     if (controller && controller === pending.value) {
       await loadSection(controller);
-      notice.value = join ? `You joined the call with ${call.agent}.` : 'You left the call.';
+      toast.success(join ? `You joined the call with ${call.agent}.` : 'You left the call.');
     }
   });
 }
 
 function startScoring(item: Reviewable) {
-  scoreProblem.value = '';
   scoring.value = item;
 }
 
-function closeScoring() {
-  if (!busy.value && canLeave()) {
+async function closeScoring() {
+  if (!busy.value && await canLeave()) {
     scoring.value = undefined;
     dirty.value = false;
   }
@@ -725,7 +782,6 @@ async function submitScore(scores: Scores, notes: string, clips: Clip[]) {
   const item = scoring.value;
   const controller = pending.value;
   if (!item) return;
-  scoreProblem.value = '';
   await run(async () => {
     try {
       // Clips are cut in the browser (web/clips.ts) and saved with the scorecard in one request.
@@ -737,13 +793,13 @@ async function submitScore(scores: Scores, notes: string, clips: Clip[]) {
     } catch (reason) {
       if (controller !== pending.value) return;
       if (reason instanceof ApiError && reason.status === 401) showError(reason);
-      else scoreProblem.value = describe(reason);
+      else toast.error(describe(reason));
       return;
     }
     if (controller && controller === pending.value) {
       scoring.value = undefined; dirty.value = false;
       await loadSection(controller);
-      notice.value = `Scorecard saved for ${item.agent}.`;
+      toast.success(`Scorecard saved for ${item.agent}.`);
     }
   });
 }
@@ -786,7 +842,7 @@ async function crmAction(action: () => Promise<string>) {
   const controller = pending.value;
   await run(async () => {
     const message = await action();
-    if (controller && controller === pending.value) { await loadSection(controller); notice.value = message; }
+    if (controller && controller === pending.value) { await loadSection(controller); toast.success(message); }
   });
 }
 const createContact = () => crmAction(async () => {
@@ -834,8 +890,8 @@ const saveTeam = () => crmAction(async () => {
   return 'Campaign staffing saved.';
 });
 // Switching tabs drops an unsaved setup or staffing form, so ask first.
-function openCampaignTab(tab: typeof campaignTab.value) {
-  if (tab === campaignTab.value || !canLeave()) return;
+async function openCampaignTab(tab: typeof campaignTab.value) {
+  if (tab === campaignTab.value || !(await canLeave())) return;
   dirty.value = false;
   if (detail.value) teamForm.value = { managerId: detail.value.campaign.managerId, agentIds: detail.value.agents.map((agent) => agent.id), teamIds: [...detail.value.teams] };
   campaignTab.value = tab;
@@ -872,13 +928,77 @@ const addContactsTo = (campaignId: string, personIds: string[], name: string) =>
 
 // Campaigns
 const campaignStatus: Record<Campaign['status'], string> = { draft: 'Draft', active: 'Running', paused: 'Paused', completed: 'Completed' };
-const nextStatus: Record<Campaign['status'], Campaign['status'][]> = { draft: ['active', 'completed'], active: ['paused', 'completed'], paused: ['active', 'completed'], completed: [] };
 const modeLabels = {
   inbound: { ai: 'AI agents answer', human: 'Human agents answer', blended: 'AI and human agents answer' },
   outbound: { ai: 'AI dialer', human: 'Human agents dial', blended: 'Humans first, AI overflow' }
 } as const;
 const inboundCampaigns = computed(() => board.value?.campaigns.filter((item) => item.direction === 'inbound') ?? []);
 const outboundCampaigns = computed(() => board.value?.campaigns.filter((item) => item.direction === 'outbound') ?? []);
+// The Inbound and Outbound lists: a segmented filter with counts, a search, and the live state of each row
+// (web/campaign-live.ts). Timers tick every second from the server's clock; rows change with live updates or the
+// five-second refresh.
+const campaignFilter = ref<ListFilter>('all');
+const campaignSearch = ref('');
+watch(campaignView, () => { campaignFilter.value = 'all'; campaignSearch.value = ''; });
+const listCampaigns = computed(() => campaignView.value === 'inbound' ? inboundCampaigns.value : outboundCampaigns.value);
+const campaignCounts = computed(() => filterCounts(listCampaigns.value));
+const shownCampaigns = computed(() => visibleRows(listCampaigns.value, campaignFilter.value, campaignSearch.value));
+const serverNow = () => now.value + clockOffset;
+const liveCalls = computed(() => liveSummary(listCampaigns.value, campaignView.value === 'outbound' ? 'outbound' : 'inbound', serverNow()));
+const staffNames = (item: Campaign) => [...item.agentNames, ...item.teams];
+// "Simulate" in a list row opens the simulator drawer over the list (the campaign's page is not opened). It needs the
+// campaign's voice setup, so the campaign is read first; a late answer after a workspace switch is dropped.
+const listSim = ref<{ detail: CampaignDetail; open: boolean }>();
+const listSimAgent = computed(() => {
+  const voice = listSim.value?.detail.voice;
+  const agent = voice && listSim.value!.detail.campaign.agentMode !== 'human' ? speakingAgent(voice) : null;
+  if (!agent) return null;
+  const option = voice!.options.find((item) => item.id === agent.id);
+  return { id: agent.id, name: option?.nickname || agent.name, avatar: option?.avatar ?? null };
+});
+async function simulateFromList(item: Campaign) {
+  const tenant = workspaceId.value;
+  try {
+    const one = await api<CampaignDetail>(path('campaigns/' + item.slug));
+    if (tenant !== workspaceId.value) return;
+    if (!one.canEdit || one.campaign.agentMode === 'human' || !speakingAgent(one.voice)) {
+      return toast.info(one.canEdit ? `${item.name} has no AI agent to simulate yet. Pick one on its Setup tab.` : 'You cannot simulate this campaign.');
+    }
+    listSim.value = { detail: one, open: true };
+  } catch (reason) { if (tenant === workspaceId.value) toast.error(describe(reason)); }
+}
+function campaignActions(item: Campaign): RowAction[] {
+  const toggle = toggleAction(item.status);
+  return [
+    { key: 'view', label: 'View', icon: 'view' },
+    ...(item.canEdit && item.agentMode !== 'human' ? [{ key: 'simulate', label: 'Simulate', icon: 'ai' }] : []),
+    ...(item.canEdit && toggle ? [{ key: 'toggle', label: toggle.label, icon: toggle.to === 'paused' ? 'pause' : 'play' }] : []),
+    ...(item.canEdit && item.status !== 'completed' && item.status !== 'draft' ? [{ key: 'complete', label: 'Mark completed', icon: 'stop' }] : []),
+    ...(board.value?.canManage && item.canEdit ? [{ key: 'duplicate', label: 'Duplicate', icon: 'copy' }] : []),
+    ...(item.canEdit ? [{ key: 'archive', label: 'Archive', icon: 'archive', danger: true, disabled: item.status === 'active',
+      hint: item.status === 'active' ? 'Pause or complete it first.' : undefined }] : [])
+  ];
+}
+async function onCampaignAction(item: Campaign, key: string) {
+  if (key === 'view') return navigate(campaignUrl(item.slug));
+  if (key === 'simulate') return simulateFromList(item);
+  if (key === 'toggle') { const toggle = toggleAction(item.status); if (toggle) await setCampaignStatus(item, toggle.to); return; }
+  if (key === 'complete') return completeCampaign(item);
+  const controller = pending.value;
+  if (key === 'duplicate') {
+    await run(async () => {
+      const copy = await api<{ name: string }>(path('campaigns/' + item.id + '/duplicate'), 'POST', {});
+      if (controller && controller === pending.value) { await loadSection(controller); toast.success(`${copy.name} saved as a draft.`); }
+    });
+  } else if (key === 'archive') {
+    if (!(await confirmAction({ title: `Archive ${item.name}?`, body: 'It leaves this list; its calls and results are kept.',
+      confirmLabel: 'Archive', danger: true, typeToConfirm: item.slug }))) return;
+    await run(async () => {
+      await api(path('campaigns/' + item.id + '/archive'), 'POST', {});
+      if (controller && controller === pending.value) { await loadSection(controller); toast.success(`${item.name} archived.`); }
+    });
+  }
+}
 const campaignTotals = computed(() => {
   const list = board.value?.campaigns ?? [];
   const inbound = inboundCampaigns.value, outbound = outboundCampaigns.value;
@@ -930,23 +1050,36 @@ async function createCampaign() {
     if (controller && controller === pending.value) {
       creating.value = false; dirty.value = false;
       await loadSection(controller);
-      notice.value = form.direction === 'inbound'
+      toast.success(form.direction === 'inbound'
         ? `${form.name} saved as a draft. Set it to Running to start taking calls on ${form.number}.`
-        : `${form.name} saved as a draft with ${created.contacts} contacts. Set it to Running to start dialing.`;
+        : `${form.name} saved as a draft with ${created.contacts} contacts. Set it to Running to start dialing.`);
     }
   });
 }
-async function setCampaignStatus(item: Campaign, value: string) {
+// Shared by the list's "⋯" menu and the campaign page's header controls (web/CampaignHead.vue).
+const campaignStatusBusy = ref(false);
+async function setCampaignStatus(item: { id: string; name: string; status: Campaign['status'] }, value: string) {
   const status = value as Campaign['status'];
-  if (status === item.status) return;
+  if (status === item.status || campaignStatusBusy.value) return;
   const controller = pending.value;
-  await run(async () => {
+  campaignStatusBusy.value = true;
+  try { await run(async () => {
     await api(path('campaigns/' + item.id), 'PATCH', { status });
     if (controller && controller === pending.value) {
       await loadSection(controller);
-      notice.value = `${item.name} is now ${campaignStatus[status].toLowerCase()}.`;
+      toast.success(`${item.name} is now ${campaignStatus[status].toLowerCase()}.`);
     }
-  });
+  }); } finally { campaignStatusBusy.value = false; }
+}
+// Mark completed cannot be undone, so it asks to type the campaign's slug first (web/ConfirmDialog.vue).
+async function completeCampaign(item: { id: string; slug: string; name: string; direction: 'inbound' | 'outbound'; status: Campaign['status'] }) {
+  if (await confirmAction({ title: `Mark ${item.name} completed?`, body: `It stops ${item.direction === 'inbound' ? 'taking calls' : 'dialing'} and cannot be restarted.`,
+    confirmLabel: 'Mark completed', danger: true, typeToConfirm: item.slug })) await setCampaignStatus(item, 'completed');
+}
+async function onDetailStatus(to: Campaign['status']) {
+  const item = detail.value?.campaign;
+  if (!item) return;
+  if (to === 'completed') await completeCampaign(item); else await setCampaignStatus(item, to);
 }
 
 // Without live updates the Call dashboard and Campaigns refresh every five seconds while open; durations tick
@@ -1091,6 +1224,46 @@ const scoreAverage = computed(() => evaluations.value.length
 const criterionAverage = (key: typeof criteria[number]) => evaluations.value.length
   ? (evaluations.value.reduce((sum, item) => sum + item[key], 0) / evaluations.value.length).toFixed(1) : '–';
 const band = (score: number | null) => score === null ? '' : score >= 85 ? 'is-closed' : score >= 70 ? 'is-pending' : 'is-open';
+// Quality lists (docs/08-call-center-modules.md): one list header switches between the review queue and the
+// scorecards. Search and chip filters apply to the list shown, paged 25 at a time over rows already loaded. With no
+// tab chosen, evaluators start on the queue while it has work in it.
+const qualityTab = ref<'' | 'queue' | 'scorecards'>('');
+const qualitySearch = ref('');
+const qualityAgent = ref('');
+const qualityQueue = ref('');
+const qualityChannel = ref('');
+const qualityScore = ref('');
+const qualityPage = ref(1);
+const qualityPageSize = 25;
+const canEvaluate = computed(() => !!current.value?.permissions.includes('evaluate'));
+const qualityView = computed(() => qualityTab.value === 'queue' && canEvaluate.value ? 'queue'
+  : qualityTab.value === 'scorecards' ? 'scorecards' : canEvaluate.value && reviewables.value.length ? 'queue' : 'scorecards');
+function resetQualityFilters() { qualitySearch.value = ''; qualityAgent.value = ''; qualityQueue.value = ''; qualityChannel.value = ''; qualityScore.value = ''; }
+const qualityFiltered = computed(() => !!(qualityAgent.value || qualityQueue.value || qualityChannel.value || (qualityView.value === 'scorecards' && qualityScore.value)));
+const qualityMatch = (item: { subject: string; agent: string; queue: string; channel: string }, extra = '') => {
+  const words = qualitySearch.value.trim().toLowerCase();
+  return (!qualityAgent.value || item.agent === qualityAgent.value) && (!qualityQueue.value || item.queue === qualityQueue.value)
+    && (!qualityChannel.value || item.channel === qualityChannel.value)
+    && (!words || `${item.subject} ${item.agent} ${item.queue} ${extra}`.toLowerCase().includes(words));
+};
+const scoreBands: Record<string, (score: number) => boolean> = { good: (score) => score >= 85, fair: (score) => score >= 70 && score < 85, low: (score) => score < 70 };
+const shownReviewables = computed(() => reviewables.value.filter((item) => qualityMatch(item)));
+const shownEvaluations = computed(() => evaluations.value.filter((item) => qualityMatch(item, `${item.reviewer} ${item.notes}`)
+  && (!qualityScore.value || scoreBands[qualityScore.value]?.(item.score) !== false)));
+const pagedReviewables = computed(() => shownReviewables.value.slice((qualityPage.value - 1) * qualityPageSize, qualityPage.value * qualityPageSize));
+const pagedEvaluations = computed(() => shownEvaluations.value.slice((qualityPage.value - 1) * qualityPageSize, qualityPage.value * qualityPageSize));
+watch([qualityView, qualitySearch, qualityAgent, qualityQueue, qualityChannel, qualityScore], () => { qualityPage.value = 1; });
+// A page past the end (after scoring the last row of a page) steps back so the list never shows empty.
+watch([shownReviewables, shownEvaluations], () => {
+  const total = qualityView.value === 'queue' ? shownReviewables.value.length : shownEvaluations.value.length;
+  qualityPage.value = Math.min(qualityPage.value, Math.max(1, Math.ceil(total / qualityPageSize)));
+});
+const distinctOptions = (values: string[], all: string, icon?: (value: string) => string) => [{ value: '', label: all },
+  ...[...new Set(values)].sort((a, b) => a.localeCompare(b)).map((value) => ({ value, label: icon ? title(value) : value, ...(icon ? { icon: icon(value) } : {}) }))];
+const qualityAgentOptions = computed(() => distinctOptions([...reviewables.value, ...evaluations.value].map((item) => item.agent), 'All agents'));
+const qualityQueueOptions = computed(() => distinctOptions([...reviewables.value, ...evaluations.value].map((item) => item.queue), 'All queues'));
+const qualityChannelOptions = computed(() => distinctOptions([...reviewables.value, ...evaluations.value].map((item) => item.channel), 'All channels', (value) => channelIcons[value] ?? 'conversations'));
+const scoreOptions = [{ value: '', label: 'All scores' }, { value: 'good', label: '85% and up' }, { value: 'fair', label: '70–84%' }, { value: 'low', label: 'Under 70%' }];
 const teamTotals = computed(() => {
   const handled = team.value.reduce((sum, row) => sum + row.handled, 0);
   const closed = team.value.reduce((sum, row) => sum + row.closed, 0);
@@ -1129,13 +1302,11 @@ const workspaceOptions = computed<SelectOption[]>(() => workspaces.value.map((it
   value: item.id, label: item.displayName, detail: roleLabel(item.role), avatar: item.displayName, tone: tone(item.id) })));
 const conversationStatusOptions: SelectOption[] = ['open', 'pending', 'closed'].map((status) => ({ value: status, label: title(status), dot: 'ink-' + status }));
 const assigneeOptions = computed<SelectOption[]>(() => [{ value: '', label: 'Unassigned', icon: 'human' },
-  ...members.value.map((member) => ({ value: member.id, label: member.subject, detail: roleLabel(member.role), avatar: member.subject }))]);
+  ...members.value.map((member) => ({ value: member.id, label: member.name, detail: roleLabel(member.role), avatar: member.name }))]);
 const roleSelectOptions: SelectOption[] = roleOptions.map((role) => ({ value: role, label: roleLabel(role) }));
 const callableOptions: SelectOption[] = [{ value: 'ok', label: 'Callable', dot: 'ink-closed' }, { value: 'dnc', label: 'Do not call', dot: 'ink-open' }];
 const leadStatusOptions = computed<SelectOption[]>(() => Object.entries(leadLabels).map(([key, text]) => ({ value: key, label: text, dot: 'lead-' + key })));
 const segmentOptions = computed<SelectOption[]>(() => Object.entries(segmentLabels).map(([key, text]) => ({ value: key, label: text })));
-const campaignStatusOptions = (item: Campaign): SelectOption[] => [item.status, ...nextStatus[item.status]]
-  .map((status) => ({ value: status, label: campaignStatus[status], dot: 'camp-' + status }));
 const people_ = (items: { id: string; name: string }[]): SelectOption[] => items.map((item) => ({ value: item.id, label: item.name, avatar: item.name }));
 const planOptions: SelectOption[] = ['starter', 'professional', 'enterprise'].map((plan) => ({ value: plan, label: title(plan) }));
 const subscriptionStatusOptions: SelectOption[] = [{ value: 'active', label: 'Active', dot: 'ink-closed' }, { value: 'suspended', label: 'Suspended', dot: 'ink-open' }];
@@ -1143,7 +1314,7 @@ const grantOptions: SelectOption[] = [
   { value: 'provisioner', label: 'Tenant Provisioner', detail: 'Creates workspaces and their first invitation' },
   { value: 'subscription_admin', label: 'Subscription Administrator', detail: 'Assigns plans and suspends workspaces' },
   { value: 'platform_admin', label: 'Platform Administrator', detail: 'Grants these platform roles' }];
-const assigneeName = (id: string | null) => members.value.find((member) => member.id === id)?.subject ?? 'Unassigned';
+const assigneeName = (id: string | null) => members.value.find((member) => member.id === id)?.name ?? 'Unassigned';
 function ago(value: string) {
   const minutes = Math.round((Date.now() - Date.parse(value)) / 60_000);
   if (!Number.isFinite(minutes)) return '';
@@ -1277,7 +1448,7 @@ async function openOwnProfile() {
     const roster = await api<Member[]>(path('members'), 'GET');
     const me = roster.find((member) => member.id === person.value?.id);
     if (me?.slug && tenant === current.value?.id) navigate(pageUrl('members', me.slug));
-    else notice.value = 'Your member profile could not be found.';
+    else toast.error('Your member profile could not be found.');
   });
 }
 // The Command Center chat belongs to one workspace: switching workspace or person starts a fresh one.
@@ -1299,9 +1470,18 @@ function closeDrawer(returnFocus = true) {
 }
 const drawerKeydown = (event: KeyboardEvent) => { if (event.key === 'Escape' && drawerOpen.value) { event.preventDefault(); closeDrawer(); } };
 
-const historyChanged = () => {
-  if (canLeave()) void route(true);
-  else history.pushState(null, '', lastRoute);
+// The browser has already moved; with unsaved changes, step back to where we were while the question is open,
+// then follow the person's answer.
+const historyChanged = async () => {
+  // In-page links on the home page (#pricing and so on) change only the hash: nothing to load.
+  if (view.value === 'home' && location.pathname === '/' && !location.search) return;
+  if (!dirty.value) { void route(true); return; }
+  const target = location.pathname + location.search;
+  history.pushState(null, '', lastRoute);
+  if (!(await confirmDiscard())) return;
+  dirty.value = false;
+  history.pushState(null, '', target);
+  void route(true);
 };
 const beforeUnload = (event: BeforeUnloadEvent) => {
   if (dirty.value) { event.preventDefault(); event.returnValue = true; }
@@ -1315,7 +1495,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', pageVisible);
   syncNarrow();
   callTimer = window.setInterval(refreshCalls, 5000);
-  clockTimer = window.setInterval(() => { if (section.value === 'calls') now.value = Date.now(); }, 1000);
+  clockTimer = window.setInterval(() => { if (section.value === 'calls' || (section.value === 'campaigns' && !itemId.value)) now.value = Date.now(); }, 1000);
   narrowQuery.addEventListener('change', syncNarrow);
   document.addEventListener('keydown', drawerKeydown);
   void route();
@@ -1340,13 +1520,16 @@ onBeforeUnmount(() => {
 <template>
   <a class="skip" href="#main">Skip to content</a>
 
-  <SignIn v-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" />
+  <Home v-if="view === 'home'" @go="navigate" />
+  <Signup v-else-if="view === 'signup'" :plan="signupPlan" @go="navigate" />
+  <AccountFlow v-else-if="view === 'account'" :key="accountMode" :mode="accountMode" @go="navigate" />
+  <SignIn v-else-if="view === 'login'" v-model:user="signIn.user" v-model:password="signIn.password" :busy="busy" :error="error" @submit="login" @go="navigate" />
 
   <div v-else-if="(view === 'workspace' && current) || view === 'platform'" class="shell" :class="{ 'rail-collapsed': iconRail }" :inert="createDrawer || !!bargeOpen || !!quick || !!edit || !!scoring || settingsDrawer || !!enriching || assistant.historyOpen">
     <Teleport v-if="current" to="body">
       <Transition name="slide">
         <div v-if="scoring && section === 'quality'" class="panel-layer">
-          <QualityReview :tenant="current.id" :item="scoring" :criteria="criteria" :busy="busy" :problem="scoreProblem"
+          <QualityReview :tenant="current.id" :item="scoring" :criteria="criteria" :busy="busy"
             @dirty="dirty = true" @close="closeScoring" @save="submitScore" />
         </div>
       </Transition>
@@ -1469,7 +1652,7 @@ onBeforeUnmount(() => {
         </ul>
         <p v-else class="plan-meta">Every module is included.</p>
       </div>
-      <UserMenu v-if="person" :subject="person.subject" :first-name="person.firstName" :busy="busy" :can-profile="!!current?.permissions.includes('members')"
+      <UserMenu v-if="person" :subject="person.subject" :name="person.name" :first-name="person.firstName" :busy="busy" :can-profile="!!current?.permissions.includes('members')"
         :workspaces="workspaces.map((item) => ({ id: item.id, name: item.displayName, role: roleLabel(item.role), tone: tone(item.id) }))" :current-id="current?.id ?? null"
         @workspace="(id) => navigate('/workspaces/' + id + '/command')"
         :can-settings="!!current?.permissions.includes('settings')" @profile="openOwnProfile" @settings="navigate('/workspaces/' + current!.id + '/general')" @sign-out="logout" />
@@ -1494,7 +1677,7 @@ onBeforeUnmount(() => {
         <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="campaignView"><span aria-hidden="true">/</span><span>{{ label('campaigns/' + campaignView) }}</span></template><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
         <CommandSearch :key="'search-' + current.id" :tenant="current.id" :sections="sections" :pages="searchPages" :url="pageUrl" @navigate="navigate" />
-        <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
+        <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><p v-if="trialDays !== null" class="role-chip trial-chip" :title="'Trial ends ' + new Date(current.trialEndsAt!).toLocaleDateString()">Trial · {{ trialDays === 1 ? '1 day' : trialDays + ' days' }} left</p><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
         </template>
       </header>
 
@@ -1503,7 +1686,8 @@ onBeforeUnmount(() => {
         <div :key="section + '/' + (campaignView || itemId)" class="page">
         <CampaignHead v-if="detail && !profile" :tenant="current.id" :detail="detail" :status-label="campaignStatus[detail.campaign.status]"
           :mode-label="modeLabels[detail.campaign.direction][detail.campaign.agentMode] + (detail.campaign.aiAgent ? ` · ${detail.campaign.aiAgent}` : '')"
-          :dirty="dirty" :back-url="campaignListUrl(detail.campaign.direction)" @navigate="navigate" @drawer="(open) => settingsDrawer = open" @team="openCampaignTab('team')" />
+          :dirty="dirty" :back-url="campaignListUrl(detail.campaign.direction)" @navigate="navigate" @drawer="(open) => settingsDrawer = open" @team="openCampaignTab('team')"
+          :status-busy="campaignStatusBusy" @status="onDetailStatus" />
         <div v-else-if="!profile && section !== 'command' && !hrSections.includes(section)" class="page-head">
           <div>
             <p v-if="detail" class="back"><a :href="campaignListUrl(detail.campaign.direction)" @click.prevent="navigate(campaignListUrl(detail!.campaign.direction))">← {{ label('campaigns/' + detail.campaign.direction) }} campaigns</a></p>
@@ -1552,13 +1736,12 @@ onBeforeUnmount(() => {
         </div>
 
         <p v-if="error" class="alert" role="alert">{{ error }} <button class="ghost small" @click="route()">Retry</button></p>
-        <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
         <div v-if="loadingSection" class="skeleton" role="status"><span class="sr-only">Loading {{ section }}…</span><i></i><i></i><i></i></div>
 
         <Hr v-else-if="hrSections.includes(section)" :tenant="current.id" :page="section as 'directory' | 'teams' | 'schedule'" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
         <Messages v-else-if="section === 'messages'" :tenant="current.id" :slug="itemId" @navigate="navigate" />
-        <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :subject="person?.subject ?? ''" :sections="sections" @navigate="navigate" />
+        <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :first-name="person?.firstName || person?.name || ''" :sections="sections" @navigate="navigate" />
 
         <ContactPage v-else-if="profile && section === 'contacts'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @quick="openQuick" @edit="openEdit" @enrich="openEnrich" @title="(name) => crumb = name" />
         <LeadPage v-else-if="profile && section === 'leads'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
@@ -1637,11 +1820,11 @@ onBeforeUnmount(() => {
               <td><span class="queue-tag">{{ record.queue }}</span></td>
               <td class="hide-sm muted"><time :datetime="record.openedAt" :title="stamp(record.openedAt)">{{ ago(record.openedAt) }}</time></td>
               <td v-if="current.permissions.includes('update')" class="cell-select with-dot" :class="'ink-' + record.status">
-                <UiSelect variant="cell" :label="'Status for ' + record.id.slice(0,8)" :model-value="record.status" :options="conversationStatusOptions" :disabled="busy" @change="(value) => saveStatus(value, record)" />
+                <UiSelect variant="cell" :label="'Status for ' + record.subject" :model-value="record.status" :options="conversationStatusOptions" :disabled="busy" @change="(value) => saveStatus(value, record)" />
               </td>
               <td v-else><span class="status" :class="'is-' + record.status">{{ title(record.status) }}</span></td>
               <td v-if="current.permissions.includes('assign')" class="cell-select">
-                <UiSelect variant="cell" :label="'Assignee for ' + record.id.slice(0,8)" :title="assigneeName(record.assignedUserId)" :model-value="record.assignedUserId ?? ''" :options="assigneeOptions" :disabled="busy" @change="(value) => saveAssignment(value, record)" />
+                <UiSelect variant="cell" :label="'Assignee for ' + record.subject" :title="assigneeName(record.assignedUserId)" :model-value="record.assignedUserId ?? ''" :options="assigneeOptions" :disabled="busy" @change="(value) => saveAssignment(value, record)" />
               </td>
               <td class="view-col"><span class="view-actions"><button v-if="current.permissions.includes('update')" class="view-button" type="button" :aria-label="'Quick edit ' + record.subject" data-tip="Quick edit" @click="openEdit({ kind: 'conversation', id: record.id })"><Icon name="edit" /></button><button class="view-button" type="button" :aria-label="'Quick view of ' + record.subject" data-tip="Quick view" @click="openQuick({ kind: 'conversation', id: record.id })"><Icon name="view" /></button></span></td>
             </tr></tbody>
@@ -1746,45 +1929,70 @@ onBeforeUnmount(() => {
             <div v-for="key in criteria" :key="key" class="kpi"><dt>{{ title(key) }}</dt><dd>{{ criterionAverage(key) }}<small>/5</small></dd><span class="kpi-note">average</span></div>
           </dl>
 
-          <section v-if="current.permissions.includes('evaluate')" class="block" aria-labelledby="to-score">
-            <div class="block-head"><h2 id="to-score">Ready to score</h2><span>{{ reviewables.length }} closed {{ reviewables.length === 1 ? 'conversation' : 'conversations' }}</span></div>
-            <div v-if="reviewables.length" class="table-wrap bleed"><table v-cards class="inbox review-queue">
+          <!-- List header (docs/UI-STANDARDS.md): the review queue and the scorecards as tabs with counts and a search,
+               then chip filters, an edge-to-edge table and the pager. -->
+          <div class="list-head bleed section-gap">
+            <div class="list-tabs" role="group" aria-label="Quality lists">
+              <button v-if="canEvaluate" type="button" class="list-tab" :aria-pressed="qualityView === 'queue'" @click="qualityTab = 'queue'">Ready to score<span class="list-tab-count">{{ shownReviewables.length }}</span></button>
+              <button type="button" class="list-tab" :aria-pressed="qualityView === 'scorecards'" @click="qualityTab = 'scorecards'">{{ current.role === 'agent' ? 'Your scorecards' : 'Scorecards' }}<span class="list-tab-count">{{ shownEvaluations.length }}</span></button>
+            </div>
+            <label class="list-search"><span class="sr-only">Search {{ qualityView === 'queue' ? 'conversations to score' : 'scorecards' }}</span><Icon name="view" />
+              <input v-model="qualitySearch" type="search" :placeholder="current.role === 'agent' ? 'Search conversation or queue' : 'Search conversation, agent or queue'"></label>
+          </div>
+          <div class="list-bar bleed">
+            <span v-if="current.role !== 'agent'" class="text-filter"><span class="text-filter-label">Agent</span><UiSelect v-model="qualityAgent" variant="chip" label="Agent" :options="qualityAgentOptions" /></span>
+            <span class="text-filter"><span class="text-filter-label">Queue</span><UiSelect v-model="qualityQueue" variant="chip" label="Queue" :options="qualityQueueOptions" /></span>
+            <span class="text-filter"><span class="text-filter-label">Channel</span><UiSelect v-model="qualityChannel" variant="chip" label="Channel" :options="qualityChannelOptions" /></span>
+            <span v-if="qualityView === 'scorecards'" class="text-filter"><span class="text-filter-label">Score</span><UiSelect v-model="qualityScore" variant="chip" label="Score" :options="scoreOptions" /></span>
+            <button v-if="qualityFiltered" class="bulk-action" type="button" @click="qualityAgent = ''; qualityQueue = ''; qualityChannel = ''; qualityScore = ''"><Icon name="close" />Reset</button>
+            <span class="hint list-bar-hint">{{ qualityView === 'queue' ? 'Closed conversations without a scorecard' : 'Latest first' }}</span>
+          </div>
+
+          <template v-if="qualityView === 'queue'">
+            <div v-if="shownReviewables.length" class="table-wrap bleed"><table v-cards class="inbox quality-table">
               <thead><tr>
                 <th scope="col">Conversation</th><th scope="col">Agent</th><th scope="col" class="hide-sm">Queue</th><th scope="col">Channel</th>
-                <th scope="col" class="hide-sm">Opened</th><th scope="col" class="numeric">Handle time</th><th scope="col">Evidence</th>
-                <th scope="col" class="view-col"><span class="sr-only">Score</span></th>
+                <th scope="col" class="hide-sm hide-md">Opened</th><th scope="col" class="numeric">Handle time</th><th scope="col" class="hide-sm hide-md">Evidence</th>
+                <th scope="col" class="view-col"><span class="sr-only">Actions</span></th>
               </tr></thead>
-              <tbody><tr v-for="item in reviewables" :key="item.id">
-                <td><span class="subject">{{ item.subject }}</span><span class="meta"><span class="mono">#{{ item.id.slice(0, 8) }}</span><span class="show-sm">{{ item.queue }}</span></span></td>
-                <td><span class="side-agent"><span class="kind kind-human" role="img" aria-label="Human agent" data-tip="Human agent"><Icon name="human" /></span>{{ item.agent }}</span></td>
+              <tbody><tr v-for="item in pagedReviewables" :key="item.id">
+                <td class="quality-subject"><span class="subject cell-clip" :title="item.subject">{{ item.subject }}</span><span class="meta"><span class="mono">#{{ item.id.slice(0, 8) }}</span><span class="show-sm">{{ item.queue }}</span></span></td>
+                <td><span class="side-agent"><AgentAvatar :name="item.agent" size="xs" /><span class="cell-clip">{{ item.agent }}</span></span></td>
                 <td class="hide-sm"><span class="queue-tag">{{ item.queue }}</span></td>
                 <td><span class="review-channel"><Icon :name="channelIcons[item.channel] ?? 'conversations'" />{{ title(item.channel) }}</span></td>
-                <td class="hide-sm muted"><time :datetime="item.openedAt" :title="stamp(item.openedAt)">{{ ago(item.openedAt) }}</time></td>
+                <td class="hide-sm hide-md muted"><time :datetime="item.openedAt" :title="stamp(item.openedAt)">{{ ago(item.openedAt) }}</time></td>
                 <td class="numeric"><span class="mono">{{ item.handleSeconds ? clock(item.handleSeconds) : '–' }}</span></td>
-                <td><span class="evidence-tags">
-                  <span v-if="item.hasRecording" class="status evidence-on" data-tip="Listen, cut clips and attach them in the drawer">Recording</span>
-                  <span v-if="item.hasTranscript" class="status evidence-on">Transcript</span>
+                <td class="hide-sm hide-md"><span class="evidence-tags">
+                  <span v-if="item.hasRecording" class="status soft-status evidence-on" data-tip="Listen, cut clips and attach them in the drawer">Recording</span>
+                  <span v-if="item.hasTranscript" class="status soft-status evidence-on">Transcript</span>
                   <span v-if="!item.hasRecording && !item.hasTranscript" class="muted" data-tip="Score from the conversation details">None</span>
                 </span></td>
-                <td class="view-col"><button class="ghost small" type="button" :aria-label="'Score ' + item.subject" @click="startScoring(item)">Score</button></td>
+                <td class="view-col"><span class="view-actions">
+                  <button v-if="current.permissions.includes('conversations')" class="view-button" type="button" :aria-label="'Quick view of ' + item.subject" data-tip="Quick view" @click="openQuick({ kind: 'conversation', id: item.id })"><Icon name="view" /></button>
+                  <button class="view-button" type="button" :aria-label="'Score ' + item.subject" data-tip="Score" @click="startScoring(item)"><Icon name="quality" /></button>
+                </span></td>
               </tr></tbody>
             </table></div>
+            <p v-else-if="reviewables.length" class="empty">No conversations match. <button class="link-button" type="button" @click="resetQualityFilters">Clear filters</button></p>
             <p v-else class="empty">Every closed conversation has a scorecard.</p>
-          </section>
-
-          <div class="block-head section-gap"><h2>{{ current.role === 'agent' ? 'Your scorecards' : 'Scorecards' }}</h2><span>latest first</span></div>
-          <div v-if="evaluations.length" class="table-wrap bleed"><table v-cards class="inbox">
-            <thead><tr><th scope="col">Conversation</th><th v-if="current.role !== 'agent'" scope="col">Agent</th><th scope="col" class="hide-sm">Breakdown</th><th scope="col" class="hide-sm">Reviewer</th><th scope="col" class="numeric">Score</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
-            <tbody><tr v-for="item in evaluations" :key="item.id">
-              <td><span class="subject">{{ item.subject }}</span><span class="meta"><span>{{ item.queue }}</span><span>{{ ago(item.createdAt) }}</span></span><span v-if="item.notes" class="note">“{{ item.notes }}”</span></td>
-              <td v-if="current.role !== 'agent'">{{ item.agent }}</td>
-              <td class="hide-sm"><span class="breakdown"><span v-for="key in criteria" :key="key" :title="title(key) + ': ' + item[key] + '/5'"><i :style="{ height: item[key] * 20 + '%' }"></i></span></span></td>
-              <td class="hide-sm muted">{{ item.reviewer }}</td>
-              <td class="numeric"><span class="status" :class="band(item.score)">{{ item.score }}%</span></td>
-              <td class="view-col"><button class="view-button" type="button" :aria-label="'Quick view of the scorecard for ' + item.subject" data-tip="Quick view" @click="openQuick({ kind: 'evaluation', id: item.id })"><Icon name="view" /></button></td>
-            </tr></tbody>
-          </table></div>
-          <p v-else class="empty">No scorecards yet.</p>
+            <TablePager v-model:page="qualityPage" :total="shownReviewables.length" :page-size="qualityPageSize" label="Review queue pages" class="bleed" />
+          </template>
+          <template v-else>
+            <div v-if="shownEvaluations.length" class="table-wrap bleed"><table v-cards class="inbox quality-table">
+              <thead><tr><th scope="col">Conversation</th><th v-if="current.role !== 'agent'" scope="col">Agent</th><th scope="col" class="hide-sm">Breakdown</th><th scope="col" class="hide-sm">Reviewer</th><th scope="col" class="numeric">Score</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
+              <tbody><tr v-for="item in pagedEvaluations" :key="item.id">
+                <td class="quality-subject"><span class="subject cell-clip" :title="item.subject">{{ item.subject }}</span><span class="meta" :title="item.notes ? '“' + item.notes + '”' : undefined"><span>{{ item.queue }}</span><span>{{ ago(item.createdAt) }}</span><span v-if="item.notes" class="meta-note">“{{ item.notes }}”</span></span></td>
+                <td v-if="current.role !== 'agent'"><span class="side-agent"><AgentAvatar :name="item.agent" size="xs" /><span class="cell-clip">{{ item.agent }}</span></span></td>
+                <td class="hide-sm"><span class="breakdown"><span v-for="key in criteria" :key="key" :title="title(key) + ': ' + item[key] + '/5'"><i :style="{ height: item[key] * 20 + '%' }"></i></span></span></td>
+                <td class="hide-sm"><span class="side-agent muted"><AgentAvatar :name="item.reviewer" size="xs" /><span class="cell-clip">{{ item.reviewer }}</span></span></td>
+                <td class="numeric"><span class="status soft-status" :class="band(item.score)">{{ item.score }}%</span></td>
+                <td class="view-col"><button class="view-button" type="button" :aria-label="'Quick view of the scorecard for ' + item.subject" data-tip="Quick view" @click="openQuick({ kind: 'evaluation', id: item.id })"><Icon name="view" /></button></td>
+              </tr></tbody>
+            </table></div>
+            <p v-else-if="evaluations.length" class="empty">No scorecards match. <button class="link-button" type="button" @click="resetQualityFilters">Clear filters</button></p>
+            <p v-else class="empty">No scorecards yet.</p>
+            <TablePager v-model:page="qualityPage" :total="shownEvaluations.length" :page-size="qualityPageSize" label="Scorecard pages" class="bleed" />
+          </template>
         </template>
 
         <template v-else-if="section === 'contacts'">
@@ -1990,7 +2198,7 @@ onBeforeUnmount(() => {
 
           <dl class="kpis">
             <div class="kpi"><dt>Running</dt><dd>{{ campaignTotals.running }}</dd><span class="kpi-note">of {{ board.campaigns.length }} {{ campaignView }} campaigns</span></div>
-            <div class="kpi kpi-open"><dt>Live campaign calls</dt><dd>{{ campaignTotals.live }}</dd><span class="kpi-note">ringing or talking now</span></div>
+            <div class="kpi kpi-open"><dt class="kpi-live-label"><LiveIndicator :live="liveCalls.calls > 0" size="sm" />Live campaign calls</dt><dd>{{ liveCalls.calls }}</dd><span class="kpi-note">{{ liveCalls.caption }}</span></div>
             <template v-if="campaignView === 'inbound'">
               <div class="kpi"><dt>Answered</dt><dd>{{ campaignTotals.answered ?? '–' }}<small v-if="campaignTotals.answered !== null">%</small></dd><span class="kpi-note">{{ campaignTotals.received }} calls received</span></div>
               <div class="kpi"><dt>Abandoned</dt><dd>{{ campaignTotals.abandoned ?? '–' }}<small v-if="campaignTotals.abandoned !== null">%</small></dd><span class="kpi-note">callers who hung up waiting</span></div>
@@ -2001,46 +2209,63 @@ onBeforeUnmount(() => {
             </template>
           </dl>
 
+          <!-- List header: a segmented filter with counts and a search; then the table with a leading live column
+               (web/campaign-live.ts, docs/10-campaign-setup.md "Live calls in the lists"). -->
+          <div v-if="listCampaigns.length" class="list-head bleed section-gap">
+            <div class="list-tabs" role="group" :aria-label="'Filter ' + campaignView + ' campaigns'">
+              <button v-for="option in listFilters" :key="option.key" type="button" class="list-tab" :aria-pressed="campaignFilter === option.key" @click="campaignFilter = option.key">
+                <LiveIndicator v-if="option.key === 'live' && campaignCounts.live" size="sm" label="" />{{ option.label }}<span class="list-tab-count">{{ campaignCounts[option.key] }}</span></button>
+            </div>
+            <label class="list-search"><span class="sr-only">Search {{ campaignView }} campaigns</span><Icon name="view" />
+              <input v-model="campaignSearch" type="search" :placeholder="campaignView === 'inbound' ? 'Search name, number or queue' : 'Search name, queue or dialer'"></label>
+          </div>
           <template v-if="campaignView === 'inbound'">
-          <div v-if="inboundCampaigns.length" class="table-wrap bleed section-gap"><table v-cards class="inbox campaigns">
-            <thead><tr><th scope="col">Campaign</th><th scope="col" class="hide-sm">Queue</th><th scope="col" class="hide-sm">Answered by</th><th scope="col" class="numeric">Answered</th><th scope="col" class="numeric hide-sm">Avg wait</th><th scope="col" class="numeric hide-sm">Abandoned</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
-            <tbody><tr v-for="item in inboundCampaigns" :key="item.id">
-              <td><a class="subject row-link" :href="campaignUrl(item.slug)" @click.prevent="navigate(campaignUrl(item.slug))">{{ item.name }}</a><span class="meta"><span class="mono">{{ item.number }}</span><span class="hide-sm">{{ item.manager }}</span><span class="hide-sm">{{ staffSummary(item) }}</span><span v-if="item.live" class="live-dot">{{ item.live }} live</span></span></td>
+          <div v-if="shownCampaigns.length" class="table-wrap bleed"><table v-cards class="inbox campaigns">
+            <thead><tr><th scope="col" class="live-col"><span class="sr-only">Live</span></th><th scope="col">Campaign</th><th scope="col" class="hide-sm">Queue</th><th scope="col" class="hide-sm">Answered by</th><th scope="col" class="numeric">Answered</th><th scope="col" class="numeric hide-sm">Avg wait</th><th scope="col" class="numeric hide-sm">Abandoned</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody><tr v-for="item in shownCampaigns" :key="item.id" :class="{ 'is-live': campaignIsLive(item) }">
+              <td class="live-col"><LiveIndicator :live="campaignIsLive(item)" /></td>
+              <td><span class="campaign-title"><a class="subject row-link" :href="campaignUrl(item.slug)" @click.prevent="navigate(campaignUrl(item.slug))">{{ item.name }}</a><span v-if="campaignIsLive(item)" class="live-chip">{{ liveChip(item, serverNow()) }}</span></span>
+                <span class="meta"><span class="mono">{{ item.number }}</span><span class="hide-sm">{{ item.manager }}</span></span></td>
               <td class="hide-sm"><span class="queue-tag">{{ item.queue }}</span></td>
-              <td class="hide-sm"><span class="mode-icons"><span v-if="item.agentMode !== 'human'" class="kind kind-ai" role="img" tabindex="0" aria-label="AI agents" data-tip="AI agents"><Icon name="ai" /></span><span v-if="item.agentMode !== 'ai'" class="kind kind-human" role="img" tabindex="0" aria-label="Human agents" data-tip="Human agents"><Icon name="human" /></span></span></td>
+              <td class="hide-sm"><StaffAvatars :ai="item.agentMode !== 'human'" :humans="item.agentMode !== 'ai'" :names="staffNames(item)" /></td>
               <td class="numeric">{{ item.answered }}<span class="muted"> / {{ item.calls }}</span></td>
               <td class="numeric mono hide-sm">{{ clock(item.avgWait) }}</td>
               <td class="numeric hide-sm">{{ pct(item.abandoned, item.calls) ?? '–' }}{{ item.calls ? '%' : '' }}</td>
-              <td v-if="item.canEdit && nextStatus[item.status].length" class="cell-select with-dot" :class="'camp-' + item.status">
-                <UiSelect variant="cell" :model-value="item.status" :options="campaignStatusOptions(item)" :disabled="busy" :label="'Status of ' + item.name" @change="(value) => setCampaignStatus(item, value)" /></td>
-              <td v-else><span class="status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
-              <td class="view-col"><a class="view-button" :href="campaignUrl(item.slug)" :aria-label="'Open campaign ' + item.name" data-tip="Open campaign" @click.prevent="navigate(campaignUrl(item.slug))"><Icon name="view" /></a></td>
+              <td><span class="status soft-status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
+              <td class="view-col"><RowMenu :label="'Actions for ' + item.name" :actions="campaignActions(item)" @select="(key) => onCampaignAction(item, key)" /></td>
             </tr></tbody>
           </table></div>
+          <p v-else-if="listCampaigns.length" class="empty">No inbound campaigns match. <button class="link-button" type="button" @click="campaignFilter = 'all'; campaignSearch = ''">Show all</button></p>
           <p v-else class="empty section-gap">{{ current.role === 'agent' ? 'You work no inbound campaigns.' : 'No inbound campaigns yet.' }}</p>
           </template>
           <template v-else>
-          <div v-if="outboundCampaigns.length" class="table-wrap bleed section-gap"><table v-cards class="inbox campaigns">
-            <thead><tr><th scope="col">Campaign</th><th scope="col">Progress</th><th scope="col" class="hide-sm">Dialed by</th><th scope="col" class="numeric hide-sm">Lines</th><th scope="col" class="numeric hide-sm">Avg talk</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
-            <tbody><tr v-for="item in outboundCampaigns" :key="item.id">
-              <td><a class="subject row-link" :href="campaignUrl(item.slug)" @click.prevent="navigate(campaignUrl(item.slug))">{{ item.name }}</a><span class="meta"><span>{{ modeLabels.outbound[item.agentMode] }}</span><span v-if="item.aiAgent" class="hide-sm">{{ item.aiAgent }}</span><span class="hide-sm">{{ item.manager }}</span><span v-if="item.agentMode !== 'ai'" class="hide-sm">{{ staffSummary(item) }}</span></span></td>
+          <div v-if="shownCampaigns.length" class="table-wrap bleed"><table v-cards class="inbox campaigns">
+            <thead><tr><th scope="col" class="live-col"><span class="sr-only">Live</span></th><th scope="col">Campaign</th><th scope="col">Progress</th><th scope="col" class="hide-sm">Dialed by</th><th scope="col" class="numeric hide-sm">Lines</th><th scope="col" class="numeric hide-sm">Avg talk</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody><tr v-for="item in shownCampaigns" :key="item.id" :class="{ 'is-live': campaignIsLive(item) }">
+              <td class="live-col"><LiveIndicator :live="campaignIsLive(item)" /></td>
+              <td><span class="campaign-title"><a class="subject row-link" :href="campaignUrl(item.slug)" @click.prevent="navigate(campaignUrl(item.slug))">{{ item.name }}</a><span v-if="campaignIsLive(item)" class="live-chip">{{ liveChip(item, serverNow()) }}</span></span>
+                <span class="meta"><span>{{ modeLabels.outbound[item.agentMode] }}</span><span class="hide-sm">{{ item.manager }}</span></span></td>
               <td>
                 <span class="progress" role="img" :aria-label="`${item.connected} reached, ${item.noAnswer} no answer, ${item.dialing} dialing, ${item.pending} to dial`">
                   <span class="p-connected" :style="{ flexGrow: item.connected }"></span><span class="p-dialing" :style="{ flexGrow: item.dialing }"></span><span class="p-missed" :style="{ flexGrow: item.noAnswer }"></span><span class="p-pending" :style="{ flexGrow: item.pending }"></span>
                 </span>
                 <span class="meta"><span class="hide-sm">{{ item.connected }} reached</span><span class="hide-sm">{{ item.noAnswer }} no answer</span><span>{{ item.pending + item.dialing }} of {{ item.contacts }} left</span></span>
               </td>
-              <td class="hide-sm"><span class="mode-icons"><span v-if="item.agentMode !== 'human'" class="kind kind-ai" role="img" tabindex="0" aria-label="AI dialer" data-tip="AI dialer"><Icon name="ai" /></span><span v-if="item.agentMode !== 'ai'" class="kind kind-human" role="img" tabindex="0" aria-label="Human agents" data-tip="Human agents"><Icon name="human" /></span></span></td>
-              <td class="numeric hide-sm"><span :class="{ 'live-dot': item.live }">{{ item.live }}</span><span class="muted"> / {{ item.pacing }}</span></td>
+              <td class="hide-sm"><StaffAvatars :ai="item.agentMode !== 'human'" :ai-name="item.aiAgent" :humans="item.agentMode !== 'ai'" :names="staffNames(item)" /></td>
+              <td class="numeric hide-sm"><span :class="{ 'lines-busy': item.onCall }">{{ item.onCall }}</span><span class="muted"> / {{ item.pacing }}</span></td>
               <td class="numeric mono hide-sm">{{ clock(item.avgTalk) }}</td>
-              <td v-if="item.canEdit && nextStatus[item.status].length" class="cell-select with-dot" :class="'camp-' + item.status">
-                <UiSelect variant="cell" :model-value="item.status" :options="campaignStatusOptions(item)" :disabled="busy" :label="'Status of ' + item.name" @change="(value) => setCampaignStatus(item, value)" /></td>
-              <td v-else><span class="status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
-              <td class="view-col"><a class="view-button" :href="campaignUrl(item.slug)" :aria-label="'Open campaign ' + item.name" data-tip="Open campaign" @click.prevent="navigate(campaignUrl(item.slug))"><Icon name="view" /></a></td>
+              <td><span class="status soft-status" :class="'camp-' + item.status">{{ campaignStatus[item.status] }}</span></td>
+              <td class="view-col"><RowMenu :label="'Actions for ' + item.name" :actions="campaignActions(item)" @select="(key) => onCampaignAction(item, key)" /></td>
             </tr></tbody>
           </table></div>
+          <p v-else-if="listCampaigns.length" class="empty">No outbound campaigns match. <button class="link-button" type="button" @click="campaignFilter = 'all'; campaignSearch = ''">Show all</button></p>
           <p v-else class="empty section-gap">{{ current.role === 'agent' ? 'You work no outbound campaigns.' : 'No outbound campaigns yet.' }}</p>
           </template>
+          <!-- Pinned to the bottom of the content while the list scrolls: what the table shows, then the legend. -->
+          <footer v-if="listCampaigns.length" class="table-foot bleed">
+            <p class="table-foot-status">Showing {{ shownCampaigns.length }} of {{ listCampaigns.length }} {{ campaignView }} campaigns<span> · {{ campaignCounts.live }} live</span><span> · {{ liveCalls.calls }} on call</span></p>
+            <p class="table-legend"><span><LiveIndicator size="sm" label="" />Live: a call is ringing or connected now</span><span><LiveIndicator :live="false" size="sm" />Idle</span></p>
+          </footer>
         </template>
 
         <template v-else-if="section === 'performance'">
@@ -2054,13 +2279,13 @@ onBeforeUnmount(() => {
           <div v-if="team.length" class="table-wrap bleed"><table v-cards class="inbox">
             <thead><tr><th scope="col">Agent</th><th scope="col" class="hide-sm">Now</th><th scope="col" class="numeric">Handled</th><th scope="col" class="numeric hide-sm">Resolution</th><th scope="col" class="numeric hide-sm">Avg handle</th><th scope="col">Quality</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
             <tbody><tr v-for="row in team" :key="row.id">
-              <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ row.subject.slice(0,1).toUpperCase() }}</span><strong>{{ row.subject }}</strong></span></td>
+              <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ row.name.slice(0,1).toUpperCase() }}</span><strong>{{ row.name }}</strong></span></td>
               <td class="hide-sm"><span class="state" :class="'st-' + row.state">{{ stateLabels[row.state] ?? row.state }}</span></td>
               <td class="numeric">{{ row.handled }}</td>
               <td class="numeric hide-sm">{{ pct(row.closed, row.handled) ?? '–' }}{{ row.handled ? '%' : '' }}</td>
               <td class="numeric mono hide-sm">{{ clock(row.handleSeconds) }}</td>
               <td><span v-if="row.score !== null" class="quality-cell"><span class="bar-track" aria-hidden="true"><span :class="band(row.score)" :style="{ width: row.score + '%' }"></span></span><span class="status" :class="band(row.score)">{{ row.score }}%</span><span class="muted hide-sm" :title="row.evaluations + ' scorecards'">{{ row.evaluations }}</span></span><span v-else class="muted">Not scored</span></td>
-              <td class="view-col"><button class="view-button" type="button" :aria-label="'Quick view of ' + row.subject" data-tip="Quick view" @click="openQuick({ kind: 'agent', id: row.id })"><Icon name="view" /></button></td>
+              <td class="view-col"><button class="view-button" type="button" :aria-label="'Quick view of ' + row.name" data-tip="Quick view" @click="openQuick({ kind: 'agent', id: row.id })"><Icon name="view" /></button></td>
             </tr></tbody>
           </table></div>
           <p v-else class="empty">No agents in this workspace yet.</p>
@@ -2110,12 +2335,12 @@ onBeforeUnmount(() => {
             <tbody><tr v-for="member in members" :key="member.id" :class="{ inactive: !member.active }">
               <td>
                 <form :id="'member-' + member.id" @input="dirty = true" @submit.prevent="changeMember(member,$event)"></form>
-                <span class="row-main"><span class="avatar" aria-hidden="true">{{ member.subject.slice(0,1).toUpperCase() }}</span><strong>{{ member.subject }}</strong><span v-if="member.id === person?.id" class="muted">You</span></span>
+                <span class="row-main"><span class="avatar" aria-hidden="true">{{ member.name.slice(0,1).toUpperCase() }}</span><strong>{{ member.name }}</strong><span class="muted mono" title="Sign-in name">{{ member.subject }}</span><span v-if="member.id === person?.id" class="muted">You</span></span>
               </td>
-              <td class="cell-select"><UiSelect variant="cell" name="role" :form="'member-' + member.id" :label="'Role for ' + member.subject" :default-value="member.role" :options="roleSelectOptions" @change="dirty = true" /></td>
+              <td class="cell-select"><UiSelect variant="cell" name="role" :form="'member-' + member.id" :label="'Role for ' + member.name" :default-value="member.role" :options="roleSelectOptions" @change="dirty = true" /></td>
               <td><label class="check"><input name="active" type="checkbox" :form="'member-' + member.id" :checked="member.active" :disabled="!member.active" @change="dirty = true"> Active</label></td>
               <td class="numeric"><button class="ghost small" :form="'member-' + member.id" :disabled="busy || !member.active">Save access</button></td>
-              <td class="view-col"><span v-if="member.slug" class="view-actions"><button v-if="member.active" class="view-button" type="button" :aria-label="'Quick edit ' + member.subject" data-tip="Quick edit" @click="openEdit({ kind: 'member', slug: member.slug })"><Icon name="edit" /></button><a class="view-button" :href="pageUrl('members', member.slug)" :aria-label="'Open member ' + member.subject" data-tip="Open profile" @click.prevent="navigate(pageUrl('members', member.slug!))"><Icon name="view" /></a></span></td>
+              <td class="view-col"><span v-if="member.slug" class="view-actions"><button v-if="member.active" class="view-button" type="button" :aria-label="'Quick edit ' + member.name" data-tip="Quick edit" @click="openEdit({ kind: 'member', slug: member.slug })"><Icon name="edit" /></button><a class="view-button" :href="pageUrl('members', member.slug)" :aria-label="'Open member ' + member.name" data-tip="Open profile" @click.prevent="navigate(pageUrl('members', member.slug!))"><Icon name="view" /></a></span></td>
             </tr></tbody>
           </table></div>
           <DialerAdmin :key="'dialer-admin-' + current.id" :tenant="current.id" @drawer="(open) => settingsDrawer = open" />
@@ -2130,7 +2355,6 @@ onBeforeUnmount(() => {
           <div><h1>{{ platformPageLabels[platformPage] }}</h1><p class="subtitle">{{ platformPageNotes[platformPage] }}</p></div>
         </div>
         <p v-if="error" class="alert" role="alert">{{ error }} <button class="ghost small" @click="route()">Retry</button></p>
-        <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
         <template v-if="platformPage === 'command'">
           <template v-if="person?.platform.includes('subscription_admin')">
@@ -2217,7 +2441,7 @@ onBeforeUnmount(() => {
             </form>
             <ul class="rows">
               <li v-for="grant in grants" :key="grant.subject + grant.role">
-                <span class="row-main"><span class="avatar" aria-hidden="true">{{ grant.subject.slice(0,1).toUpperCase() }}</span><strong>{{ grant.subject }}</strong></span>
+                <span class="row-main"><span class="avatar" aria-hidden="true">{{ grant.name.slice(0,1).toUpperCase() }}</span><strong>{{ grant.name }}</strong><span class="muted mono" title="Sign-in name">{{ grant.subject }}</span></span>
                 <span class="muted">{{ platformLabels[grant.role] ?? grant.role }}</span>
                 <span class="status" :class="grant.active ? 'is-ready' : 'is-canceled'">{{ grant.active ? 'Active' : 'Inactive' }}</span>
               </li>
@@ -2240,7 +2464,7 @@ onBeforeUnmount(() => {
           <UiSelect variant="switcher" label="Switch workspace" model-value="" placeholder="Choose workspace" :options="workspaceOptions"
             @change="(id) => navigate('/workspaces/' + id + '/command')" />
         </div>
-        <span class="muted hide-sm">{{ person.subject }}</span>
+        <span class="muted hide-sm" :title="'Signed in as ' + person.subject">{{ person.name }}</span>
         <button class="ghost" type="button" :disabled="busy" @click="logout">Sign out</button>
         <ThemeToggle />
       </div>
@@ -2253,17 +2477,17 @@ onBeforeUnmount(() => {
       <template v-if="view === 'select' || view === 'error'">
         <div class="page-head">
           <div>
-            <h1>{{ view === 'error' ? 'Workspace unavailable' : 'Your workspaces' }}</h1>
-            <p class="subtitle">{{ view === 'error' ? 'This page is outside what your account can open right now. Choose a workspace you can access.' : workspaces.length ? 'Pick where you are working. Each workspace has its own role, plan and data.' : 'You are not a member of any workspace yet.' }}</p>
+            <h1>{{ view === 'error' ? trialEnded ? 'Your trial has ended' : 'Workspace unavailable' : 'Your workspaces' }}</h1>
+            <p class="subtitle">{{ view === 'error' ? trialEnded ? 'The workspace and its data are kept for 30 days. Talk to sales to keep using it.' : 'This page is outside what your account can open right now. Choose a workspace you can access.' : workspaces.length ? 'Pick where you are working. Each workspace has its own role, plan and data.' : 'You are not a member of any workspace yet.' }}</p>
           </div>
-          <div v-if="view === 'error'" class="actions"><button class="ghost" @click="route()">Retry</button><a class="text-action" href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a></div>
+          <div v-if="view === 'error'" class="actions"><a v-if="trialEnded" class="button-link" href="/signup?plan=enterprise" @click.prevent="navigate('/signup?plan=enterprise')">Talk to sales</a><button class="ghost" @click="route()">Retry</button><a class="text-action" href="/?choose=1" @click.prevent="navigate('/?choose=1')">Workspace selection</a></div>
         </div>
         <ul v-if="workspaces.length" class="tiles">
           <li v-for="item in workspaces" :key="item.id">
             <a class="tile" :class="{ off: !item.available }" :href="'/workspaces/' + item.id + '/command'" @click.prevent="navigate('/workspaces/' + item.id + '/command')">
               <span class="chip-mono large" :class="'tone-' + tone(item.id)" aria-hidden="true">{{ monogram(item.displayName) }}</span>
               <span class="tile-name">{{ item.displayName }}</span>
-              <span class="tile-meta">{{ item.available ? title(item.role) : 'Pending or suspended' }}</span>
+              <span class="tile-meta">{{ item.available ? title(item.role) : item.trialEnded ? 'Trial ended' : 'Pending or suspended' }}</span>
             </a>
           </li>
         </ul>
@@ -2282,8 +2506,13 @@ onBeforeUnmount(() => {
       </template>
 
 
-      <p v-if="error && view !== 'loading'" class="alert" role="alert">{{ error }}</p>
-      <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+      <p v-if="error && view !== 'loading' && !trialEnded" class="alert" role="alert">{{ error }}</p>
     </main>
   </template>
+  <AgentSimulator v-if="current && listSim && listSimAgent" :key="listSim.detail.campaign.id + '/' + listSimAgent.id" :tenant="current.id"
+    :campaign-id="listSim.detail.campaign.id" :agent-id="listSimAgent.id" :name="listSimAgent.name" :avatar="listSimAgent.avatar"
+    :campaign-name="listSim.detail.campaign.name" :campaign-direction="listSim.detail.campaign.direction" :provider="listSim.detail.voice.simulationProvider"
+    :revision="0" :dirty="false" :open="listSim.open" @close="listSim.open = false" @drawer="(open) => settingsDrawer = open" />
+  <Toasts />
+  <ConfirmDialog />
 </template>

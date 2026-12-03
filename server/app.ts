@@ -3,16 +3,17 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { authenticate, hash, signIn } from './auth.ts';
+import { checkSignIn, forgotPassword, recordSignInFailure, requestSignup, resetPassword, selfServe, verifySignup } from './accounts.ts';
 import { accept, cancelBootstrap, invite, membership, platformGrants, provision, subscribe, updateSettings, type Input } from './control.ts';
 import { audit, demoPassword, HttpError, reject, transaction, verifyRuntime } from './db.ts';
 import { context, platform, slug, uuid } from './policy.ts';
 import { addContactNote, agentDetail, callDetail, contactProfile, conversationDetail, leadProfile, listDetail, memberProfile } from './details.ts';
 import { barge, bargeView, calls, evaluate, performance, publishFloor, quality, qualityEvidence, setState } from './callcenter.ts';
 import { markRead, notifications } from './notifications.ts';
-import { inbox, send, thread } from './messages.ts';
+import { inbox, send, thread, typing } from './messages.ts';
 import { emit } from './outbox.ts';
 import { background, channels, realtimeAccess, realtimeEnabled, revokeTokens } from './realtime.ts';
-import { addCampaignContacts, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, saveCampaignSetup, updateCampaign } from './campaigns.ts';
+import { addCampaignContacts, archiveCampaign, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, duplicateCampaign, saveCampaignSetup, updateCampaign } from './campaigns.ts';
 import { contactHistory, contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
 import { ask, assistantStatus, deleteChat, listChats, readChat, tools as dataTools } from './assistant.ts';
@@ -22,7 +23,7 @@ import { deleteFile, serveFile, uploadFile } from './files.ts';
 import { EVALUATION_BODY_BYTES, serveClip } from './clips.ts';
 import { styleSrc, vapiConnectSrc, vapiScriptSrc } from './csp.ts';
 import { callRecords, exportCallRecords } from './records.ts';
-import { agentVapi, browserTest, phoneTest, saveAgentVapi, saveVapiNumber, vapiStatus } from './vapi.ts';
+import { agentVapi, browserTest, createAgentVapi, phoneTest, saveAgentVapi, saveVapiNumber, vapiStatus } from './vapi.ts';
 import { bargeTrack, removeBridge, setupBridge } from './vapi-bridge.ts';
 import { systemLogs, traceDetail } from './traces.ts';
 import { transcribe } from './dictation.ts';
@@ -39,6 +40,7 @@ import { agentVoice, createGatekeeper, revokeWorkerSecret, rotateWorkerSecret, s
 import { rateCustomer, ratingFor } from './ratings.ts';
 import { createQuotes, defaultPeriod, deleteQuote, periodSegment, points, quoteDetail, quotes, rules as financeRules, saveRules, updateQuote } from './finance.ts';
 import { hrRoute } from './hr.ts';
+import { displayName } from './names.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
@@ -119,17 +121,35 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   // A scorecard carries its audio clips (server/clips.ts).
   const scorecard = method === 'POST' && /^\/api\/tenants\/[^/]+\/quality$/.test(path);
   const body = write ? await input(req, scorecard ? EVALUATION_BODY_BYTES : large ? 98_304 : 16_384) : {};
+  const forwarded = serverless ? req.headers['x-real-ip'] : undefined;
+  const ip = (typeof forwarded === 'string' ? forwarded : req.socket.remoteAddress) ?? 'local';
+  const startSession = (value: string) => res.setHeader('Set-Cookie', `cc_session=${value}; ${cookieAttributes}; Max-Age=28800`);
   if (method === 'POST' && path === '/api/sign-in') {
     const now = Date.now();
     for (const [key, value] of sessions) if (value.expires <= now) sessions.delete(key);
-    const forwarded = serverless ? req.headers['x-real-ip'] : undefined;
-    const ip = (typeof forwarded === 'string' ? forwarded : req.socket.remoteAddress) ?? 'local';
     const attempt = sessions.get(ip) ?? { count: 0, expires: now + 60_000 };
     if (++attempt.count > 20) reject(429, 'too_many_attempts');
     sessions.set(ip, attempt);
-    const value = await transaction((db) => signIn(db, body.user, body.password));
-    res.setHeader('Set-Cookie', `cc_session=${value}; ${cookieAttributes}; Max-Age=28800`);
+    await checkSignIn(body.user);
+    const value = await transaction((db) => signIn(db, body.user, body.password)).catch(async (error) => {
+      if (error instanceof HttpError && error.status === 401) await recordSignInFailure(body.user);
+      throw error;
+    });
+    startSession(value);
     return { signedIn: true };
+  }
+  // Self-serve accounts (server/accounts.ts): no session yet, so these come before authentication.
+  if (method === 'POST' && ['/api/signup', '/api/signup/verify', '/api/password/forgot', '/api/password/reset'].includes(path)) {
+    if (!selfServe()) reject(404, 'route_not_found');
+    if (path === '/api/signup') return requestSignup(body, ip, origin);
+    if (path === '/api/password/forgot') return forgotPassword(body, ip, origin);
+    if (path === '/api/signup/verify') {
+      const { session: value, tenant } = await verifySignup(body, correlation);
+      startSession(value);
+      return { tenant };
+    }
+    startSession((await resetPassword(body, correlation)).session);
+    return { reset: true };
   }
 
   if (assistantPath && method === 'POST') {
@@ -278,10 +298,12 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
 
   // An AI Layer agent's linked Vapi assistant: listing and checking assistants calls Vapi, so no transaction waits on it.
   const agentVapiPath = /^\/api\/tenants\/([^/]+)\/ai-agents\/([^/]+)\/voice\/vapi$/.exec(path);
-  if (agentVapiPath && (method === 'GET' || method === 'PUT')) {
+  if (agentVapiPath && (method === 'GET' || method === 'PUT' || method === 'POST')) {
     const actor = await transaction((db) => authenticate(db, session));
     const [, id, agent] = agentVapiPath;
-    const run = method === 'GET' ? agentVapi(uuid(id), actor, uuid(agent)) : saveAgentVapi(uuid(id), actor, uuid(agent), body, correlation);
+    // POST creates a new assistant in the workspace's Vapi account for this agent and links it.
+    const run = method === 'GET' ? agentVapi(uuid(id), actor, uuid(agent))
+      : method === 'PUT' ? saveAgentVapi(uuid(id), actor, uuid(agent), body, correlation) : createAgentVapi(uuid(id), actor, uuid(agent), body, correlation);
     return run.catch(async (error) => {
       if (error instanceof HttpError && [403, 404].includes(error.status)) {
         await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
@@ -326,7 +348,8 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     }
     if (method === 'GET' && path === '/api/me/tenants') {
       const { rows } = await db.query(`SELECT t.id,t.display_name AS "displayName",m.role,
-        coalesce(t.status='operational' AND s.status='active',false) AS available
+        coalesce(t.status='operational' AND s.status='active' AND (s.trial_ends_at IS NULL OR s.trial_ends_at > now()),false) AS available,
+        coalesce(s.trial_ends_at <= now(),false) AS "trialEnded"
         FROM dashboard.memberships m JOIN dashboard.tenants t ON t.id=m.tenant_id
         LEFT JOIN dashboard.subscriptions s ON s.tenant_id=t.id
         WHERE m.user_id=$1 AND m.active ORDER BY t.display_name`, [actor.id]);
@@ -465,7 +488,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'GET' && kind) return ratingFor(db, uuid(id), actor, kind, uuid(target));
     }
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|barge-audio|leads|team|contacts|notes|history|setup|test-call|voice-agent))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|barge-audio|leads|team|contacts|notes|history|setup|test-call|voice-agent|typing|duplicate|archive))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -478,6 +501,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'GET' && child) return thread(db, tenant, actor, slug(child));
         if (method === 'POST' && child) return send(db, tenant, actor, slug(child), body);
       }
+      if (module === 'messages' && child && suffix === 'typing' && method === 'POST') return typing(db, tenant, actor, slug(child));
       // Demo only: one open Call dashboard per workspace calls this to keep the simulator moving (see web/realtime.ts).
       if (method === 'GET' && module === 'pulse' && !child) return { ok: !!(await context(db, tenant, actor.id, 'calls')) };
       if (method === 'GET' && module === 'assistant' && !child) return assistantStatus(db, tenant, actor);
@@ -527,6 +551,8 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'campaigns' && child && suffix === 'setup' && method === 'PUT') return saveCampaignSetup(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'voice-agent' && method === 'PUT') return setCampaignVoiceAgent(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'contacts' && method === 'POST') return addCampaignContacts(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'campaigns' && child && suffix === 'duplicate' && method === 'POST') return duplicateCampaign(db, tenant, actor, uuid(child), correlation);
+      if (module === 'campaigns' && child && suffix === 'archive' && method === 'POST') return archiveCampaign(db, tenant, actor, uuid(child), correlation);
       if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);
       if (module === 'campaigns' && !suffix) {
         if (method === 'GET' && child) return campaignDetail(db, tenant, actor, slug(child));
@@ -568,8 +594,9 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
           // Admins manage the roster; managers read it to assign conversations.
           const workspace = await context(db, tenant, actor.id);
           if (!workspace.permissions.includes('members') && !workspace.permissions.includes('assign')) reject(403, 'forbidden');
-          return (await db.query(`SELECT m.user_id AS id,u.subject,m.slug,m.role,m.active FROM dashboard.memberships m
-            JOIN dashboard.users u ON u.id=m.user_id WHERE m.tenant_id=$1 ORDER BY u.subject`, [tenant])).rows;
+          // subject is the sign-in name (the Members page shows it as such); name is what people are called.
+          return (await db.query(`SELECT m.user_id AS id,u.subject,${displayName()} AS name,m.slug,m.role,m.active FROM dashboard.memberships m
+            JOIN dashboard.users u ON u.id=m.user_id WHERE m.tenant_id=$1 ORDER BY 3`, [tenant])).rows;
         }
         if (method === 'GET' && child) return memberProfile(db, tenant, actor, slug(child));
         if (method === 'PATCH' && child) return membership(db, actor, tenant, uuid(child), body, correlation);
@@ -684,6 +711,11 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
       json(res, 200, { password });
       return;
     }
+    if (path === '/api/config' && req.method === 'GET') {
+      // Public: tells the sign-up and sign-in pages whether self-serve accounts are open on this server.
+      json(res, 200, { selfServe: selfServe() });
+      return;
+    }
     if (path === '/api/health' && req.method === 'GET') {
       // Unauthenticated deployment check: reports only whether the database is usable, never its details.
       const database = await (verified ??= verifyRuntime()).then(() => 'ok', (error) => { verified = undefined; return databaseProblem(error); });
@@ -729,7 +761,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
     }
     if (req.method !== 'GET') reject(404, 'route_not_found');
     const asset = /^\/assets\/[\w.-]+\.(css|js|mp3|png)$/.exec(path);
-    const route = path === '/' || /^\/platform(?:\/(?:workspaces|subscriptions|grants|models|usage))?$/.test(path) || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:-[a-z]+)*(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
+    const route = path === '/' || /^\/(?:login|signup|verify|forgot-password|reset-password)$/.test(path) || /^\/platform(?:\/(?:workspaces|subscriptions|grants|models|usage))?$/.test(path) || /^\/workspaces\/[0-9a-f-]{36}(?:\/[a-z]+(?:-[a-z]+)*(?:\/[a-z0-9-]{1,100})?)?$/i.test(path);
     if (!asset && !route) reject(404, 'route_not_found');
     const data = await readFile(resolve('dist', asset ? path.slice(1) : 'index.html')).catch(() => reject(404, 'page_not_found'));
     res.writeHead(200, { 'Content-Type': staticTypes[asset?.[1] ?? 'html']! });

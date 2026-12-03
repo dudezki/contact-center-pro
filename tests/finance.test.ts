@@ -72,7 +72,7 @@ test('finance: points, quotes and rules, limited to finance users and admins', a
   const approved = await call(`${F}/quotes/${id}`, finance, 'PATCH', { note: 'Payroll run', status: 'approved' });
   assert.equal(approved.status, 200, JSON.stringify(approved.data));
   assert.equal(approved.data.quote.status, 'approved');
-  assert.equal(approved.data.quote.approvedByName, 'ns-finance');
+  assert.equal(approved.data.quote.approvedByName, 'Felix Moreno', 'shown by name (scripts/seed-names.ts), not the ns-finance sign-in');
   assert.equal((await call(F + '/quotes', finance, 'POST', { agentId: busiest.id, ...range })).status, 409);
   assert.equal((await call(`${F}/quotes/${id}`, finance, 'PATCH', { note: 'Changed' })).status, 409);
   assert.equal((await call(`${F}/quotes/${id}`, finance, 'DELETE')).status, 404);

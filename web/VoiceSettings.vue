@@ -11,6 +11,8 @@ import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type VoiceSettingsView } from './api';
 import { ago } from './labels';
+import { toast } from './toasts';
+import { confirmAction } from './confirm';
 
 const props = defineProps<{ tenant: string; provider: 'livekit' | 'vapi' }>();
 const emit = defineEmits<{ navigate: [url: string] }>();
@@ -18,7 +20,6 @@ const base = `/api/tenants/${props.tenant}/voice`;
 const view = ref<VoiceSettingsView>();
 const form = ref({ backend: 'livekit', outboundTrunk: '', agentName: '' });
 const problem = ref('');
-const notice = ref('');
 const busy = ref(false);
 const shownSecret = ref('');
 const copied = ref('');
@@ -33,9 +34,9 @@ async function loadVapi() {
   try { vapi.value = await api<VapiStatus>(`${base}/vapi`); vapiNumber.value = vapi.value.defaultNumberId ?? ''; } catch (reason) { problem.value = describe(reason); }
 }
 async function saveVapiNumber() {
-  busy.value = true; problem.value = ''; notice.value = '';
-  try { vapi.value = await api<VapiStatus>(`${base}/vapi`, 'PUT', { numberId: vapiNumber.value || null }); notice.value = 'Default Vapi number saved.'; }
-  catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+  busy.value = true;
+  try { vapi.value = await api<VapiStatus>(`${base}/vapi`, 'PUT', { numberId: vapiNumber.value || null }); toast.success('Default Vapi number saved.'); }
+  catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 const vapiNumberOptions = computed<SelectOption[]>(() => [{ value: '', label: 'None', detail: 'Campaigns use their own Vapi number' },
   ...(vapi.value?.numbers ?? []).map((item) => ({ value: item.id, label: item.e164, detail: item.campaign ? `Assigned to ${item.campaign}` : item.label ?? undefined }))]);
@@ -46,12 +47,12 @@ const runsCalls = computed(() => view.value?.backend === props.provider);
 const supported = computed(() => view.value?.backends.find((item) => item.key === props.provider)?.supported ?? false);
 const runningLabel = computed(() => view.value?.backends.find((item) => item.key === view.value?.backend)?.label ?? view.value?.backend);
 async function useForCalls() {
-  if (!view.value || !window.confirm(`Run this workspace's voice calls on ${serviceLabel.value}? New calls use it right away.`)) return;
+  if (!view.value || !(await confirmAction({ title: `Run voice calls on ${serviceLabel.value}?`, body: 'New calls in this workspace use it right away.', confirmLabel: `Use ${serviceLabel.value}` }))) return;
   form.value.backend = props.provider;
   await save();
 }
 async function changeBridge(enable: boolean) {
-  if (!enable && !window.confirm('Disconnect the bridge? New LiveKit calls will use the voice worker.')) return;
+  if (!enable && !(await confirmAction({ title: 'Disconnect the Vapi bridge?', body: 'New LiveKit calls will use the voice worker.', confirmLabel: 'Disconnect', danger: true }))) return;
   await run(async () => {
     await api(`${base}/vapi-bridge`, enable ? 'POST' : 'DELETE');
     return api<VoiceSettingsView>(`${base}/settings`);
@@ -73,19 +74,24 @@ const aiPage = computed(() => `/workspaces/${props.tenant}/agents`);
 const own = computed(() => view.value?.liveKitSource === 'workspace');
 
 async function run(action: () => Promise<VoiceSettingsView>, done: string) {
-  busy.value = true; problem.value = ''; notice.value = '';
-  try { const next = await action(); show(next); notice.value = done; return next; } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+  busy.value = true;
+  try { const next = await action(); show(next); toast.success(done); return next; } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 const save = () => run(async () => { const next = await saveSettings(); if (next.backend === 'vapi') await loadVapi(); return next; }, 'Voice settings saved.');
 const saveSettings = () => api<VoiceSettingsView>(`${base}/settings`, 'PUT', { backend: form.value.backend,
   outboundTrunk: form.value.outboundTrunk.trim() || null, agentName: form.value.agentName.trim() || null });
 async function generate() {
-  if (view.value?.worker.credential && !window.confirm('Generate a new credential? The worker using the current one stops answering until you update its secret.')) return;
+  const worker = view.value?.worker;
+  if (worker?.credential && !(await confirmAction({ title: 'Generate a new worker credential?', body: 'The worker using the current one stops answering until you update its secret.',
+    confirmLabel: 'Generate new credential', danger: true, typeToConfirm: worker.hint ?? 'replace', matchCase: !!worker.hint }))) return;
   const next = await run(() => api<VoiceSettingsView & { secret: string }>(`${base}/worker-secret`, 'POST'), 'Credential generated. Copy it now: it is not shown again.');
   if (next && 'secret' in next) shownSecret.value = String(next.secret);
 }
 async function revoke() {
-  if (!window.confirm('Revoke the worker credential? Your own worker stops answering calls.')) return;
+  // The phrase is the credential's last characters, as shown in step 2.
+  const hint = view.value?.worker.hint;
+  if (!(await confirmAction({ title: 'Revoke the worker credential?', body: 'Your own worker stops answering calls until you generate a new one.',
+    confirmLabel: 'Revoke credential', danger: true, typeToConfirm: hint ?? 'revoke', matchCase: !!hint }))) return;
   shownSecret.value = '';
   await run(() => api<VoiceSettingsView>(`${base}/worker-secret`, 'DELETE'), 'Credential revoked.');
 }
@@ -113,7 +119,6 @@ onMounted(() => { void load(); void loadVapi(); });
     <div class="block-head"><h3 id="voice-settings-title"><Icon name="calls" class="head-icon" />Voice calls</h3>
       <span v-if="view">{{ runsCalls ? `run on ${serviceLabel}` : `run on ${runningLabel}` }}</span></div>
     <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading voice settings…</span><i></i></div>
     <div v-if="view" class="voice-use">
       <p v-if="runsCalls" class="hint">{{ serviceLabel }} runs this workspace's voice calls.</p>

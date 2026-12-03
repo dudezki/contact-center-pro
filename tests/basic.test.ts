@@ -33,7 +33,7 @@ test('basic mode summarizes tool results without ids or contact details', () => 
   assert.match(leads, /- Ana Cruz, Acme \(SQL\)\n- Ben Ong \(new\)/);
   assert.doesNotMatch(leads, /555|x\b/);
   assert.match(formatters.quality({ evaluations: [{ score: 80, greeting: 5, accuracy: 3, compliance: 5, empathy: 4, resolution: 4 }], pending: [] }, true), /your average is 80%[\s\S]*Lowest area: \*\*accuracy/);
-  assert.match(formatters.performance([{ subject: 'ana', handled: 5, score: 91 }, { subject: 'leo', handled: 9, score: 70 }], false), /Most handled: \*\*leo[\s\S]*Top quality: \*\*ana[\s\S]*coaching: \*\*leo/);
+  assert.match(formatters.performance([{ name: 'ana', handled: 5, score: 91 }, { name: 'leo', handled: 9, score: 70 }], false), /Most handled: \*\*leo[\s\S]*Top quality: \*\*ana[\s\S]*coaching: \*\*leo/);
   assert.match(formatters.campaigns({ campaigns: [{ name: 'Spring | promo', status: 'active', live: 1, calls: 4, connected: 2, pending: 7 }] }, false), /\| Spring   promo \| 1 \| 4 \| 2 \| 7 \|/);
   assert.equal(formatters.conversations({ counts: [{ status: 'open', count: 2 }], queues: [] }, true), '**Conversations assigned to you:** 2 open, 0 pending, 0 closed.');
 });

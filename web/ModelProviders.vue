@@ -8,12 +8,13 @@ import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
 import { api, ApiError, type ModelProvider, type ProviderDefinition, type ProviderVersion } from './api';
 import { ago } from './labels';
+import { toast } from './toasts';
+import { confirmAction, confirmDiscard } from './confirm';
 
 const emit = defineEmits<{ drawer: [open: boolean] }>();
 const base = '/api/platform/model-providers';
 const providers = ref<ModelProvider[]>();
 const problem = ref('');
-const notice = ref('');
 const controller = new AbortController();
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 const formats: Record<string, string> = { 'anthropic-messages': 'Anthropic Messages', 'openai-chat': 'OpenAI Chat Completions' };
@@ -27,6 +28,7 @@ async function load() {
 type Draft = { key: string; label: string; json: string; note: string; current: number | null; versions: ProviderVersion[];
   test: { model: string; endpoint: string; apiKey: string; result: string; ok: boolean | null } };
 const draft = ref<Draft>();
+// drawerProblem: the version list failed to load or the JSON definition does not parse; save errors are toasts.
 const drawerProblem = ref('');
 const busy = ref(false);
 const dirty = ref(false);
@@ -60,8 +62,8 @@ async function loadVersions() {
     draft.value.current = result.provider.version;
   } catch (reason) { drawerProblem.value = describe(reason); }
 }
-function close() {
-  if (dirty.value && !window.confirm('Discard unsaved changes?')) return;
+async function close() {
+  if (dirty.value && !(await confirmDiscard())) return;
   draft.value = undefined;
   emit('drawer', false);
 }
@@ -76,36 +78,38 @@ async function save() {
   const definition = parsed();
   if (definition === undefined) return;
   const live = providers.value?.find((item) => item.key === value.key);
-  if (!isNew.value && live?.workspaces && !window.confirm(`${live.workspaces} ${live.workspaces === 1 ? 'workspace uses' : 'workspaces use'} ${value.label}. The new version applies to their next request. Save?`)) return;
+  if (!isNew.value && live?.workspaces && !(await confirmAction({ title: `Save a new version of ${value.label}?`,
+    body: `${live.workspaces} ${live.workspaces === 1 ? 'workspace uses' : 'workspaces use'} it. The new version applies to their next request.`, confirmLabel: 'Save version' }))) return;
   busy.value = true; drawerProblem.value = '';
   try {
     await api(`${base}/${value.key.trim()}`, 'PUT', { label: value.label, definition, note: value.note, ...(isNew.value ? {} : { expectedVersion: value.current }) });
-    notice.value = `${value.label} saved${isNew.value ? '' : ' as a new version'}.`;
+    toast.success(`${value.label} saved${isNew.value ? '' : ' as a new version'}.`);
     dirty.value = false; value.note = '';
     await Promise.all([load(), loadVersions()]);
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 async function restore(version: ProviderVersion) {
   const value = draft.value!;
-  if (!window.confirm(`Make version ${version.version} current for ${value.label}? Every workspace uses it from its next request.`)) return;
+  if (!(await confirmAction({ title: `Make version ${version.version} current for ${value.label}?`, body: 'Every workspace uses it from its next request.', confirmLabel: 'Make current' }))) return;
   busy.value = true; drawerProblem.value = '';
   try {
     await api(`${base}/${value.key}/rollback`, 'POST', { version: version.version });
     value.json = pretty(version.definition); dirty.value = false;
-    notice.value = `${value.label} is back on version ${version.version}.`;
+    toast.success(`${value.label} is back on version ${version.version}.`);
     await Promise.all([load(), loadVersions()]);
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 async function toggle(item: ModelProvider) {
-  if (item.active && !window.confirm(`Turn ${item.label} off? ${item.workspaces ? `${item.workspaces} ${item.workspaces === 1 ? 'workspace falls' : 'workspaces fall'} back to the platform default, and agents skip it.` : 'Workspaces can no longer choose it.'}`)) return;
-  problem.value = '';
+  if (item.active && !(await confirmAction({ title: `Turn ${item.label} off?`,
+    body: item.workspaces ? `${item.workspaces} ${item.workspaces === 1 ? 'workspace falls' : 'workspaces fall'} back to the platform default, and agents skip it.` : 'Workspaces can no longer choose it.',
+    confirmLabel: 'Turn off', danger: true }))) return;
   try {
     await api(`${base}/${item.key}/active`, 'PUT', { active: !item.active });
-    notice.value = `${item.label} turned ${item.active ? 'off' : 'on'}.`;
+    toast.success(`${item.label} turned ${item.active ? 'off' : 'on'}.`);
     await load();
-  } catch (reason) { problem.value = describe(reason); }
+  } catch (reason) { toast.error(describe(reason)); }
 }
 
 // Tests the definition in the editor (saved or not) with the key, address and model typed here. Nothing is stored.
@@ -119,7 +123,7 @@ async function test() {
       definition, model: value.test.model, apiKey: value.test.apiKey, ...(value.test.endpoint ? { endpoint: value.test.endpoint } : {}) });
     value.test.ok = result.ok;
     value.test.result = result.ok ? 'Connected. The model answered.' : ({ auth: 'The provider rejected the key.', model: 'The provider rejected the model name.', rate: 'The provider is rate limiting requests.' } as Record<string, string>)[result.problem ?? ''] ?? 'The provider did not answer.';
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 const needsEndpoint = computed(() => { try { return (JSON.parse(draft.value?.json ?? '{}') as ProviderDefinition).endpoint === 'tenant'; } catch { return false; } });
 
@@ -129,7 +133,6 @@ onBeforeUnmount(() => controller.abort());
 
 <template>
   <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" type="button" @click="load">Retry</button></p>
-  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <div v-if="!providers && !problem" class="skeleton" role="status"><span class="sr-only">Loading providers…</span><i></i><i></i><i></i></div>
 
   <section v-if="providers" class="block" aria-labelledby="providers-title">

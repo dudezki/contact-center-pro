@@ -13,6 +13,7 @@ import ProfileState from './ProfileState.vue';
 import { type SelectOption } from './UiSelect.vue';
 import { api, ApiError } from './api';
 import { ago, campaignLabels, roleLabel, stamp } from './labels';
+import { toast } from './toasts';
 
 type Step = { key: string; label: string };
 type Employee = {
@@ -34,10 +35,8 @@ const emit = defineEmits<{ navigate: [url: string]; title: [name: string] }>();
 const data = ref<Profile>();
 const problem = ref('');
 const missing = ref(false);
-const notice = ref('');
 const busy = ref(false);
 const draft = ref('');
-const noteProblem = ref('');
 const saving = ref(false);
 const noteLimit = 2000;
 let controller = new AbortController();
@@ -102,13 +101,13 @@ const aboutFields = computed<FieldDef[]>(() => {
 });
 const patchUrl = computed(() => `${base()}/hr-employees/${data.value?.employee.id}`);
 const historyUrl = computed(() => `${base()}/hr-history/${data.value?.employee.id}`);
-function fieldSaved() { notice.value = ''; void load(); }
+function fieldSaved() { void load(); }
 
 async function patch(body: Record<string, unknown>, message: string) {
   if (!data.value || busy.value) return;
-  busy.value = true; problem.value = '';
-  try { await api(patchUrl.value, 'PATCH', body); notice.value = message; await load(); }
-  catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Nothing was changed.'; }
+  busy.value = true;
+  try { await api(patchUrl.value, 'PATCH', body); toast.success(message); await load(); }
+  catch (reason) { toast.error(reason instanceof ApiError ? reason.message : 'Connection interrupted. Nothing was changed.'); }
   finally { busy.value = false; }
 }
 function toggleStep(key: string, on: boolean) {
@@ -135,9 +134,9 @@ const title = (item: Activity) => item.kind === 'change' ? `${fieldLabels[item.t
 async function addNote() {
   const body = draft.value.trim();
   if (!body || saving.value || !data.value) return;
-  saving.value = true; noteProblem.value = '';
+  saving.value = true;
   try { await api(`${base()}/hr-notes/${data.value.employee.id}`, 'POST', { body }); draft.value = ''; await load(); }
-  catch (reason) { noteProblem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Your note was not saved.'; }
+  catch (reason) { toast.error(reason instanceof ApiError ? reason.message : 'Connection interrupted. Your note was not saved.'); }
   finally { saving.value = false; }
 }
 const noteKey = (event: KeyboardEvent) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void addNote(); } };
@@ -175,7 +174,6 @@ const thisWeek = computed(() => (data.value?.shifts ?? []).filter((shift) => shi
             <span class="hint">Visible to HR and admins in this workspace. Notes can’t be edited.</span>
             <button class="primary small" :disabled="saving || !draft.trim()">{{ saving ? 'Saving…' : 'Save note' }}</button>
           </div>
-          <p v-if="noteProblem" class="alert" role="alert">{{ noteProblem }}</p>
         </form>
       </section>
       <div v-if="data" class="actions record-tools">
@@ -186,7 +184,6 @@ const thisWeek = computed(() => (data.value?.shifts ?? []).filter((shift) => shi
     </header>
 
     <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page('directory')" back-label="Back to the directory" @retry="load" @navigate="(url) => emit('navigate', url)" />
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
     <div v-if="data" class="record" role="region" aria-label="Employee activity and details" tabindex="0">
       <section class="record-about" aria-labelledby="hr-about" tabindex="0">

@@ -38,7 +38,8 @@ export const pool = new pg.Pool({
   max: Number(process.env.PG_POOL_MAX ?? (process.env.VERCEL ? 3 : 10)),
 });
 export type Client = pg.PoolClient;
-export type Actor = { id: string; subject: string };
+// subject is the sign-in name; name is the person's display name (server/names.ts), used in anything people read.
+export type Actor = { id: string; subject: string; name: string };
 
 export class HttpError extends Error {
   constructor(status: number, code: string) {

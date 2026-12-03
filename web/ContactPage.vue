@@ -13,6 +13,7 @@ import ContactField, { type FieldDef } from './ContactField.vue';
 import type { QuickTarget } from './QuickDetails.vue';
 import { api, ApiError, type ContactActivity, type ContactField as FieldKey, type ContactProfile } from './api';
 import { ago, campaignLabels, enrichmentLabels, leadLabels, leadSources, openLeadStatuses, segmentLabels, stamp } from './labels';
+import { toast } from './toasts';
 
 const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; edit: [target: { kind: 'contact'; slug: string }]; enrich: [people: { id: string; name: string }[]]; title: [name: string] }>();
@@ -20,10 +21,8 @@ const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]
 const data = ref<ContactProfile>();
 const problem = ref('');
 const missing = ref(false);
-const notice = ref('');
 const busy = ref(false);
 const draft = ref('');
-const noteProblem = ref('');
 const saving = ref(false);
 const filter = ref<'all' | 'notes' | 'calls' | 'conversations' | 'crm'>('all');
 let controller = new AbortController();
@@ -87,7 +86,7 @@ const aboutFields = computed<FieldDef[]>(() => {
   return fields;
 });
 function fieldSaved(field: FieldDef['field'], value: unknown) {
-  notice.value = field === 'do_not_call' ? (value ? 'Marked do not call. They leave every campaign that has not reached them.' : 'They can be called again.') : '';
+  if (field === 'do_not_call') toast.success(value ? 'Marked do not call. They leave every campaign that has not reached them.' : 'They can be called again.');
   void load();
 }
 
@@ -131,9 +130,9 @@ async function load() {
 
 async function act(work: () => Promise<string>) {
   if (busy.value) return;
-  busy.value = true; notice.value = ''; problem.value = '';
-  try { notice.value = await work(); await load(); }
-  catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  busy.value = true;
+  try { toast.success(await work()); await load(); }
+  catch (reason) { toast.error(reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'); }
   finally { busy.value = false; }
 }
 const makeLead = () => act(async () => {
@@ -144,14 +143,14 @@ const makeLead = () => act(async () => {
 async function addNote() {
   const body = draft.value.trim();
   if (!body || saving.value || !data.value) return;
-  saving.value = true; noteProblem.value = '';
+  saving.value = true;
   try {
     await api(`${base()}/contacts/${data.value.person.id}/notes`, 'POST', { body });
     draft.value = '';
     if (filter.value !== 'all' && filter.value !== 'notes') filter.value = 'all';
     await load();
   } catch (reason) {
-    noteProblem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Your note was not saved.';
+    toast.error(reason instanceof ApiError ? reason.message : 'Connection interrupted. Your note was not saved.');
   } finally { saving.value = false; }
 }
 function noteKey(event: KeyboardEvent) {
@@ -189,7 +188,6 @@ onBeforeUnmount(() => controller.abort());
             <span class="hint" :class="{ warn: draft.length > noteLimit - 100 }">{{ draft.length > noteLimit - 300 ? `${noteLimit - draft.length} characters left` : 'Visible to everyone with CRM access. Notes can’t be edited.' }}</span>
             <button class="primary small" :disabled="saving || !draft.trim()">{{ saving ? 'Saving…' : 'Save note' }}</button>
           </div>
-          <p v-if="noteProblem" class="alert" role="alert">{{ noteProblem }}</p>
         </form>
       </section>
       <div v-if="data" class="actions record-tools">
@@ -200,7 +198,6 @@ onBeforeUnmount(() => controller.abort());
     </header>
 
     <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page('contacts')" back-label="Back to contacts" @retry="load" @navigate="(url) => emit('navigate', url)" />
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
     <div v-if="data" class="record" role="region" aria-label="Contact activity and details" tabindex="0">
       <section class="record-about" aria-labelledby="record-about" tabindex="0">

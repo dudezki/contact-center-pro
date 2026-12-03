@@ -7,6 +7,7 @@ import UiSelect, { type SelectOption } from './UiSelect.vue';
 import ProfileState from './ProfileState.vue';
 import { api, ApiError, type LeadProfile } from './api';
 import { ago, leadLabels, leadSources, openLeadStatuses, segmentLabels, stamp } from './labels';
+import { toast } from './toasts';
 
 const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string]; edit: [target: { kind: 'lead'; slug: string }]; title: [name: string] }>();
@@ -14,7 +15,6 @@ const emit = defineEmits<{ navigate: [url: string]; edit: [target: { kind: 'lead
 const data = ref<LeadProfile>();
 const problem = ref('');
 const missing = ref(false);
-const notice = ref('');
 const busy = ref(false);
 let controller = new AbortController();
 
@@ -37,14 +37,14 @@ async function load() {
 
 async function setStatus(status: string) {
   if (busy.value || !data.value || status === data.value.lead.status) return;
-  busy.value = true; notice.value = ''; problem.value = '';
+  busy.value = true;
   try {
     await api(`/api/tenants/${props.tenant}/leads/${data.value.lead.id}`, 'PATCH', { status });
     const label = leadLabels[status as keyof typeof leadLabels];
     // MQL and SQL stay in capitals.
-    notice.value = `${data.value.lead.name} moved to ${label === label.toUpperCase() ? label : label.toLowerCase()}.`;
+    toast.success(`${data.value.lead.name} moved to ${label === label.toUpperCase() ? label : label.toLowerCase()}.`);
     await load();
-  } catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  } catch (reason) { toast.error(reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'); }
   finally { busy.value = false; }
 }
 
@@ -69,7 +69,6 @@ onBeforeUnmount(() => controller.abort());
   </div>
 
   <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page('leads')" back-label="Back to leads" @retry="load" @navigate="(url) => emit('navigate', url)" />
-  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
   <template v-if="data">
     <dl class="facts">

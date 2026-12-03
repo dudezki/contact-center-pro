@@ -36,6 +36,10 @@ if (users) {
   for (const account of await (await import('./seed-finance.ts')).seedFinance(db)) console.log(`vercel-db: added ${account.user}: ${account.password}`);
   const hr = await (await import('./seed-hr.ts')).seedHr(db);
   if (hr.shifts || hr.credentials.length) console.log(`vercel-db: HR demo: ${hr.shifts} shifts${hr.credentials.length ? ', added ns-hr' : ''}.`);
+  const campaigns = await (await import('./seed-campaigns.ts')).seedCampaigns(db);
+  if (campaigns) console.log(`vercel-db: added ${campaigns} demo campaigns.`);
+  const renamed = await (await import('./seed-names.ts')).seedNames(db);
+  if (renamed) console.log(`vercel-db: gave ${renamed} demo accounts their full names.`);
 }
 await db.end();
 if (users === 0) {

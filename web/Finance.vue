@@ -9,6 +9,8 @@ import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError } from './api';
+import { toast } from './toasts';
+import { confirmAction } from './confirm';
 
 type Track = 'all' | 'inbound' | 'outbound';
 type Metric = { key: string; track: Track; label: string; unit: string; points: number; help: string };
@@ -16,7 +18,7 @@ type Rule = { metric: string; points: number; active: boolean };
 type Tier = { name: string; minPoints: number; multiplier: number };
 type Rules = { canManage: boolean; metrics: Metric[]; currency: string; amountPerPoint: number; minPoints: number; tiers: Tier[]; rules: Rule[] };
 type Line = { metric: string; count: number; points: number; total: number };
-type AgentRow = { id: string; subject: string; slug: string; counts: Record<string, number>; lines: Line[]; totalPoints: number; amount: number;
+type AgentRow = { id: string; name: string; slug: string; counts: Record<string, number>; lines: Line[]; totalPoints: number; amount: number;
   qualifies: boolean; tier: Tier | null; multiplier: number; trackPoints: Record<Track, number>; nextTier: (Tier & { needed: number }) | null;
   quote: { id: string; number: number; status: 'draft' | 'approved' } | null };
 type Funnel = { mql: number; sql: number; won: number; uncredited: number; csat: { ratings: number; average: number | null; positive: number } };
@@ -29,7 +31,6 @@ const props = defineProps<{ tenant: string; page: string; item: string }>();
 const emit = defineEmits<{ navigate: [path: string]; drawer: [open: boolean] }>();
 const base = `/api/tenants/${props.tenant}/finance`;
 const problem = ref('');
-const notice = ref('');
 const busy = ref(false);
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 const pageUrl = (page: string, item = '') => `/workspaces/${props.tenant}/${page}${item ? '/' + item : ''}`;
@@ -76,16 +77,16 @@ async function loadPoints() {
   catch (reason) { problem.value = describe(reason); }
 }
 async function generate(agent?: AgentRow) {
-  busy.value = true; problem.value = ''; notice.value = '';
+  busy.value = true;
   try {
     const result = await api<{ quotes: { number: number; refreshed: boolean }[] }>(`${base}/quotes`, 'POST',
       agent ? { agentId: agent.id, ...range.value } : { all: true, ...range.value });
     const count = result.quotes.length;
-    notice.value = !count ? 'No qualifying agents without an approved quote for this period.'
-      : agent ? `${result.quotes[0].refreshed ? 'Refreshed' : 'Created'} draft ${code(result.quotes[0].number)} for ${agent.subject}.`
-      : `${count} draft quote${count === 1 ? '' : 's'} ready for review.`;
+    if (!count) toast.info('No qualifying agents without an approved quote for this period.');
+    else toast.success(agent ? `${result.quotes[0].refreshed ? 'Refreshed' : 'Created'} draft ${code(result.quotes[0].number)} for ${agent.name}.`
+      : `${count} draft quote${count === 1 ? '' : 's'} ready for review.`);
     await loadPoints();
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 // ---- Incentive quotes ----
@@ -107,10 +108,8 @@ async function loadQuotes() {
 const open = ref<Quote>();
 const canManageOpen = ref(false);
 const note = ref('');
-const drawerProblem = ref('');
 watch(open, (value, previous) => { if (!!value !== !!previous) emit('drawer', !!value); });
 async function openQuote(ref_: string, replace = true) {
-  drawerProblem.value = '';
   try {
     const data = await api<{ canManage: boolean; quote: Quote }>(`${base}/quotes/${ref_}`);
     open.value = data.quote; canManageOpen.value = data.canManage; note.value = data.quote.note;
@@ -127,24 +126,25 @@ function closeQuote() {
 async function saveQuote(approve: boolean) {
   const quote = open.value;
   if (!quote) return;
-  busy.value = true; drawerProblem.value = '';
+  busy.value = true;
   try {
     const data = await api<{ quote: Quote }>(`${base}/quotes/${quote.id}`, 'PATCH', approve ? { note: note.value, status: 'approved' } : { note: note.value });
     open.value = data.quote;
-    notice.value = approve ? `${code(data.quote.number)} approved.` : `${code(data.quote.number)} saved.`;
+    toast.success(approve ? `${code(data.quote.number)} approved.` : `${code(data.quote.number)} saved.`);
     if (props.page === 'quotes') await loadQuotes(); else await loadPoints();
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 async function removeQuote() {
   const quote = open.value;
-  if (!quote || !window.confirm(`Delete draft ${code(quote.number)}?`)) return;
-  busy.value = true; drawerProblem.value = '';
+  if (!quote || !(await confirmAction({ title: `Delete draft ${code(quote.number)}?`, body: `The quote for ${quote.agent} is removed. This cannot be undone.`,
+    confirmLabel: 'Delete quote', danger: true, typeToConfirm: code(quote.number) }))) return;
+  busy.value = true;
   try {
     await api(`${base}/quotes/${quote.id}`, 'DELETE');
-    notice.value = `${code(quote.number)} deleted.`;
+    toast.success(`${code(quote.number)} deleted.`);
     closeQuote();
     if (props.page === 'quotes') await loadQuotes(); else await loadPoints();
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 const drawerMetrics = computed(() => props.page === 'quotes' ? list.value?.metrics : points.value?.metrics);
 
@@ -171,15 +171,15 @@ async function loadRules() {
   try { rules.value = await api<Rules>(`${base}/rules`); resetForm(); } catch (reason) { problem.value = describe(reason); }
 }
 async function saveRules() {
-  busy.value = true; problem.value = ''; notice.value = '';
+  busy.value = true;
   try {
     rules.value = await api<Rules>(`${base}/rules`, 'PUT', { ...form.value, currency: form.value.currency.toUpperCase(),
       amountPerPoint: Number(form.value.amountPerPoint), minPoints: Number(form.value.minPoints),
       rules: form.value.rules.map((rule) => ({ ...rule, points: Number(rule.points) })),
       tiers: form.value.tiers.map((tier) => ({ name: tier.name.trim(), minPoints: Number(tier.minPoints), multiplier: Number(tier.multiplier) })) });
     resetForm();
-    notice.value = 'Point rules saved. New and refreshed draft quotes use them; approved quotes keep theirs.';
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+    toast.success('Point rules saved. New and refreshed draft quotes use them; approved quotes keep theirs.');
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 onMounted(async () => {
@@ -192,7 +192,6 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
 
 <template>
   <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
-  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
   <template v-if="page === 'points'">
     <div class="finance-bar">
@@ -224,7 +223,7 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
         <th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
       <tbody>
         <tr v-for="agent in points.agents" :key="agent.id">
-          <td><span class="subject">{{ agent.subject }}</span></td>
+          <td><span class="subject">{{ agent.name }}</span></td>
           <td v-for="track in tracks" :key="track.key" class="numeric mono hide-sm" tabindex="0" :data-tip="trackTip(agent, track.key)">{{ num(agent.trackPoints[track.key]) }}</td>
           <td class="numeric mono"><strong>{{ num(agent.totalPoints) }}</strong></td>
           <td><span v-if="agent.tier" class="status is-ready" tabindex="0" :data-tip="tierTip(agent)">{{ agent.tier.name }}{{ multiplied(agent.multiplier) }}</span>
@@ -238,7 +237,7 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
           </td>
           <td class="view-col">
             <button v-if="points.canManage && agent.quote?.status !== 'approved'" class="view-button" type="button" :disabled="busy"
-              :aria-label="(agent.quote ? 'Refresh quote for ' : 'Generate quote for ') + agent.subject" :data-tip="agent.quote ? 'Refresh draft' : 'Generate quote'" @click="generate(agent)"><Icon :name="agent.quote ? 'history' : 'plus'" /></button>
+              :aria-label="(agent.quote ? 'Refresh quote for ' : 'Generate quote for ') + agent.name" :data-tip="agent.quote ? 'Refresh draft' : 'Generate quote'" @click="generate(agent)"><Icon :name="agent.quote ? 'history' : 'plus'" /></button>
           </td>
         </tr>
         <tr v-if="!points.agents.length"><td :colspan="tracks.length + 6" class="empty">No human agents in this workspace.</td></tr>
@@ -326,7 +325,7 @@ onBeforeUnmount(() => { if (open.value) emit('drawer', false); });
   <Teleport to="body">
     <Transition name="slide">
       <div v-if="open" class="panel-layer">
-        <QuickView :title="code(open.number) + ' · ' + open.agent" :problem="drawerProblem" @close="closeQuote">
+        <QuickView :title="code(open.number) + ' · ' + open.agent" @close="closeQuote">
           <template #eyebrow>Incentive quote · <span class="status" :class="open.status === 'approved' ? 'is-closed' : 'is-pending'">{{ open.status === 'approved' ? 'Approved' : 'Draft' }}</span></template>
           <section class="side-section">
           <dl class="facts">

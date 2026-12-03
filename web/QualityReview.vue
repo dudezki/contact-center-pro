@@ -14,7 +14,7 @@ import { clock } from './labels';
 import { callSamples } from './callSamples';
 import QuickView from './QuickView.vue';
 
-const props = defineProps<{ tenant: string; item: Reviewable; criteria: readonly (keyof Scores)[]; busy: boolean; problem: string }>();
+const props = defineProps<{ tenant: string; item: Reviewable; criteria: readonly (keyof Scores)[]; busy: boolean }>();
 const emit = defineEmits<{ close: []; dirty: []; save: [scores: Scores, notes: string, clips: Clip[]] }>();
 const id = useId();
 const title = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
@@ -278,7 +278,7 @@ onBeforeUnmount(() => { releaseEvidence(); clips.value.forEach((clip) => URL.rev
 </script>
 
 <template>
-  <QuickView :title="item.subject" :problem="problem" wide @close="emit('close')">
+  <QuickView :title="item.subject" wide @close="emit('close')">
     <template #eyebrow>Score conversation</template>
     <div class="quality-review">
       <p class="meta quality-review-meta"><span>{{ item.agent }}</span><span>{{ item.queue }}</span><span>{{ title(item.channel) }}</span><span v-if="item.handleSeconds">{{ clock(item.handleSeconds) }}</span></p>

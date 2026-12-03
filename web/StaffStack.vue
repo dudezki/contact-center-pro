@@ -4,11 +4,13 @@
 // tucks under it (withAgent) and leaves that agent out of the circles; otherwise the agent leads the stack. The pill is
 // one button; it opens everyone (the AI agent first) on the shared popover surface with a link to the Team tab, where
 // staffing is changed (the server checks who may change it). Escape or a click outside closes the popover and focus
-// returns to the stack.
+// returns to the stack. A mouse hovering the stack opens it too (without moving focus), and leaving closes it again
+// unless it was opened by a click or the keyboard.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import AgentAvatar from './AgentAvatar.vue';
 import Icon from './Icon.vue';
 import { speakingAgent, type CampaignDetail } from './api';
+import { stackOverflow } from './staffing';
 
 const props = defineProps<{ detail: CampaignDetail; withAgent?: boolean }>();
 const emit = defineEmits<{ team: [] }>();
@@ -32,8 +34,9 @@ const entries = computed<Entry[]>(() => {
   return list;
 });
 const circles = computed(() => props.withAgent ? entries.value.filter((item) => item.kind !== 'ai') : entries.value);
-const visible = computed(() => circles.value.slice(0, most));
-const more = computed(() => circles.value.length - visible.value.length);
+const stack = computed(() => stackOverflow(circles.value, most));
+const visible = computed(() => stack.value.visible);
+const more = computed(() => stack.value.more);
 const summary = computed(() => {
   const names = entries.value.map((item) => item.name);
   return 'Staffed by ' + (names.length > 3 ? names.slice(0, 3).join(', ') + ` and ${names.length - 3} more` : names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names.at(-1) : names[0]);
@@ -43,14 +46,33 @@ const open = ref(false);
 const root = ref<HTMLElement>();
 const trigger = ref<HTMLButtonElement>();
 const pop = ref<HTMLElement>();
+// 'hover' while only a mouse over the stack holds it open; 'pinned' after a click or Enter.
+const mode = ref<'hover' | 'pinned'>('pinned');
 async function show() {
+  mode.value = 'pinned';
   open.value = true;
   await nextTick();
   pop.value?.focus({ preventScroll: true });
 }
 function close(refocus = false) {
   open.value = false;
+  window.clearTimeout(leaving);
   if (refocus) trigger.value?.focus({ preventScroll: true });
+}
+let leaving: number | undefined;
+function enter(event: PointerEvent) {
+  if (event.pointerType !== 'mouse') return;
+  window.clearTimeout(leaving);
+  if (!open.value) { mode.value = 'hover'; open.value = true; }
+}
+function leave(event: PointerEvent) {
+  if (event.pointerType !== 'mouse' || mode.value !== 'hover') return;
+  // A short grace period lets the pointer cross the gap between the stack and the popover.
+  leaving = window.setTimeout(() => { if (mode.value === 'hover') close(); }, 160);
+}
+function clickTrigger() {
+  if (open.value && mode.value === 'pinned') close();
+  else void show();
 }
 function toTeam() {
   close();
@@ -61,13 +83,13 @@ watch(open, (now) => {
   if (now) document.addEventListener('pointerdown', outside, true);
   else document.removeEventListener('pointerdown', outside, true);
 });
-onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true));
+onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside, true); window.clearTimeout(leaving); });
 </script>
 
 <template>
-  <div ref="root" class="staff-stack" :class="{ 'with-agent': withAgent }">
+  <div ref="root" class="staff-stack" :class="{ 'with-agent': withAgent }" @pointerenter="enter" @pointerleave="leave">
     <button v-if="circles.length" ref="trigger" type="button" class="staff-stack-trigger" :aria-label="summary + '. Show everyone'" aria-haspopup="dialog"
-      :aria-expanded="open" aria-controls="staff-stack-pop" @click="open ? close() : show()">
+      :aria-expanded="open" aria-controls="staff-stack-pop" @click="clickTrigger">
       <span v-for="item in visible" :key="item.key" class="staff-dot" :data-tip="item.name"><AgentAvatar :name="item.name" :src="item.avatar" size="sm" /></span>
       <span v-if="more" class="staff-dot staff-more" :data-tip="`${more} more`" aria-hidden="true">+{{ more }}</span>
     </button>

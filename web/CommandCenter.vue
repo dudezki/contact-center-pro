@@ -12,7 +12,7 @@ import QuickView from './QuickView.vue';
 import { api, type CallFloor, type CampaignBoard, type Context, type Count } from './api';
 import { assistant, loadChats, loadStatus, newChat, openChat, removeChat, send } from './assistant';
 
-const props = defineProps<{ workspace: Context; subject: string; sections: string[] }>();
+const props = defineProps<{ workspace: Context; firstName: string; sections: string[] }>();
 const emit = defineEmits<{ navigate: [href: string] }>();
 
 type Figure = { label: string; value: string; note: string; section: string; alert?: boolean; question: string };
@@ -149,7 +149,7 @@ watch(() => [assistant.live?.text.length, assistant.live?.steps.length], () => {
 
     <template v-if="!chatting">
       <div class="cc-start">
-        <p class="cc-greet"><span class="cc-hi">Hi {{ subject }},</span> what is your command?</p>
+        <p class="cc-greet"><span class="cc-hi">Hi {{ firstName }},</span> what is your command?</p>
         <p v-if="basic" class="cc-basic-note" role="status">
           <span class="cc-badge">Basic mode</span>
           No language model is connected, so the assistant answers common questions from your data with fixed rules.

@@ -9,6 +9,8 @@ import QuickView from './QuickView.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type ContactProfile, type ConversationDetail, type LeadProfile, type Member, type MemberProfile } from './api';
 import { leadLabels, openLeadStatuses, roleLabel, segmentLabels } from './labels';
+import { toast } from './toasts';
+import { confirmAction, confirmDiscard } from './confirm';
 
 export type EditTarget =
   | { kind: 'conversation'; id: string }
@@ -56,7 +58,7 @@ async function load() {
       if (props.permissions.includes('assign')) {
         const people = await get<Member[]>('members');
         assignees.value = [{ value: '', label: 'Unassigned', icon: 'human' },
-          ...people.filter((member) => member.active).map((member) => ({ value: member.id, label: member.subject, detail: roleLabel(member.role), avatar: member.subject }))];
+          ...people.filter((member) => member.active).map((member) => ({ value: member.id, label: member.name, detail: roleLabel(member.role), avatar: member.name }))];
       }
       id.value = row.id; heading.value = row.subject;
       start({ status: row.status, ...(props.permissions.includes('assign') ? { assignedUserId: row.assignedUserId ?? '' } : {}) });
@@ -73,7 +75,7 @@ async function load() {
       start({ status: data.lead.status, ownerId: data.lead.ownerId ?? '' });
     } else {
       const data = await get<MemberProfile>('members/' + target.slug);
-      id.value = data.member.id; heading.value = data.member.subject;
+      id.value = data.member.id; heading.value = data.member.name;
       closed.value = !data.member.active;
       start({ role: data.member.role, active: data.member.active });
     }
@@ -100,18 +102,22 @@ async function save() {
   if (busy.value || !changed.value.length) return;
   const kind = props.target.kind;
   const part = { conversation: 'conversations', contact: 'contacts', lead: 'leads', member: 'members' }[kind];
-  busy.value = true; problem.value = '';
+  // Turning a member off removes their access: they are named again before it happens.
+  if (kind === 'member' && original.value.active === true && form.value.active === false && !(await confirmAction({
+    title: `Remove ${heading.value} from this workspace?`, body: 'They lose access right away and their seat is freed. Their history stays.',
+    confirmLabel: 'Remove access', danger: true, typeToConfirm: heading.value, matchCase: false }))) return;
+  busy.value = true;
   try {
     await api(`${base}/${part}/${id.value}`, 'PATCH', body());
     original.value = { ...form.value };
     emit('saved', `${heading.value} updated.`);
   } catch (reason) {
-    problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
+    toast.error(reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.');
   } finally { busy.value = false; }
 }
 
-function close() {
-  if (changed.value.length && !window.confirm('Discard unsaved changes?')) return;
+async function close() {
+  if (changed.value.length && !(await confirmDiscard())) return;
   emit('close');
 }
 

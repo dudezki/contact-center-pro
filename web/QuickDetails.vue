@@ -68,7 +68,7 @@ const heading = computed(() => {
   const target = props.target;
   if (target.kind === 'queue') return props.queue?.stats.name ?? 'Queue';
   if (target.kind === 'evaluation') return props.evaluation?.subject ?? 'Scorecard';
-  if (target.kind === 'agent') return props.agent?.subject ?? agentDetail.value?.name ?? 'Agent';
+  if (target.kind === 'agent') return props.agent?.name ?? agentDetail.value?.name ?? 'Agent';
   if (target.kind === 'conversation') return conversation.value?.subject ?? 'Conversation';
   if (target.kind === 'call') return call.value ? `${title(call.value.direction)} call` : 'Call';
   return list.value?.name ?? 'Prospect list';

@@ -11,6 +11,7 @@ import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
 import UiSelect from './UiSelect.vue';
 import type { CampaignDetail } from './api';
+import { coveredBy as coverage, staffCrew, staffLine, staffingChanged } from './staffing';
 
 type TeamForm = { managerId: string; agentIds: string[]; teamIds: string[] };
 type NewTeam = { open: boolean; name: string; memberIds: string[] };
@@ -26,25 +27,14 @@ const manager = computed(() => props.detail.options.managers.find((item) => item
 const teams = computed(() => props.detail.options.teams.map((team) => ({ ...team, people: team.memberIds.map((id, index) => ({ id, name: team.members[index] ?? 'Former member' })) })));
 const chosenTeams = computed(() => teams.value.filter((team) => form.value.teamIds.includes(team.id)));
 // Which selected team already covers an agent, for the note on its card.
-const coveredBy = computed(() => {
-  const map = new Map<string, string>();
-  for (const team of chosenTeams.value) for (const id of team.memberIds) if (!map.has(id)) map.set(id, team.name);
-  return map;
-});
+const coveredBy = computed(() => coverage(chosenTeams.value));
 const agentName = (id: string) => props.detail.options.agents.find((item) => item.id === id)?.name ?? props.detail.agents.find((item) => item.id === id)?.name ?? 'Former member';
-// Everyone who would take this campaign's human calls with the picks as they stand.
-const crew = computed(() => {
-  const map = new Map<string, string>();
-  for (const team of chosenTeams.value) for (const person of team.people) map.set(person.id, person.name);
-  for (const id of form.value.agentIds) map.set(id, agentName(id));
-  return [...map].map(([id, name]) => ({ id, name }));
-});
-const crewLine = computed(() => [...chosenTeams.value.map((team) => team.name),
-  ...form.value.agentIds.filter((id) => !coveredBy.value.has(id)).map(agentName)].join(' + '));
+// Everyone who would take this campaign's human calls with the picks as they stand, each person once.
+const crew = computed(() => staffCrew(chosenTeams.value, form.value.agentIds, agentName));
+const crewLine = computed(() => staffLine(chosenTeams.value, form.value.agentIds, agentName));
 
-const same = (a: string[], b: string[]) => a.length === b.length && a.every((item) => b.includes(item));
-const changed = computed(() => form.value.managerId !== props.detail.campaign.managerId
-  || !same(form.value.teamIds, props.detail.teams) || !same(form.value.agentIds, props.detail.agents.map((item) => item.id)));
+const changed = computed(() => staffingChanged(form.value,
+  { managerId: props.detail.campaign.managerId, teamIds: props.detail.teams, agentIds: props.detail.agents.map((item) => item.id) }));
 watch(changed, (value) => emit('dirty', value));
 watch(() => newTeam.value.open, (open) => emit('drawer', open));
 
@@ -75,7 +65,7 @@ const aiNote = computed(() => props.aiName ? ` AI agents like ${props.aiName} ar
               <span class="avatar-row" aria-hidden="true"><AgentAvatar v-for="person in team.people.slice(0, 3)" :key="person.id" :name="person.name" size="xs" /></span>
               <span class="pick-names">{{ team.people.map((person) => person.name).join(', ') }}</span>
             </span>
-            <span v-else class="pick-names muted">No members yet</span>
+            <span v-else class="pick-names muted">No members yet · Add people in Teams</span>
           </span>
         </label>
         <button type="button" class="pick-card pick-new" @click="newTeam.open = true"><Icon name="plus" />New team</button>
@@ -106,7 +96,7 @@ const aiNote = computed(() => props.aiName ? ` AI agents like ${props.aiName} ar
         <span v-if="crewLine" class="crew-line">· {{ crewLine }}</span>
       </div>
       <button class="ghost" type="button" :disabled="busy || !changed" @click="emit('discard')">Discard</button>
-      <button class="primary" :disabled="busy">Save staffing</button>
+      <button class="primary" :disabled="busy || !changed">Save staffing</button>
     </div>
   </form>
 

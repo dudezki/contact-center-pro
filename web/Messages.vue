@@ -4,23 +4,26 @@
 // Day to day, chats open in windows from the header's chat button (web/ChatList.vue, web/ChatWindows.vue); this page
 // keeps direct links and bookmarks working and gives a roomier view.
 import { computed, ref } from 'vue';
-import ChatInput from './ChatInput.vue';
+import ChatComposer from './ChatComposer.vue';
+import ChatThread from './ChatThread.vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
-import { dms, isOnline } from './dms';
+import { dms, isOnline, isTyping } from './dms';
 import { initials, roleNames, tone, useChat, when } from './chat';
 
 const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string] }>();
 
 const log = ref<HTMLElement>();
-const input = ref<InstanceType<typeof ChatInput>>();
-const { chat, problem, draft, sending, lastMine, send: post } = useChat(() => props.tenant, () => props.slug, () => true, log);
+const input = ref<InstanceType<typeof ChatComposer>>();
+const { chat, problem, draft, sending, send: post } = useChat(() => props.tenant, () => props.slug, () => true, log);
+const typing = computed(() => isTyping(props.slug));
+const queueUrl = () => `/workspaces/${props.tenant}/calls`;
 
 const url = (slug: string) => `/workspaces/${props.tenant}/messages/${slug}`;
 const startOptions = computed<SelectOption[]>(() => dms.people.map((item) => ({ value: item.slug, label: item.name, detail: roleNames[item.role] ?? item.role, avatar: item.name })));
 
-async function send() { await post(); input.value?.focus(); }
+async function send(share?: string) { await post(share ? { queueId: share } : undefined); input.value?.focus(); }
 </script>
 
 <template>
@@ -51,21 +54,18 @@ async function send() { await post(); input.value?.focus(); }
           <a class="dm-back" :href="'/workspaces/' + tenant + '/messages'" aria-label="All chats" @click.prevent="emit('navigate', '/workspaces/' + tenant + '/messages')"><Icon name="back" /></a>
           <template v-if="chat">
             <span class="avatar chat-avatar" :class="'tone-' + tone(chat.person.name)" aria-hidden="true">{{ initials(chat.person.name) }}<i v-if="isOnline(chat.person.id)" class="presence"></i></span>
-            <div><h2>{{ chat.person.name }}</h2><p>{{ roleNames[chat.person.role] ?? chat.person.role }}{{ chat.person.active ? isOnline(chat.person.id) ? ' · Online' : '' : ' · no longer in this workspace' }}</p></div>
+            <div><h2>{{ chat.person.name }}</h2><p v-if="typing" class="dm-typing">typing…</p><p v-else>{{ roleNames[chat.person.role] ?? chat.person.role }}{{ chat.person.active ? isOnline(chat.person.id) ? ' · Online' : '' : ' · no longer in this workspace' }}</p></div>
           </template>
         </header>
-        <ol v-if="chat?.messages.length" ref="log" class="dm-log" aria-live="polite">
-          <li v-for="message in chat.messages" :key="message.id" :class="message.senderId === chat.person.id ? 'theirs' : 'mine'">
-            <p class="dm-bubble">{{ message.body }}</p>
-            <time :datetime="message.createdAt">{{ when(message.createdAt) }}<template v-if="message === lastMine && message.readAt"> · Seen</template></time>
-          </li>
-        </ol>
+        <div v-if="chat?.messages.length || typing" ref="log" class="dm-log">
+          <ChatThread :messages="chat?.messages ?? []" :me="dms.me" :other-name="chat?.person.name ?? ''" :typing="typing"
+            :label="'Chat with ' + (chat?.person.name ?? '')" :queue-url="queueUrl" @navigate="(url) => emit('navigate', url)" />
+        </div>
         <p v-else-if="chat" class="dm-empty">Say hello to {{ chat.person.name }}.</p>
         <div v-else-if="!problem" class="skeleton" role="status"><span class="sr-only">Loading the chat…</span><i></i><i></i></div>
         <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
         <div v-if="chat?.person.active" class="dm-compose">
-          <ChatInput ref="input" v-model="draft" id="dm-input" :label="'Message ' + chat.person.name" :placeholder="'Message ' + chat.person.name"
-            compact :can-send="!sending && !!draft.trim()" @submit="send" />
+          <ChatComposer ref="input" v-model="draft" id="dm-input" :slug="slug" :name="chat.person.name" :sending="sending" @send="send()" @share="send" />
         </div>
       </template>
       <p v-else class="dm-empty dm-pick">Choose a chat, or message someone new.</p>

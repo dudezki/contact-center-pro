@@ -7,6 +7,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import QuickView from './QuickView.vue';
 import { api, ApiError, type EnrichmentField, type EnrichmentRun, type EnrichmentSources } from './api';
 import { enrichmentLabels } from './labels';
+import { toast } from './toasts';
 
 const props = defineProps<{ tenant: string; people: { id: string; name: string }[] }>();
 const emit = defineEmits<{ close: []; applied: [message: string]; navigate: [url: string] }>();
@@ -66,14 +67,14 @@ function pickAll(only: 'fills' | 'all' | 'none') {
 
 async function applyPicked() {
   if (busy.value || !run.value) return;
-  busy.value = true; problem.value = '';
+  busy.value = true;
   try {
     const accept = [...picked.value].map((item) => { const [personId, field] = item.split('|'); return { personId, field }; });
     const result = await api<{ applied: number; kept: number; stale: number; people: number }>(`${base}/runs/${run.value.id}/apply`, 'POST', { accept });
     emit('applied', `Updated ${result.applied} ${result.applied === 1 ? 'field' : 'fields'} on ${result.people} ${result.people === 1 ? 'contact' : 'contacts'} from ${run.value.label}.`
       + (result.stale ? ` ${result.stale} skipped because the contact changed after the preview.` : ''));
   } catch (reason) {
-    problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
+    toast.error(reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.');
   } finally { busy.value = false; }
 }
 

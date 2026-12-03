@@ -11,6 +11,8 @@ import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type DataSource, type DataSourcesView, type IntegrationsView, type LlmIntegration } from './api';
 import { ago } from './labels';
 import { integrationTabs, type IntegrationTab } from './integrationTabs';
+import { toast } from './toasts';
+import { confirmAction, confirmDiscard } from './confirm';
 
 const props = defineProps<{ tenant: string; tab: IntegrationTab }>();
 const emit = defineEmits<{ drawer: [open: boolean]; navigate: [path: string] }>();
@@ -47,7 +49,6 @@ const base = `/api/tenants/${props.tenant}`;
 const view = ref<IntegrationsView>();
 const sources = ref<DataSourcesView | null>();
 const problem = ref('');
-const notice = ref('');
 const busy = ref(false);
 const controller = new AbortController();
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
@@ -72,41 +73,40 @@ const keyLabel = (item: { hasKey: boolean; keyHint: string | null }) => item.has
 const usePlatform = computed(() => view.value?.active === 'platform');
 
 async function choose(provider: string) {
-  busy.value = true; notice.value = ''; problem.value = '';
+  busy.value = true; problem.value = '';
   try {
     view.value = await api<IntegrationsView>(`${base}/integrations/assistant`, 'PUT', { provider });
-    notice.value = provider === 'platform' ? 'The assistant now uses the platform default.'
-      : `The assistant now uses ${view.value.providers.find((item) => item.provider === provider)?.label}.`;
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+    toast.success(provider === 'platform' ? 'The assistant now uses the platform default.'
+      : `The assistant now uses ${view.value.providers.find((item) => item.provider === provider)?.label}.`);
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 type Drawer =
   | { kind: 'llm'; item: LlmIntegration; model: string; endpoint: string; apiKey: string; clearKey: boolean; use: boolean }
   | { kind: 'data'; item: DataSource; enabled: boolean; mode: 'sandbox' | 'live'; apiKey: string; clearKey: boolean };
 const drawer = ref<Drawer>();
-const drawerProblem = ref('');
 const testResult = ref<{ ok: boolean; text: string }>();
 const dirty = ref(false);
 watch(drawer, (value, previous) => { if (!!value !== !!previous) emit('drawer', !!value); });
 
 function configure(item: LlmIntegration) {
-  drawerProblem.value = ''; testResult.value = undefined; dirty.value = false;
+  testResult.value = undefined; dirty.value = false;
   drawer.value = { kind: 'llm', item, model: item.model ?? item.suggestedModel, endpoint: item.endpoint ?? '', apiKey: '', clearKey: false,
     use: item.active || (!item.configured && view.value?.active === 'platform' && !view.value.platform.available) };
 }
 function configureSource(item: DataSource) {
-  drawerProblem.value = ''; testResult.value = undefined; dirty.value = false;
+  testResult.value = undefined; dirty.value = false;
   drawer.value = { kind: 'data', item, enabled: item.enabled, mode: item.mode, apiKey: '', clearKey: false };
 }
-function close() {
-  if (dirty.value && !window.confirm('Discard unsaved changes?')) return;
+async function close() {
+  if (dirty.value && !(await confirmDiscard())) return;
   drawer.value = undefined;
 }
 
 async function save() {
   const form = drawer.value;
   if (!form) return;
-  busy.value = true; drawerProblem.value = ''; testResult.value = undefined;
+  busy.value = true; testResult.value = undefined;
   try {
     if (form.kind === 'llm') {
       const body: Record<string, unknown> = { model: form.model.trim() };
@@ -118,7 +118,7 @@ async function save() {
       view.value = next;
       const item = next.providers.find((entry) => entry.provider === form.item.provider)!;
       drawer.value = { ...form, item, apiKey: '', clearKey: false, use: item.active };
-      notice.value = `${item.label} saved.`;
+      toast.success(`${item.label} saved.`);
     } else {
       const body: Record<string, unknown> = { enabled: form.enabled, mode: form.mode };
       if (form.apiKey) body.apiKey = form.apiKey;
@@ -127,10 +127,10 @@ async function save() {
       sources.value = await api<DataSourcesView>(`${base}/enrichment/sources`);
       const item = sources.value.sources.find((entry) => entry.provider === form.item.provider)!;
       drawer.value = { ...form, item, apiKey: '', clearKey: false };
-      notice.value = `${item.label} saved.`;
+      toast.success(`${item.label} saved.`);
     }
     dirty.value = false;
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 const problems: Record<string, string> = {
@@ -143,23 +143,24 @@ const problems: Record<string, string> = {
 async function test() {
   const form = drawer.value;
   if (form?.kind !== 'llm') return;
-  busy.value = true; drawerProblem.value = ''; testResult.value = undefined;
+  busy.value = true; testResult.value = undefined;
   try {
     const result = await api<{ ok: boolean; problem: string | null }>(`${base}/integrations/${form.item.provider}/test`, 'POST', {});
     testResult.value = result.ok ? { ok: true, text: `Connected. ${form.item.label} answered with ${form.item.model}.` }
       : { ok: false, text: problems[result.problem ?? ''] ?? 'The test did not get an answer.' };
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 async function remove() {
   const form = drawer.value;
-  if (form?.kind !== 'llm' || !window.confirm(`Remove ${form.item.label} and its saved key from this workspace?`)) return;
-  busy.value = true; drawerProblem.value = '';
+  if (form?.kind !== 'llm' || !(await confirmAction({ title: `Remove ${form.item.label}?`, body: 'Its saved key is deleted from this workspace. To use it again, add the key again.',
+    confirmLabel: 'Remove key', danger: true, typeToConfirm: form.item.label, matchCase: false }))) return;
+  busy.value = true; 
   try {
     view.value = await api<IntegrationsView>(`${base}/integrations/${form.item.provider}`, 'DELETE', {});
-    notice.value = `${form.item.label} removed.${form.item.active ? ' The assistant now uses the platform default.' : ''}`;
+    toast.success(`${form.item.label} removed.${form.item.active ? ' The assistant now uses the platform default.' : ''}`);
     dirty.value = false; drawer.value = undefined;
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 const modelOptions = computed<SelectOption[]>(() => drawer.value?.kind === 'llm'
@@ -190,7 +191,6 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
 
   <template v-if="tab === 'assistant' || tab === 'enrichment'">
   <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" type="button" @click="load">Retry</button></p>
-  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading integrations…</span><i></i><i></i><i></i></div>
 
   <template v-if="view">
@@ -250,7 +250,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
   <Teleport to="body">
     <Transition name="slide">
       <div v-if="drawer" class="panel-layer">
-        <QuickView :title="drawer.item.label" :problem="drawerProblem" @close="close">
+        <QuickView :title="drawer.item.label" @close="close">
           <template #eyebrow>{{ drawer.kind === 'llm' ? 'Command Center provider' : 'Data provider' }}</template>
           <form id="integration-form" class="side-form" @input="dirty = true" @submit.prevent="save">
             <template v-if="drawer.kind === 'llm'">

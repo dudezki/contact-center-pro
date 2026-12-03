@@ -16,6 +16,7 @@ import { audit, HttpError, reject, type Actor, type Client } from './db.ts';
 import { context } from './policy.ts';
 import { loadProvider, loadProviders, validateDefinition, type Provider, type ProviderDefinition } from './providers.ts';
 import { platform } from './policy.ts';
+import { displayName } from './names.ts';
 
 // A provider is any key in the platform's registry (server/providers.ts); its definition says whether it needs a
 // key, a workspace endpoint, or one of a fixed list of models.
@@ -129,7 +130,7 @@ export async function integrations(db: Client, tenant: string, actor: Actor) {
   await context(db, tenant, actor.id, 'settings');
   await scope(db, tenant);
   const { rows } = await db.query(`SELECT i.provider, i.model, i.endpoint, i.key_hint, i.secret IS NOT NULL AS has_key,
-      i.active, i.updated_at, u.subject AS updated_by
+      i.active, i.updated_at, ${displayName()} AS updated_by
     FROM dashboard.tenant_integrations i JOIN dashboard.users u ON u.id = i.updated_by
     WHERE i.tenant_id = $1`, [tenant]);
   const saved = new Map(rows.map((row) => [row.provider as string, row]));

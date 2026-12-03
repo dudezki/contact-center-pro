@@ -16,6 +16,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { audit, enterControl, enterTenant, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
 import { endpointUrl } from './integrations.ts';
 import { context } from './policy.ts';
+import { displayName } from './names.ts';
 import { useWorkspaceLiveKit } from './voice.ts';
 import { open, seal, secretStorage } from './secrets.ts';
 import {
@@ -49,7 +50,7 @@ function provider(value: unknown): TelephonyProvider {
 export async function telephony(db: Client, tenant: string, actor: Actor, origin: string) {
   const workspace = await admin(db, tenant, actor);
   const { rows: connections } = await db.query(`SELECT c.provider, c.config, c.key_hints, c.webhook_token, c.status, c.problem,
-      c.tested_at, c.synced_at, c.updated_at, u.subject AS updated_by
+      c.tested_at, c.synced_at, c.updated_at, ${displayName()} AS updated_by
     FROM dashboard.telephony_connections c JOIN dashboard.users u ON u.id = c.updated_by WHERE c.tenant_id = $1`, [tenant]);
   const saved = new Map(connections.map((row) => [row.provider as string, row]));
   const { rows: numbers } = await db.query(`SELECT id, provider, e164, label, capabilities, queue_id AS "queueId", campaign_id AS "campaignId",

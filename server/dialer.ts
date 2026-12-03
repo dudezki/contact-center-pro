@@ -13,6 +13,7 @@
 // - Calls are simulated: no audio, no carrier. They appear on the Call dashboard as the person's outbound call.
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context } from './policy.ts';
+import { displayName } from './names.ts';
 import { callingCode, countryFor, toE164 } from '../web/dialing.ts';
 
 const MAX_CALL_SECONDS = 3600;
@@ -187,7 +188,7 @@ export async function dialerAdmin(db: Client, tenant: string, actor: Actor) {
   await sweep(db, tenant);
   const config = await settings(db, tenant);
   const { rows: rates } = await db.query('SELECT prefix, label, rate::text FROM dashboard.dialer_rates WHERE tenant_id = $1 ORDER BY label', [tenant]);
-  const { rows: people } = await db.query(`SELECT m.user_id AS id, u.subject, m.role, coalesce(a.enabled, false) AS enabled,
+  const { rows: people } = await db.query(`SELECT m.user_id AS id, u.subject, ${displayName()} AS name, m.role, coalesce(a.enabled, false) AS enabled,
       coalesce(a.international, false) AS international, coalesce(a.countries, '{}') AS countries,
       coalesce(a.monthly_allowance, 0)::text AS "monthlyAllowance", a.default_number_id AS "defaultNumberId",
       coalesce((SELECT sum(amount) FROM dashboard.dialer_ledger l WHERE l.tenant_id = m.tenant_id AND l.user_id = m.user_id), 0)::numeric(12,4)::text AS balance,
@@ -196,7 +197,7 @@ export async function dialerAdmin(db: Client, tenant: string, actor: Actor) {
          AND d.started_at > date_trunc('month', now()))::int AS "callsThisMonth"
     FROM dashboard.memberships m JOIN dashboard.users u ON u.id = m.user_id
     LEFT JOIN dashboard.dialer_accounts a ON a.tenant_id = m.tenant_id AND a.user_id = m.user_id
-    WHERE m.tenant_id = $1 AND m.active ORDER BY u.subject`, [tenant]);
+    WHERE m.tenant_id = $1 AND m.active ORDER BY 3`, [tenant]);
   const { rows: numbers } = await db.query(`SELECT id, e164, label, provider FROM dashboard.telephony_numbers
     WHERE tenant_id = $1 AND 'voice' = ANY(capabilities) ORDER BY e164`, [tenant]);
   return { ...config, rates, people, numbers };

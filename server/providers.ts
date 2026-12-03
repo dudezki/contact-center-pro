@@ -13,6 +13,7 @@
 import { audit, reject, type Actor, type Client } from './db.ts';
 import { platform } from './policy.ts';
 import { endpointUrl } from './integrations.ts';
+import { displayName } from './names.ts';
 
 export type ProviderDefinition = {
   format: 'anthropic-messages' | 'openai-chat';
@@ -133,7 +134,7 @@ export async function listProviders(db: Client, actor: Actor) {
 export async function providerVersions(db: Client, actor: Actor, key: string) {
   await platform(db, actor.id, 'platform_admin');
   const provider = await loadProvider(db, key) ?? reject(404, 'provider_not_found');
-  const { rows } = await db.query(`SELECT v.version, v.definition, v.note, v.created_at AS "createdAt", u.subject AS "createdBy"
+  const { rows } = await db.query(`SELECT v.version, v.definition, v.note, v.created_at AS "createdAt", ${displayName()} AS "createdBy"
     FROM dashboard.model_provider_versions v LEFT JOIN dashboard.users u ON u.id = v.created_by
     WHERE v.provider = $1 ORDER BY v.version DESC LIMIT 50`, [key]);
   return { provider, versions: rows };

@@ -16,6 +16,7 @@ import { ProviderError, startAgentChat, type Chat, type Prompt, type ToolCall, t
 import type { AgentExecutionRequest } from './agent-contract.ts';
 import { agentRuns, type Trace } from './traces.ts';
 import { avatarUrl } from './agent-avatars.ts';
+import { memberNames } from './names.ts';
 
 export const MAX_AGENTS = 20;
 export const MAX_MODELS = 4;
@@ -61,8 +62,7 @@ export async function listAgents(db: Client, tenant: string, actor: Actor, catal
   const manage = workspace.permissions.includes('ai_manage');
   const providers = manage ? await savedProviders(db, tenant) : [];
   // Names for the usage-by-person table, read as the control role before the session narrows to the workspace.
-  const members = manage ? (await db.query(`SELECT m.user_id AS id, u.subject FROM dashboard.memberships m
-      JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id=$1`, [tenant])).rows : [];
+  const members = manage ? await memberNames(db, tenant) : new Map<string, string>();
   await enterTenant(db, tenant);
   const { rows } = await db.query(`SELECT ${columns} FROM dashboard.ai_layer_agents WHERE tenant_id=$1 ORDER BY name`, [tenant]);
   const mine = new Set(catalog.filter((tool) => workspace.permissions.includes(tool.action)).map((tool) => tool.name));
@@ -78,7 +78,7 @@ export async function listAgents(db: Client, tenant: string, actor: Actor, catal
   const byPerson = manage ? (await db.query(`SELECT user_id AS id, sum(runs) FILTER (WHERE agent = 'command')::int AS questions,
       sum(input_tokens + output_tokens)::bigint AS tokens FROM dashboard.ai_layer_usage WHERE tenant_id=$1 AND day > current_date - 30
       GROUP BY user_id ORDER BY sum(input_tokens + output_tokens) DESC LIMIT 100`, [tenant])).rows
-      .map((row) => ({ id: row.id as string, name: (members.find((item) => item.id === row.id)?.subject as string | undefined) ?? null,
+      .map((row) => ({ id: row.id as string, name: members.get(row.id as string) ?? null,
         questions: (row.questions as number | null) ?? 0, tokens: Number(row.tokens) })) : [];
   // Which agents take phone calls, and which one is the workspace Gatekeeper (default inbound agent), so the list
   // shows voice agents as ordinary rows rather than a separate block.
@@ -387,7 +387,7 @@ How to work:
 
 Your purpose: ${agent.purpose}
 ${agent.instructions ? `\nInstructions:\n${agent.instructions}\n` : ''}`;
-  const person = `You are working for ${run.actor.subject}, role "${run.role}" in the workspace "${run.workspaceName}". `
+  const person = `You are working for ${run.actor.name}, role "${run.role}" in the workspace "${run.workspaceName}". `
     + `Your data covers only what they may see${run.role === 'agent' ? ' (as an agent, only their own conversations, calls and scorecards)' : ''}.
 Data sources available to you: ${tools.length ? tools.map((tool) => tool.label).join(', ') : 'none'}.
 Current time: ${new Date().toISOString().slice(0, 16)}Z.`;

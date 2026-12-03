@@ -33,7 +33,7 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 
 - Vue 3 + Vite + Tailwind (`web/`), no Pinia: state lives in components and `web/api.ts`. No native `<select>`: use `web/UiSelect.vue`.
 - Node 24 TypeScript API run directly by node (`server/*.ts`, no build step on the server). `server/app.ts` is the router; `server/vercel.ts` wraps it for Vercel.
-- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **037** (027 configures the Vapi SIP bridge; 028 adds temporary persona fields; 029 consolidates behavior into one shared AI Layer instruction and removes Vapi prompt modes; 030 adds the unified AI and platform log, `dashboard.runs`; 031 campaign knowledge and documents; 032 agent avatars; 033 agent nicknames; 034 names the Northstar admin demo account, Lucky John Faderon; 035 adds the MQL lead stage, `lead_stage_events`, `customer_ratings` and incentive tiers; 036 reserves the campaign slugs `inbound` and `outbound` for the Campaigns Inbound and Outbound lists). `db/schema.sql` is the full schema after the last migration: regenerate it with `npm run db:snapshot` after adding one. Open PRs #43 and #44 add none. Shared prefixes are fine; never renumber a pushed one.
+- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **041** (040 self-serve accounts and trials, docs/23; 037 direct message payloads; 038 `campaigns.archived_at` for archiving from the campaign lists; 039 `campaigns.demo_loop` keeps the seeded collections campaigns dialing) (027 configures the Vapi SIP bridge; 028 adds temporary persona fields; 029 consolidates behavior into one shared AI Layer instruction and removes Vapi prompt modes; 030 adds the unified AI and platform log, `dashboard.runs`; 031 campaign knowledge and documents; 032 agent avatars; 033 agent nicknames; 034 names the Northstar admin demo account, Lucky John Faderon; 035 adds the MQL lead stage, `lead_stage_events`, `customer_ratings` and incentive tiers; 036 reserves the campaign slugs `inbound` and `outbound` for the Campaigns Inbound and Outbound lists). `db/schema.sql` is the full schema after the last migration: regenerate it with `npm run db:snapshot` after adding one. Open PRs #43 and #44 add none. Shared prefixes are fine; never renumber a pushed one.
 - Voice worker: `agent/` (LiveKit Agents for Node, its own package and Dockerfile).
 
 ## Architecture
@@ -50,7 +50,7 @@ Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/c
 - **Realtime.** Ably (`server/realtime.ts`, docs/11-live-updates.md): tenant, role and user channels with server-issued tokens; presence on `t:<tenant>:online`. Polling remains the fallback when `ABLY_API_KEY` is unset. On Vercel, the demo simulator and export worker run piggybacked on API requests.
 - **Finance** (`server/finance.ts`, `web/Finance.vue`, docs/19): `finance` role, agent qualifying points derived from calls, conversations and scorecards, incentive quotes (draft, approved).
 - **HR basics** (`server/hr.ts`, `web/Hr.vue`, docs/19-hr.md): directory, onboarding and signing, team signing, weekly schedules; `hr` role, demo sign-in `ns-hr`.
-- **People model.** `dashboard.persons` (026) is the central record for a human who works here; `users.person_id` and `hr_employees.person_id` point at it, and `/api/me` returns `firstName` from it. `dashboard.people` is CRM contacts. Profile pages (`web/HrProfile.vue`) use the contact profile layout.
+- **People model.** `dashboard.persons` (026) is the central record for a human who works here; `users.person_id` and `hr_employees.person_id` point at it, and `/api/me` returns `firstName` from it. `dashboard.people` is CRM contacts. Profile pages (`web/HrProfile.vue`) use the contact profile layout. People are shown by name everywhere, never by sign-in or id: queries use `displayName()` / `memberNames()` from `server/names.ts`, `Actor.name` is the signed-in person's name, and `scripts/seed-names.ts` gives the demo sign-ins without an HR record synthetic full names (docs/UI-STANDARDS.md, "People and teams are shown by name").
 - **Field history.** Append-only `contact_field_changes` (024) and `hr_field_changes` (026), one row per changed field, shown on the profile page beside enrichment history.
 - **Vapi** (`server/vapi.ts`, migration 026_vapi): an AI Layer agent can link a workspace's own Vapi assistant. The shared AI Layer instruction and Talk greeting override its provider prompt and first message; its model, tools and voice remain configured in Vapi. Calls become voice sessions with the provider call id and cost (`docs/19-vapi.md`).
 - **Global dialer** with a credit ledger (append-only), caller IDs, international rules: `server/dialer.ts`, docs/17.
@@ -64,7 +64,8 @@ Local: written by `npm run local` (see docs/18). Others, all optional unless not
 | `DATABASE_URL` (required), `DATABASE_ADMIN_URL`, `RUNTIME_PASSWORD`, `PG_POOL_MAX` | Database. On Vercel the Neon integration's `POSTGRES_URL*` / `DATABASE_URL_UNPOOLED` are used. |
 | `HOST`, `PORT`, `APP_ORIGIN` | Server address and allowed origin. |
 | `DEMO_AUTH`, `DEMO_AUTH_PUBLIC`, `DEMO_SIMULATION` | Synthetic sign-in, shared demo password on the public demo, simulated call floor. |
-| `INTEGRATIONS_SECRET` | Encrypts workspace credentials. |
+| `INTEGRATIONS_SECRET` | Encrypts workspace credentials. Also keys the hashes in the sign-up rate limits. |
+| `SELF_SERVE`, `RESEND_API_KEY`, `RESEND_BASE_URL`, `EMAIL_FROM` | Self-serve sign-up, email sign-in, password reset and trials (docs/23). |
 | `ANTHROPIC_API_KEY` (+ `*_BASE_URL`, `ALLOW_PRIVATE_LLM_ENDPOINTS`) | Platform default for the Command Center. |
 | `ABLY_API_KEY` | Live updates. |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_CSP_ORIGINS` | Platform LiveKit project. |
@@ -88,7 +89,8 @@ Vercel project `contact-center-pro` (team lucky-john-faderons-projects) builds e
 7. **Run the full check after merging #43 and #44.** `check-local.sh` was not run for #38, and the cloud threads may not have run it for every other PR (see each PR body).
 8. HR and Finance have no plan module yet (any Enterprise workspace with the role sees them). Both are demo-basic; Lucky will extend them later. Customer ratings (CSAT) are recorded by staff only; a post-call survey integration writing `source = 'survey'` is not built (docs/19-finance-incentives.md).
 9. Live carrier dialing, inbound call routing and audio are still simulated (Telephony, dialer, campaigns).
-10. No real identity provider; sign-in is synthetic.
+10. No external identity provider. Demo sign-in is synthetic; self-serve email accounts exist behind `SELF_SERVE=1` (docs/23, phase 1). Not yet on Vercel: install Resend from the Marketplace, set `EMAIL_FROM` and `SELF_SERVE=1`.
+11. **Self-serve phases 2 and 3** (docs/23): the Enterprise sales inbox, Stripe billing for Pro, and deleting workspaces 30 days after a trial ends (the trial-ended page already promises 30 days).
 
 ## Conventions
 

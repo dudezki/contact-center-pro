@@ -4,6 +4,7 @@
 // period, so later rule changes never alter it. Finance users and admins read and approve; nobody else sees it.
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
+import { displayName, memberNames } from './names.ts';
 
 // Each metric belongs to a track: every call, inbound service or outbound sales. New metrics start with the default
 // points below until a workspace saves its own.
@@ -132,15 +133,10 @@ export function price(counts: Record<Metric, number>, rules: Rules) {
 
 // Human agents: active members with the agent role. Read before entering the tenant, as other modules do.
 async function humanAgents(db: Client, tenant: string, only?: string) {
-  const { rows } = await db.query(`SELECT m.user_id AS id, u.subject, m.slug FROM dashboard.memberships m
+  const { rows } = await db.query(`SELECT m.user_id AS id, ${displayName()} AS name, m.slug FROM dashboard.memberships m
     JOIN dashboard.users u ON u.id = m.user_id
-    WHERE m.tenant_id = $1 AND m.active AND m.role = 'agent' AND ($2::uuid IS NULL OR m.user_id = $2) ORDER BY u.subject`, [tenant, only ?? null]);
-  return rows as { id: string; subject: string; slug: string }[];
-}
-async function memberNames(db: Client, tenant: string) {
-  const { rows } = await db.query(`SELECT m.user_id AS id, u.subject FROM dashboard.memberships m
-    JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1`, [tenant]);
-  return new Map(rows.map((row) => [row.id as string, row.subject as string]));
+    WHERE m.tenant_id = $1 AND m.active AND m.role = 'agent' AND ($2::uuid IS NULL OR m.user_id = $2) ORDER BY 2`, [tenant, only ?? null]);
+  return rows as { id: string; name: string; slug: string }[];
 }
 
 export async function points(db: Client, tenant: string, actor: Actor, range: Period = defaultPeriod()) {
@@ -156,7 +152,7 @@ export async function points(db: Client, tenant: string, actor: Actor, range: Pe
     period: range, canManage: workspace.permissions.includes('finance_manage'), metrics, ...rules,
     agents: agents.map((agent) => {
       const own = counts.get(agent.id) ?? emptyCounts();
-      return { id: agent.id, subject: agent.subject, slug: agent.slug, counts: own, ...price(own, rules), quote: quoteOf.get(agent.id) ?? null };
+      return { id: agent.id, name: agent.name, slug: agent.slug, counts: own, ...price(own, rules), quote: quoteOf.get(agent.id) ?? null };
     }),
     funnel: await funnel(db, tenant, range)
   };

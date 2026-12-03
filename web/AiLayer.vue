@@ -7,6 +7,7 @@ import AgentAvatar from './AgentAvatar.vue';
 import Icon from './Icon.vue';
 import AgentEditor from './AgentEditor.vue';
 import { api, ApiError, type AiAgent, type AiLayerView, type VoiceSettingsView } from './api';
+import { toast } from './toasts';
 
 const props = defineProps<{ tenant: string }>();
 const emit = defineEmits<{ drawer: [open: boolean]; navigate: [url: string] }>();
@@ -14,7 +15,6 @@ const emit = defineEmits<{ drawer: [open: boolean]; navigate: [url: string] }>()
 const base = `/api/tenants/${props.tenant}/ai-agents`;
 const view = ref<AiLayerView>();
 const problem = ref('');
-const notice = ref('');
 const busy = ref(false);
 const controller = new AbortController();
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
@@ -43,12 +43,12 @@ const editing = ref<{ agent: AiAgent | null }>();
 const edit = (agent?: AiAgent) => { editing.value = { agent: agent ?? null }; };
 const profileUrl = (agent: AiAgent) => `/workspaces/${props.tenant}/agents/${agent.slug}`;
 async function saved(agent: AiAgent) {
-  notice.value = `${agent.name} ${editing.value?.agent ? 'saved' : 'created'}.`;
+  toast.success(`${agent.name} ${editing.value?.agent ? 'saved' : 'created'}.`);
   editing.value = undefined;
   await load();
 }
 async function deleted(name: string) {
-  notice.value = `${name} deleted.`;
+  toast.success(`${name} deleted.`);
   editing.value = undefined;
   await load();
 }
@@ -59,23 +59,23 @@ const voiceLabel = (agent: AiAgent) => agent.voice.gatekeeper ? 'Gatekeeper'
 const voiceTip = (agent: AiAgent) => agent.voice.gatekeeper ? 'Answers inbound calls by default' : 'Voice agent';
 // One click: an agent with the standard inbound voice profile, set as the workspace's default inbound agent.
 async function newGatekeeper() {
-  busy.value = true; problem.value = ''; notice.value = '';
+  busy.value = true;
   try {
     const result = await api<VoiceSettingsView & { created: { slug: string } }>(`/api/tenants/${props.tenant}/voice/gatekeeper`, 'POST');
     emit('navigate', `/workspaces/${props.tenant}/agents/${result.created.slug}`);
-  } catch (reason) { problem.value = describe(reason); busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); busy.value = false; }
 }
 
 // ---- Daily token cap ----
 const cap = ref(0);
 watch(view, (value) => { if (value) cap.value = value.limits.dailyTokenCap; });
 async function saveCap() {
-  busy.value = true; problem.value = ''; notice.value = '';
+  busy.value = true;
   try {
     await api(`${base}/settings`, 'PUT', { dailyTokenCap: cap.value });
-    notice.value = 'Daily token cap saved.';
+    toast.success('Daily token cap saved.');
     await load();
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 onMounted(load);
@@ -84,7 +84,6 @@ onBeforeUnmount(() => controller.abort());
 
 <template>
   <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" type="button" @click="load">Retry</button></p>
-  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading agents…</span><i></i><i></i><i></i></div>
 
   <template v-if="view">

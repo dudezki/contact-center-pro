@@ -8,6 +8,7 @@ import { transcript } from './transcript.ts';
 import { emit } from './outbox.ts';
 import { notify } from './notifications.ts';
 import { channels, realtimeEnabled } from './realtime.ts';
+import { displayName } from './names.ts';
 
 const states = ['available', 'break', 'training', 'offline'] as const;
 const criteria = ['greeting', 'accuracy', 'compliance', 'empathy', 'resolution'] as const;
@@ -16,11 +17,11 @@ const live = "('ringing', 'active', 'hold', 'wrap_up')";
 const window = "interval '12 hours'";
 
 async function roster(db: Client, tenant: string, agentsOnly: boolean) {
-  const { rows } = await db.query(`SELECT m.user_id AS id, u.subject, m.role FROM dashboard.memberships m
+  const { rows } = await db.query(`SELECT m.user_id AS id, ${displayName()} AS name, m.role FROM dashboard.memberships m
     JOIN dashboard.users u ON u.id = m.user_id
     WHERE m.tenant_id = $1 AND m.active AND ($2::boolean IS FALSE OR m.role = 'agent')
-    ORDER BY u.subject`, [tenant, agentsOnly]);
-  return rows as { id: string; subject: string; role: string }[];
+    ORDER BY 2`, [tenant, agentsOnly]);
+  return rows as { id: string; name: string; role: string }[];
 }
 
 // A human's effective state: a live call wins over the availability they set themselves.
@@ -55,7 +56,7 @@ export async function floorSnapshot(db: Client, tenant: string) {
       ON (c.tenant_id, c.ai_agent_id) = (a.tenant_id, a.id) AND c.status IN ${live}
     WHERE a.tenant_id = $1 ORDER BY a.name`, [tenant]);
   const names = new Map<string, string>([
-    ...everyone.map((member) => [member.id, member.subject] as [string, string]),
+    ...everyone.map((member) => [member.id, member.name] as [string, string]),
     ...bots.map((bot) => [bot.id, bot.name] as [string, string])
   ]);
   const { rows: lines } = await db.query(
@@ -94,7 +95,7 @@ export async function floorSnapshot(db: Client, tenant: string) {
     serverTime: new Date().toISOString(),
     agents: [
       ...humans.map((human) => ({
-        id: human.id, name: human.subject, kind: 'human', detail: 'Agent',
+        id: human.id, name: human.name, kind: 'human', detail: 'Agent',
         state: stateOf.get(human.id)?.state ?? 'offline', since: stateOf.get(human.id)?.since ?? null
       })),
       ...bots.map((bot) => ({
@@ -179,7 +180,7 @@ export async function barge(db: Client, tenant: string, actor: Actor, id: string
   await audit(db, actor.id, tenant, join ? 'call.barge' : 'call.barge.leave', correlation, id);
   // A human agent is told when their manager joins the call.
   if (join && call.human_id && call.barged_by !== actor.id) {
-    await notify(db, tenant, call.human_id, 'call_barged', `${actor.subject} joined your call`, 'They can hear the call and its transcript.', 'calls');
+    await notify(db, tenant, call.human_id, 'call_barged', `${actor.name} joined your call`, 'They can hear the call and its transcript.', 'calls');
   }
   return { barging: join };
 }
@@ -198,7 +199,7 @@ export async function bargeView(db: Client, tenant: string, actor: Actor, id: st
 // Barged calls with what their barge panel shows: one call by id, or every barged call that is live or just ended.
 async function bargedCalls(db: Client, tenant: string, id?: string) {
   await enterControl(db);
-  const people = new Map((await roster(db, tenant, false)).map((member) => [member.id, member.subject]));
+  const people = new Map((await roster(db, tenant, false)).map((member) => [member.id, member.name]));
   await enterTenant(db, tenant);
   const { rows } = await db.query(`SELECT c.id, c.direction, c.status, c.agent_kind AS kind, c.human_id, c.barged_by,
       c.barged_at AS "bargedAt", c.created_at AS "createdAt", c.answered_at AS "answeredAt", c.ended_at AS "endedAt",
@@ -254,7 +255,7 @@ export async function setState(db: Client, tenant: string, actor: Actor, body: R
 
 export async function quality(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'quality');
-  const people = new Map((await roster(db, tenant, false)).map((member) => [member.id, member.subject]));
+  const people = new Map((await roster(db, tenant, false)).map((member) => [member.id, member.name]));
   const evaluator = workspace.permissions.includes('evaluate');
   await enterTenant(db, tenant);
   // Agents see only their own scorecards.
@@ -335,7 +336,7 @@ export async function evaluate(db: Client, tenant: string, actor: Actor, body: R
   await enterControl(db);
   await audit(db, actor.id, tenant, 'quality.evaluate', correlation, created.id);
   const score = values.reduce<number>((sum, value) => sum + (value as number), 0) * 4;
-  await notify(db, tenant, target.assigned_user_id, 'scorecard', 'A call of yours was scored', `Score ${score} from ${actor.subject}.`, 'quality');
+  await notify(db, tenant, target.assigned_user_id, 'scorecard', 'A call of yours was scored', `Score ${score} from ${actor.name}.`, 'quality');
   return { id: created.id };
 }
 
@@ -357,7 +358,7 @@ export async function performance(db: Client, tenant: string, actor: Actor) {
     const done = workOf.get(agent.id);
     const quality = scoreOf.get(agent.id);
     return {
-      id: agent.id, subject: agent.subject, state: stateOf.get(agent.id)?.state ?? 'offline',
+      id: agent.id, name: agent.name, state: stateOf.get(agent.id)?.state ?? 'offline',
       handled: done?.handled ?? 0, closed: done?.closed ?? 0, handleSeconds: done?.handleSeconds ?? null,
       score: quality?.score ?? null, evaluations: quality?.evaluations ?? 0
     };

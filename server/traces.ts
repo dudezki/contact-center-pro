@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { context } from './policy.ts';
 import { enterControl, enterTenant, reject, transaction, type Actor, type Client } from './db.ts';
+import { displayName } from './names.ts';
 
 export type RunType = 'chain' | 'agent' | 'llm' | 'tool' | 'voice' | 'event';
 type Status = 'running' | 'success' | 'error';
@@ -108,7 +109,7 @@ async function named(db: Client, tenant: string, runs: LogRun[]) {
     [tenant, agentIds]) : { rows: [] };
   const people = [...new Set(runs.map((run) => run.actorId).filter(Boolean))];
   await enterControl(db);
-  const { rows: members } = people.length ? await db.query(`SELECT m.user_id AS id, u.subject AS name, m.slug FROM dashboard.memberships m
+  const { rows: members } = people.length ? await db.query(`SELECT m.user_id AS id, ${displayName()} AS name, m.slug FROM dashboard.memberships m
       JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id=$1 AND m.user_id = ANY($2)`, [tenant, people]) : { rows: [] };
   await enterTenant(db, tenant);
   for (const run of runs) {

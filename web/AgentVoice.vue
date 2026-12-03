@@ -5,6 +5,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import AgentVapi from './AgentVapi.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
+import { toast } from './toasts';
 import { api, ApiError, type AgentVoiceView, type VoiceDirection, type VoiceProfile } from './api';
 
 const props = defineProps<{ tenant: string; agentId: string; agentName: string }>();
@@ -16,7 +17,6 @@ const view = ref<AgentVoiceView>();
 const direction = ref<VoiceDirection | ''>('');
 const profile = ref<VoiceProfile>();
 const problem = ref('');
-const notice = ref('');
 const busy = ref(false);
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -58,12 +58,12 @@ const voicemailOptions: SelectOption[] = [
 
 async function save() {
   if (!view.value || !profile.value) return;
-  busy.value = true; problem.value = ''; notice.value = '';
+  busy.value = true;
   try {
     show(await api<AgentVoiceView>(base, 'PUT', { direction: direction.value || null, profile: profile.value, version: view.value.version }));
-    notice.value = 'Voice profile saved. New calls and simulations use it.';
+    toast.success('Voice profile saved. New calls and simulations use it.');
     emit('saved');
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 function discard() { if (view.value) show(view.value); }
 
@@ -74,7 +74,6 @@ onMounted(load);
   <div class="block-head section-gap"><h2 id="agent-voice">Voice</h2><span>{{ view?.gatekeeper ? 'Inbound Agent (Gatekeeper) for this workspace' : 'phone calls, with a standard profile' }}</span></div>
 
   <p v-if="problem" class="alert" role="alert">{{ problem }}</p>
-  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading voice profile…</span><i></i></div>
 
   <div v-if="view && profile" class="setup">

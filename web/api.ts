@@ -1,7 +1,8 @@
 import type { CallSampleKey } from './callSamples';
-export type Identity = { id: string; subject: string; platform: string[]; firstName?: string | null; fullName?: string | null; avatarUrl?: string | null };
-export type Workspace = { id: string; displayName: string; role: string; available: boolean };
-export type Context = Workspace & { plan: string; modules: string[]; planModules: string[]; permissions: string[]; seats: number };
+// subject is the sign-in name; name is what the person is called (show name, see docs/UI-STANDARDS.md).
+export type Identity = { id: string; subject: string; name: string; platform: string[]; firstName?: string | null; fullName?: string | null; avatarUrl?: string | null };
+export type Workspace = { id: string; displayName: string; role: string; available: boolean; trialEnded?: boolean };
+export type Context = Workspace & { plan: string; modules: string[]; planModules: string[]; permissions: string[]; seats: number; trialEndsAt: string | null };
 export type Conversation = { id: string; status: string; queue: string; subject: string; openedAt: string; assignedUserId: string | null; channel?: string };
 export type CallAgent = { id: string; name: string; kind: 'human' | 'ai'; detail: string; state: string; since: string | null };
 export type Call = { id: string; direction: 'inbound' | 'outbound'; status: string; kind: 'human' | 'ai' | null; agent: string | null;
@@ -35,8 +36,10 @@ export type Campaign = {
   aiAgent: string | null; prospectList: string | null; createdBy: string; createdAt: string; manager: string; agents: number; teams: string[]; canEdit: boolean;
   contacts: number; pending: number; dialing: number; connected: number; noAnswer: number;
   calls: number; live: number; answered: number; abandoned: number; ai: number; avgWait: number | null; avgTalk: number | null;
+  // Calls ringing or connected now, and when the longest of them started (web/campaign-live.ts).
+  onCall: number; onCallSince: string | null; agentNames: string[];
 };
-export type CampaignBoard = { canManage: boolean; campaigns: Campaign[]; queues: { id: string; name: string }[]; aiAgents: { id: string; name: string; purpose: string }[]; prospectLists: { id: string; name: string; callable: number }[] };
+export type CampaignBoard = { canManage: boolean; serverTime: string; campaigns: Campaign[]; queues: { id: string; name: string }[]; aiAgents: { id: string; name: string; purpose: string }[]; prospectLists: { id: string; name: string; callable: number }[] };
 export type PersonRef = { id: string; name: string };
 export type CampaignContact = { id: string; personId: string; personSlug: string; name: string; company: string | null; phone: string; status: string; attempts: number; updatedAt: string; leadStatus: LeadStatus | null };
 export type CampaignDetail = {
@@ -117,10 +120,10 @@ export type Lead = {
   id: string; slug: string; status: LeadStatus; source: string; createdAt: string; updatedAt: string; owner: string | null;
   personId: string; personSlug: string; name: string; company: string | null; title: string | null; segment: Segment; phone: string; campaign: string | null;
 };
-export type AgentPerformance = { id: string; subject: string; state: string; handled: number; closed: number; handleSeconds: number | null; score: number | null; evaluations: number };
+export type AgentPerformance = { id: string; name: string; state: string; handled: number; closed: number; handleSeconds: number | null; score: number | null; evaluations: number };
 export type Count = { status: string; count: number };
 export type Report = { id: string; status: string };
-export type Member = { id: string; subject: string; slug?: string; role: string; active: boolean };
+export type Member = { id: string; subject: string; name: string; slug?: string; role: string; active: boolean };
 
 // Settings, Integrations (admins only). Keys are write-only: responses carry only the last four characters.
 // Any key in the platform's Model providers registry (anthropic, openai, google, azure-openai, ollama, ...).
@@ -239,7 +242,7 @@ export type LeadProfile = {
 };
 export type SlugRef = { name: string; slug: string | null };
 export type MemberProfile = {
-  member: { id: string; subject: string; slug: string; role: string; active: boolean; you: boolean };
+  member: { id: string; subject: string; name: string; slug: string; role: string; active: boolean; you: boolean };
   reportsTo: SlugRef | null; reports: { name: string; slug: string; role: string; active: boolean }[]; teams: string[];
   campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; status: Campaign['status']; manages: boolean }[];
   work: { assigned: number; open: number; pending: number; closed: number; handleSeconds: number | null };
@@ -266,7 +269,7 @@ export type ListDetail = { id: string; name: string; createdBy: string | null; c
 export type AgentDetail = { id: string; name: string; slug: string | null; reportsTo: string | null; teams: string[];
   channels: { channel: string; handled: number; closed: number; handleSeconds: number | null }[];
   scorecards: { id: string; subject: string; score: number; createdAt: string }[] };
-export type Grant = { subject: string; role: string; active: boolean };
+export type Grant = { subject: string; name: string; role: string; active: boolean };
 export type Catalog = { id: string; displayName: string; plan: string | null; status: string | null; revision: number };
 
 const messages: Record<string,string> = {
@@ -328,11 +331,20 @@ const messages: Record<string,string> = {
   invalid_voice_name: 'Give the agent a name to introduce itself with.',
   invalid_voice_max_minutes: 'The longest call must be between 1 and 30 minutes.',
   authentication_required: 'Your session expired. Sign in again to continue.',
-  invalid_credentials: 'Check your demo username and password.',
+  invalid_credentials: 'Check your email or demo username, and your password.',
+  trial_ended: 'This workspace’s 14-day trial has ended. Its data is kept for 30 days: talk to sales to keep using it.',
+  invalid_account_email: 'Enter a valid email address.',
+  weak_password: 'Use a password of at least 12 characters.',
+  terms_required: 'Agree to the terms to continue.',
+  invalid_plan: 'Choose Basic or Pro to start a trial.',
+  link_invalid: 'This link has expired or was already used. Ask for a new one.',
+  account_exists: 'An account with this email already exists. Sign in, or reset your password.',
+  email_unavailable: 'Email is not set up on this server yet, so we cannot send the link.',
+  email_failed: 'We could not send the email. Try again in a minute.',
   workspace_not_found: 'This workspace is unavailable to your account.',
   workspace_unavailable: 'This workspace is pending or suspended. Contact your administrator for access.',
   forbidden: 'Your role or plan does not allow this action.',
-  too_many_attempts: 'Too many sign-in attempts. Wait a minute and try again.',
+  too_many_attempts: 'Too many attempts. Wait a few minutes and try again.',
   stale_revision: 'The subscription changed. Refresh the catalog and try again.',
   final_admin: 'Keep at least one active administrator.',
   seat_limit: 'The workspace has reached its seat limit.',
@@ -370,6 +382,7 @@ const messages: Record<string,string> = {
   no_contacts: 'This campaign has no contacts left to dial.',
   queue_in_use: 'Another live inbound campaign already uses this queue. Pause it first.',
   campaign_not_found: 'That campaign no longer exists.',
+  campaign_running: 'Pause or complete the campaign before archiving it.',
   not_found: 'Nothing exists at this address. It may have been typed wrong.',
   invalid_owner: 'Choose an active admin, manager or supervisor as the owner.',
   reinvite_required: 'Members without access come back through a new invitation.',
@@ -475,8 +488,10 @@ export class ApiError extends Error {
     const field = /^invalid_definition_(.+)$/.exec(code)?.[1];
     super(messages[code] ?? (field ? `The definition's "${field}" field is not valid.` : `The action could not be completed (${code || `HTTP ${status}`}).`));
     this.status = status;
+    this.code = code;
   }
   readonly status: number;
+  readonly code: string;
 }
 
 export async function api<T>(path: string, method = 'GET', body = {}, signal?: AbortSignal): Promise<T> {

@@ -13,6 +13,8 @@ import RunLog from './RunLog.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { ago } from './labels';
 import { render } from './markdown';
+import { toast } from './toasts';
+import { confirmAction, confirmDiscard } from './confirm';
 // Loaded on demand: the editor (TipTap/ProseMirror) is only needed by people who edit prompts.
 const MarkdownEditor = defineAsyncComponent(() => import('./MarkdownEditor.vue'));
 
@@ -25,12 +27,12 @@ const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string]; title: [name: string]; drawer: [open: boolean]; dirty: [value: boolean] }>();
 
 const data = ref<Profile>();
+// problem: why the profile could not load (shown in place of the page). Action failures are toasts.
 const problem = ref('');
+const failed = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 const missing = ref(false);
-const notice = ref('');
 const agentDirty = ref(false);
 const savingAgent = ref(false);
-const saveProblem = ref('');
 const voiceRevision = ref(0);
 const voiceDirty = ref(false);
 type AgentDraft = {
@@ -48,16 +50,16 @@ async function changeAvatar() {
   const file = avatarInput.value?.files?.[0];
   if (avatarInput.value) avatarInput.value.value = '';
   if (!file || !data.value) return;
-  avatarBusy.value = true; problem.value = '';
-  try { data.value.agent.avatar = await uploadAgentAvatar(props.tenant, data.value.agent.id, file); notice.value = 'Picture updated.'; }
-  catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  avatarBusy.value = true;
+  try { data.value.agent.avatar = await uploadAgentAvatar(props.tenant, data.value.agent.id, file); toast.success('Picture updated.'); }
+  catch (reason) { toast.error(failed(reason)); }
   finally { avatarBusy.value = false; }
 }
 async function removeAvatar() {
-  if (!data.value || !window.confirm('Remove this agent’s picture? Its initials show instead.')) return;
-  avatarBusy.value = true; problem.value = '';
-  try { await api(`/api/tenants/${props.tenant}/ai-agents/${data.value.agent.id}/avatar`, 'DELETE'); data.value.agent.avatar = null; }
-  catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  if (!data.value || !(await confirmAction({ title: 'Remove this agent’s picture?', body: 'Its initials show instead.', confirmLabel: 'Remove picture', danger: true }))) return;
+  avatarBusy.value = true;
+  try { await api(`/api/tenants/${props.tenant}/ai-agents/${data.value.agent.id}/avatar`, 'DELETE'); data.value.agent.avatar = null; toast.success('Picture removed.'); }
+  catch (reason) { toast.error(failed(reason)); }
   finally { avatarBusy.value = false; }
 }
 let controller = new AbortController();
@@ -73,7 +75,6 @@ function draftFrom(agent: AiAgent): AgentDraft {
 function setDraft(agent: AiAgent) {
   draft.value = draftFrom(agent);
   agentDirty.value = false;
-  saveProblem.value = '';
   emit('dirty', voiceDirty.value);
 }
 function markAgentDirty() {
@@ -130,18 +131,16 @@ function dropModel(index: number) {
   draft.value?.models.splice(index, 1);
   markAgentDirty();
 }
-function discardAgentChanges() {
-  if (!data.value || !draft.value || !window.confirm('Discard unsaved agent changes?')) return;
+async function discardAgentChanges() {
+  if (!data.value || !draft.value || !(await confirmDiscard('unsaved agent changes'))) return;
   setDraft(data.value.agent);
 }
 async function saveAgent() {
   if (!data.value || !draft.value || !agentDirty.value || savingAgent.value) return;
-  if (!draft.value.tools.length && !window.confirm('This agent has no data tools, so it can only reason over the task it is given. Save anyway?')) return;
+  if (!draft.value.tools.length && !(await confirmAction({ title: 'Save without data tools?', body: 'This agent has no data tools, so it can only reason over the task it is given.', confirmLabel: 'Save anyway' }))) return;
   const current = data.value.agent;
   const value = draft.value;
   savingAgent.value = true;
-  saveProblem.value = '';
-  notice.value = '';
   try {
     const saved = await api<AiAgent>(`/api/tenants/${props.tenant}/ai-agents/${current.id}`, 'PATCH', {
       ...value, models: value.models.map((item) => ({ provider: item.provider, model: item.model.trim() || null })), version: current.version,
@@ -149,11 +148,11 @@ async function saveAgent() {
     data.value.agent = { ...current, ...saved };
     emit('title', displayName(saved));
     setDraft(saved);
-    notice.value = `${saved.name} saved.`;
+    toast.success(`${saved.name} saved.`);
     voiceRevision.value++;
     await load(false);
   } catch (reason) {
-    saveProblem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Your changes are still here; try again.';
+    toast.error(reason instanceof ApiError ? reason.message : 'Connection interrupted. Your changes are still here; try again.');
   } finally { savingAgent.value = false; }
 }
 function closeSimulator() {
@@ -163,29 +162,29 @@ function closeSimulator() {
 async function remove() {
   const agent = data.value?.agent;
   const unsaved = agentDirty.value || voiceDirty.value;
-  if (!agent || !window.confirm(unsaved
-    ? `Delete ${agent.name} and discard its unsaved changes? The Command Center stops handing it tasks right away.`
-    : `Delete ${agent.name}? The Command Center stops handing it tasks right away.`)) return;
-  problem.value = '';
+  if (!agent || !(await confirmAction({ title: `Delete ${agent.name}?`,
+    body: (unsaved ? 'Its unsaved changes are discarded too. ' : '') + 'The Command Center stops handing it tasks right away. This cannot be undone.',
+    confirmLabel: 'Delete agent', danger: true, typeToConfirm: agent.slug }))) return;
   try {
     await api(`/api/tenants/${props.tenant}/ai-agents/${agent.id}`, 'DELETE', {});
     simOpen.value = false;
     agentDirty.value = false;
     voiceDirty.value = false;
     emit('dirty', false);
+    toast.success(`${agent.name} deleted.`);
     emit('navigate', page());
-  } catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  } catch (reason) { toast.error(failed(reason)); }
 }
 // Gatekeeper: the workspace's default inbound agent, set or cleared from the agent itself (admins, server checks).
 const gatekeeperBusy = ref(false);
 async function setGatekeeper(on: boolean) {
   if (!data.value) return;
-  gatekeeperBusy.value = true; problem.value = ''; notice.value = '';
+  gatekeeperBusy.value = true;
   try {
     await api(`/api/tenants/${props.tenant}/voice/settings`, 'PUT', { inboundAgentId: on ? data.value.agent.id : null });
-    notice.value = on ? `${data.value.agent.name} is now the Gatekeeper.` : `${data.value.agent.name} is no longer the Gatekeeper.`;
+    toast.success(on ? `${data.value.agent.name} is now the Gatekeeper.` : `${data.value.agent.name} is no longer the Gatekeeper.`);
     await load(false);
-  } catch (reason) { problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+  } catch (reason) { toast.error(failed(reason)); }
   finally { gatekeeperBusy.value = false; }
 }
 const takesInbound = computed(() => ['inbound', 'both'].includes(data.value?.connections.voice.direction ?? ''));
@@ -224,8 +223,8 @@ function openAdapter(kind: 'chat' | 'voice') {
   adapter.value = kind;
   drawerOpen.value = true;
 }
-function closeAdapter() {
-  if (adapter.value === 'voice' && voiceDirty.value && !window.confirm('Discard unsaved voice settings?')) return;
+async function closeAdapter() {
+  if (adapter.value === 'voice' && voiceDirty.value && !(await confirmDiscard('unsaved voice settings'))) return;
   voiceDirty.value = false;
   emit('dirty', agentDirty.value);
   drawerOpen.value = false;
@@ -238,9 +237,9 @@ const tabs = computed(() => [
   { key: 'activity' as const, label: 'Logs' },
   ...(data.value?.canManage ? [{ key: 'usage' as const, label: 'Traffic' }] : []),
 ]);
-function selectTab(next: Tab) {
+async function selectTab(next: Tab) {
   if (tab.value === 'agent' && next !== 'agent' && (agentDirty.value || voiceDirty.value)) {
-    if (!window.confirm('Discard unsaved agent or voice changes?')) return;
+    if (!(await confirmDiscard('unsaved agent or voice changes'))) return;
     if (agentDirty.value && data.value) setDraft(data.value.agent);
     voiceDirty.value = false;
     emit('dirty', false);
@@ -313,8 +312,6 @@ onBeforeUnmount(() => controller.abort());
     <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page()" back-label="Back to the AI Layer" @retry="load" @navigate="(url) => emit('navigate', url)" />
     <p v-if="savingAgent" class="agent-save-status hint" role="status">Saving agent changes…</p>
     <p v-else-if="agentDirty" class="agent-save-status hint" role="status">Unsaved changes</p>
-    <p v-if="saveProblem" class="alert" role="alert">{{ saveProblem }}</p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
     <div v-if="data" class="record" role="region" aria-label="Agent details, activity and connections" tabindex="0">
       <section class="record-feed" aria-label="Agent configuration and activity">
@@ -486,7 +483,6 @@ onBeforeUnmount(() => controller.abort());
             </p>
             <p v-else class="agent-route-empty">No model route added. The Command Center default is active.</p>
             <p v-if="draft.models.length" class="hint">Fallback models are tried in order if the primary model is unavailable.</p>
-            <p v-if="saveProblem" class="alert" role="alert">{{ saveProblem }}</p>
             <button type="button" class="primary" :disabled="!agentDirty || savingAgent" @click="saveAgent">{{ savingAgent ? 'Saving…' : 'Save agent changes' }}</button>
           </section>
           <p v-else class="hint">{{ chatSummary }}</p>
@@ -500,7 +496,7 @@ onBeforeUnmount(() => controller.abort());
   </Teleport>
 
   <AgentSimulator v-if="data?.access.edit" :key="data.agent.id" :tenant="tenant" :agent-id="data.agent.id" :name="displayName(data.agent)" :avatar="data.agent.avatar"
-    :revision="voiceRevision" :dirty="voiceDirty || agentDirty" :open="simOpen" :action-problem="problem"
+    :revision="voiceRevision" :dirty="voiceDirty || agentDirty" :open="simOpen"
     @setup="setupVoice" @delete="remove" @close="closeSimulator" @drawer="(open) => emit('drawer', open)" />
 
 </template>

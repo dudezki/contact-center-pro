@@ -11,6 +11,8 @@ import TagInput from './TagInput.vue';
 import UiSelect from './UiSelect.vue';
 import CampaignVoiceAgent from './CampaignVoice.vue';
 import { api, ApiError, speakingAgent, type Campaign, type CampaignSetup, type CampaignVoice, type KnowledgeDocument } from './api';
+import { toast } from './toasts';
+import { confirmAction } from './confirm';
 
 const props = defineProps<{ tenant: string; campaign: string; campaignName: string; setup: CampaignSetup; canEdit: boolean; agentMode: Campaign['agentMode'];
   aiAgent: string | null; direction: 'inbound' | 'outbound'; busy: boolean; voice: CampaignVoice }>();
@@ -75,14 +77,12 @@ const badWebsite = computed(() => !!k.value.website.trim() && !/^https?:\/\/\S+$
 // Documents: upload straight away (the raw file, its name in a header), remove with a confirm.
 const picker = ref<HTMLInputElement>();
 const uploading = ref(false);
-const docProblem = ref('');
 const size = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 const kind = (type: string) => ({ 'application/pdf': 'PDF', 'text/plain': 'Text', 'text/markdown': 'Markdown', 'text/csv': 'CSV' } as Record<string, string>)[type] ?? type;
 const docBase = () => `/api/tenants/${props.tenant}/campaigns/${props.campaign}/documents`;
 async function upload() {
   const files = [...(picker.value?.files ?? [])];
   if (picker.value) picker.value.value = '';
-  docProblem.value = '';
   uploading.value = true;
   try {
     for (const file of files) {
@@ -92,16 +92,18 @@ async function upload() {
       if (!response.ok) throw new ApiError(response.status, body.code ?? '');
       documents.value = [...documents.value, body];
     }
-  } catch (reason) { docProblem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+    if (files.length) toast.success(files.length === 1 ? `${files[0]!.name} added.` : `${files.length} documents added.`);
+  } catch (reason) { toast.error(reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'); }
   finally { uploading.value = false; }
 }
 async function removeDocument(doc: KnowledgeDocument) {
-  if (!window.confirm(`Remove ${doc.name}? Agents stop using it on new calls.`)) return;
-  docProblem.value = '';
+  if (!(await confirmAction({ title: `Remove ${doc.name}?`, body: 'Agents stop using it on new calls. To use it again, upload it again.',
+    confirmLabel: 'Remove document', danger: true, typeToConfirm: doc.name, matchCase: false }))) return;
   try {
     await api(`${docBase()}/${doc.id}`, 'DELETE');
     documents.value = documents.value.filter((item) => item.id !== doc.id);
-  } catch (reason) { docProblem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
+    toast.success(`${doc.name} removed.`);
+  } catch (reason) { toast.error(reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'); }
 }
 const sizes = ['1-10', '11-50', '51-200', '201-1000', '1001-5000', '5000+'] as const;
 const sizeLabel = (size: string) => size === '5000+' ? '5,000+' : size.replace('1001-5000', '1,001-5,000').replace('201-1000', '201-1,000') + ' staff';
@@ -269,7 +271,6 @@ function discard() { form.value = copy(props.setup); }
                 </li>
               </ul>
               <p v-else class="hint">No files yet.</p>
-              <p v-if="docProblem" class="alert" role="alert">{{ docProblem }}</p>
               <input ref="picker" type="file" class="sr-only" accept=".pdf,.txt,.md,.csv,application/pdf,text/plain,text/markdown,text/csv" multiple tabindex="-1" aria-hidden="true" @change="upload">
               <button type="button" class="ghost" :disabled="uploading || documents.length >= 10" @click="picker?.click()"><Icon name="plus" />{{ uploading ? 'Uploading…' : 'Upload files' }}</button>
             </div>

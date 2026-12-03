@@ -43,7 +43,7 @@ onMounted(load);
 watch(() => props.slug, () => { tab.value = 'activity'; filter.value = 'all'; void load(); });
 onBeforeUnmount(() => controller.abort());
 
-const name = computed(() => data.value?.person.name ?? data.value?.member.subject ?? 'Member');
+const name = computed(() => data.value?.person.name ?? data.value?.member.name ?? 'Member');
 const score = computed(() => data.value?.quality.score ?? null);
 const ring = computed(() => `${((score.value ?? 0) / 100) * 113.1} 113.1`);
 const heading = computed(() => data.value?.member.role === 'agent' ? 'Agent profile' : 'Member profile');

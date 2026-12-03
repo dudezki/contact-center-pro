@@ -37,6 +37,8 @@ onBeforeUnmount(() => {
         <div>
           <p v-if="$slots.eyebrow" class="side-panel-eyebrow"><slot name="eyebrow" /></p>
           <h2 :id="heading">{{ title }}</h2>
+          <!-- subtitle: a line under the title, such as the simulator's agent, campaign and status chip. -->
+          <p v-if="$slots.subtitle" class="side-panel-subtitle"><slot name="subtitle" /></p>
         </div>
       </div>
       <div class="side-panel-head-actions">

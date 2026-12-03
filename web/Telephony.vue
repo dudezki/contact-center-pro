@@ -10,6 +10,9 @@ import VoiceSettings from './VoiceSettings.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type TelephonyProviderView, type TelephonyView, type TelephonyNumber } from './api';
 import { ago } from './labels';
+import { lastDigits } from './confirm-match';
+import { toast } from './toasts';
+import { confirmAction, confirmDiscard } from './confirm';
 
 // Integrations shows one part per tab: the providers, the numbers synced from them, or their webhook events.
 const props = withDefaults(defineProps<{ tenant: string; part?: 'providers' | 'numbers' | 'events' }>(), { part: 'providers' });
@@ -18,7 +21,6 @@ const emit = defineEmits<{ drawer: [open: boolean]; navigate: [url: string] }>()
 const base = `/api/tenants/${props.tenant}/telephony`;
 const view = ref<TelephonyView>();
 const problem = ref('');
-const notice = ref('');
 const busy = ref(false);
 const controller = new AbortController();
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
@@ -45,18 +47,17 @@ const providerLabel = (key: string) => view.value?.providers.find((item) => item
 const isVoiceService = (provider: string): provider is 'livekit' | 'vapi' => provider === 'livekit' || provider === 'vapi';
 type Form = { item: TelephonyProviderView; values: Record<string, string> };
 const drawer = ref<Form>();
-const drawerProblem = ref('');
 const result = ref<{ ok: boolean; text: string }>();
 const dirty = ref(false);
 const copied = ref(false);
 watch(drawer, (value, previous) => { if (!!value !== !!previous) emit('drawer', !!value); });
 
 function configure(item: TelephonyProviderView) {
-  drawerProblem.value = ''; result.value = undefined; dirty.value = false; copied.value = false;
+  result.value = undefined; dirty.value = false; copied.value = false;
   drawer.value = { item, values: Object.fromEntries(item.fields.map((field) => [field.key, field.secret ? '' : field.value ?? ''])) };
 }
-function close() {
-  if (dirty.value && !window.confirm('Discard unsaved changes?')) return;
+async function close() {
+  if (dirty.value && !(await confirmDiscard())) return;
   drawer.value = undefined;
 }
 function refresh(next: TelephonyView) {
@@ -70,20 +71,20 @@ function refresh(next: TelephonyView) {
 async function save() {
   const form = drawer.value;
   if (!form) return;
-  busy.value = true; drawerProblem.value = ''; result.value = undefined;
+  busy.value = true; result.value = undefined;
   try {
     const fields = Object.fromEntries(Object.entries(form.values).filter(([, value]) => value.trim()));
     refresh(await api<TelephonyView>(`${base}/${form.item.provider}`, 'PUT', { fields }));
     dirty.value = false;
-    notice.value = `${form.item.label} saved.`;
+    toast.success(`${form.item.label} saved.`);
     result.value = { ok: true, text: 'Saved. Test the connection, then sync numbers.' };
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 async function run(action: 'test' | 'sync' | 'event') {
   const form = drawer.value;
   if (!form) return;
-  busy.value = true; drawerProblem.value = ''; result.value = undefined;
+  busy.value = true; result.value = undefined;
   try {
     const answer = await api<{ ok: boolean; problem?: string | null; synced?: number; view: TelephonyView }>(`${base}/${form.item.provider}/${action}`, 'POST', {});
     refresh(answer.view);
@@ -91,18 +92,19 @@ async function run(action: 'test' | 'sync' | 'event') {
     else if (action === 'test') result.value = { ok: true, text: `Connected to ${form.item.label}.` };
     else if (action === 'sync') result.value = { ok: true, text: answer.synced === 1 ? '1 number synced.' : `${answer.synced} numbers synced.` };
     else result.value = { ok: true, text: 'A signed test event was received and logged below.' };
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 async function remove() {
   const form = drawer.value;
-  if (!form || !window.confirm(`Remove ${form.item.label}, its saved credentials, numbers and events from this workspace?`)) return;
-  busy.value = true; drawerProblem.value = '';
+  if (!form || !(await confirmAction({ title: `Remove ${form.item.label}?`, body: 'Its saved credentials, numbers and events are deleted from this workspace. This cannot be undone.',
+    confirmLabel: 'Remove provider', danger: true, typeToConfirm: form.item.label, matchCase: false }))) return;
+  busy.value = true; 
   try {
     view.value = await api<TelephonyView>(`${base}/${form.item.provider}`, 'DELETE', {});
-    notice.value = `${form.item.label} removed.`;
+    toast.success(`${form.item.label} removed.`);
     dirty.value = false; drawer.value = undefined;
-  } catch (reason) { drawerProblem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 async function copy(text: string) {
@@ -118,13 +120,24 @@ const routeOptions = computed<SelectOption[]>(() => [
 ]);
 const routeOf = (number: TelephonyNumber) => number.queueId ? 'q:' + number.queueId : number.campaignId ? 'c:' + number.campaignId : '';
 
+// Moving or releasing a number that already routes calls somewhere asks for its last four digits first: calls to it
+// change destination at once. Routing a free number needs no question.
 async function assign(number: TelephonyNumber, value: string) {
-  busy.value = true; problem.value = ''; notice.value = '';
+  const before = routeOf(number);
+  if (before && value !== before) {
+    const from = routeOptions.value.find((option) => option.value === before)?.label ?? 'its current route';
+    const to = routeOptions.value.find((option) => option.value === value)?.label;
+    const ok = await confirmAction({ title: value ? `Move ${number.e164} to ${to}?` : `Release ${number.e164}?`,
+      body: `Calls to it stop going to ${from}${value ? ` and go to ${to} instead` : ''}, starting with the next call.`,
+      confirmLabel: value ? 'Move number' : 'Release number', danger: true, typeToConfirm: lastDigits(number.e164) });
+    if (!ok) return;
+  }
+  busy.value = true;
   try {
     const body = value.startsWith('q:') ? { queueId: value.slice(2) } : value.startsWith('c:') ? { campaignId: value.slice(2) } : {};
     view.value = await api<TelephonyView>(`${base}/numbers/${number.id}`, 'PUT', body);
-    notice.value = value ? `${number.e164} now routes to ${routeOptions.value.find((option) => option.value === value)?.label}.` : `${number.e164} is not assigned.`;
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+    toast.success(value ? `${number.e164} now routes to ${routeOptions.value.find((option) => option.value === value)?.label}.` : `${number.e164} is not assigned.`);
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 const statusText = (item: TelephonyProviderView) => item.status === 'connected' ? 'Connected' : item.status === 'failed' ? 'Failed' : 'Not tested';
@@ -138,7 +151,6 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
 <template>
   <div v-if="part === 'providers'" class="block-head"><h2 id="telephony-title"><Icon name="calls" class="head-icon" />Telephony</h2><span>carriers and voice agents</span></div>
   <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" type="button" @click="load">Retry</button></p>
-  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading telephony…</span><i></i><i></i></div>
 
   <template v-if="view && part === 'providers'">
@@ -189,7 +201,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
   <Teleport to="body">
     <Transition name="slide">
       <div v-if="drawer" class="panel-layer">
-        <QuickView :title="drawer.item.label" :problem="drawerProblem" :wide="isVoiceService(drawer.item.provider)" @close="close">
+        <QuickView :title="drawer.item.label" :wide="isVoiceService(drawer.item.provider)" @close="close">
           <template #eyebrow>Telephony provider · {{ kindLabels[drawer.item.kind] }}</template>
           <form id="telephony-form" class="side-form" @input="dirty = true" @submit.prevent="save">
             <p class="hint">{{ drawer.item.summary }}</p>

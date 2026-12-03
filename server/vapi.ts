@@ -220,6 +220,62 @@ export async function saveAgentVapi(tenant: string, actor: Actor, id: string, bo
   return agentVapi(tenant, actor, id);
 }
 
+// The parts of a template assistant a new one copies: how it hears, thinks and speaks. Its prompt is not copied
+// (the AI Layer's compiled instructions replace it on every call), nor anything tied to the template itself.
+export function assistantFromTemplate(template: Raw | null, agent: { name: string; greeting: string }): Raw {
+  const model = record(template?.model);
+  const copy = (source: Raw, keys: string[]) => Object.fromEntries(keys.filter((key) => source[key] !== undefined).map((key) => [key, source[key]]));
+  return {
+    // Vapi allows at most 40 characters in an assistant's name.
+    name: agent.name.slice(0, 40),
+    firstMessage: agent.greeting.slice(0, 1000),
+    model: {
+      ...(model.provider && model.model ? copy(model, ['provider', 'model', 'temperature', 'maxTokens', 'toolIds']) : { provider: 'openai', model: 'gpt-4o-mini' }),
+      messages: [{ role: 'system', content: `Contact Center Pro sends ${agent.name}'s instructions on every call.` }],
+    },
+    ...(template && Object.keys(record(template.voice)).length ? { voice: record(template.voice) } : {}),
+    ...(template && Object.keys(record(template.transcriber)).length ? { transcriber: record(template.transcriber) } : {}),
+  };
+}
+
+// POST { templateId? }: creates an assistant in the workspace's own Vapi account for this agent and links it. It
+// copies the template's model, tools, voice and transcriber (the template defaults to the workspace's default
+// assistant); without one Vapi's own defaults apply. Vapi is called outside any transaction.
+export async function createAgentVapi(tenant: string, actor: Actor, id: string, body: Raw, correlation: string) {
+  const templateId = body.templateId === undefined || body.templateId === null || body.templateId === '' ? undefined
+    : vapiId(body.templateId) ?? reject(400, 'invalid_vapi_assistant');
+  // The agent is checked first, so an id from another workspace is a 404 before anything about Vapi is said or called.
+  const prepared = await transaction(async (db) => {
+    await context(db, tenant, actor.id, 'ai_manage');
+    await enterTenant(db, tenant);
+    const { rows: [agent] } = await db.query(`SELECT name, nickname, voice_profile AS profile, voice_direction AS direction
+      FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND id = $2`, [tenant, id]);
+    if (!agent) reject(404, 'agent_not_found');
+    await enterControl(db);
+    const credentials = await providerCredentials(db, tenant, 'vapi');
+    return { agent, key: credentials?.apiKey, defaultAssistantId: vapiId(credentials?.assistantId) };
+  });
+  if (!prepared.key) reject(409, 'vapi_not_connected');
+  const fromId = templateId ?? prepared.defaultAssistantId ?? undefined;
+  const template = fromId ? record(await vapi(prepared.key!, `/assistant/${encodeURIComponent(fromId)}`)) : null;
+  const profile = readProfile(prepared.agent.profile, prepared.agent.name);
+  const name = prepared.agent.nickname ? `${prepared.agent.nickname} · ${prepared.agent.name}` : prepared.agent.name;
+  const created = summarize(record(await vapi(prepared.key!, '/assistant', { method: 'POST',
+    body: JSON.stringify(assistantFromTemplate(template, { name, greeting: profile.inbound.greeting })) })));
+  if (!created) reject(502, 'vapi_failed');
+  await transaction(async (db) => {
+    await context(db, tenant, actor.id, 'ai_manage');
+    await enterTenant(db, tenant);
+    const { rows: [row] } = await db.query(`UPDATE dashboard.ai_layer_agents SET vapi_assistant_id = $3, vapi_assistant_name = $4,
+        updated_by = $5, updated_at = now() WHERE tenant_id = $1 AND id = $2 RETURNING id`, [tenant, id, created!.id, created!.name, actor.id]);
+    if (!row) reject(404, 'agent_not_found');
+    await agentEvent(db, tenant, id, 'voice', actor.id, `Created and linked the Vapi assistant ${created!.name}`);
+    await enterControl(db);
+    await audit(db, actor.id, tenant, 'ai_agent.vapi_created', correlation, id);
+  });
+  return agentVapi(tenant, actor, id);
+}
+
 // Browser tests can use Vapi directly when the workspace selects Vapi or has no LiveKit project.
 export async function browserTest(tenant: string, actor: Actor, target: { agent: string } | { campaign: string }, body: Raw, correlation: string, origin: string) {
   const prepared = await transaction(async (db) => {
@@ -461,13 +517,16 @@ async function assistantRequest(tenant: string, call: Raw, creds: Credentials): 
   const plan = await transaction(async (db) => {
     const session = await sessionFor(db, tenant, call, true);
     if (!session) return undefined;
-    const { rows: [campaign] } = session.campaign_id ? await db.query('SELECT voice_agent_id FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2',
+    const { rows: [campaign] } = session.campaign_id ? await db.query('SELECT voice_agent_id, status FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2',
       [tenant, session.campaign_id]) : { rows: [] };
+    // Only a running campaign takes real calls (as with the LiveKit worker in server/voice.ts).
+    if (campaign && campaign.status !== 'active') return 'not_running' as const;
     const agent = await linkedAgent(db, tenant, 'inbound', null, campaign?.voice_agent_id ?? null);
     if (!agent) return undefined;
     if (!session.agent_id) await db.query('UPDATE dashboard.voice_sessions SET agent_id = $3 WHERE tenant_id = $1 AND id = $2', [tenant, session.id, agent.id]);
     return callPlan(db, tenant, agent, 'inbound', session.campaign_id ?? null);
   });
+  if (plan === 'not_running') return json({ error: 'This line is not taking calls right now.' });
   if (!plan) return json({ error: 'This number is not connected to an assistant yet.' });
   const overrides = await overridesFor(creds.apiKey, plan, 3000);
   return json({ assistantId: plan.assistant, assistantOverrides: overrides });

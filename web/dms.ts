@@ -11,11 +11,20 @@ import { channel, followPresence, isLive, listen, onResume } from './realtime';
 
 export type DmThread = { person: { id: string; name: string; slug: string | null; active: boolean }; last: { body: string; createdAt: string; mine: boolean }; unread: number };
 export type DmPerson = { id: string; name: string; slug: string; role: string };
-export type Dm = { id: string; senderId: string; recipientId: string; body: string; createdAt: string; readAt: string | null; with?: { name: string; slug: string } };
+// A queue snapshot shared into a chat (server/messages.ts takes the figures at send time; seconds for the waits).
+export type QueueSnapshot = { type: 'queue'; queueId: string; queue: string; waiting: number; longestWait: number; averageWait: number; takenAt: string };
+export type Dm = { id: string; senderId: string; recipientId: string; body: string; payload?: QueueSnapshot | null; createdAt: string; readAt: string | null; with?: { name: string; slug: string } };
+export type DmQueue = { id: string; name: string };
 export type ChatWindow = { slug: string; name: string; minimized: boolean };
 
 export const dms = reactive({
   tenant: '', me: '', threads: [] as DmThread[], people: [] as DmPerson[], unread: 0,
+  // Queues this person may share into a chat (empty without call-floor access).
+  queues: [] as DmQueue[],
+  // Who is typing to me right now: their member slug and until when (ms); a signal lasts a few seconds.
+  typing: {} as Record<string, number>,
+  // The chat open in the two-pane expanded view (web/ChatExpanded.vue), or '' when closed.
+  expanded: '',
   // Chats someone is looking at right now (a page or an expanded window), so new messages there count as read.
   reading: [] as string[],
   online: [] as string[],
@@ -44,15 +53,17 @@ export async function loadInbox() {
   const tenant = dms.tenant;
   if (!tenant) return;
   try {
-    const data = await api<{ threads: DmThread[]; people: DmPerson[]; unread: number }>(`/api/tenants/${tenant}/messages`);
+    const data = await api<{ threads: DmThread[]; people: DmPerson[]; unread: number; queues?: DmQueue[] }>(`/api/tenants/${tenant}/messages`);
     if (tenant !== dms.tenant) return;
-    dms.threads = data.threads; dms.people = data.people; dms.unread = data.unread;
+    dms.threads = data.threads; dms.people = data.people; dms.unread = data.unread; dms.queues = data.queues ?? [];
   } catch { /* Keep what is shown. */ }
 }
 
 function received(message: Dm) {
   const slug = message.with?.slug ?? null;
   const mine = message.senderId === dms.me;
+  // Their message ends their typing.
+  if (!mine && slug) delete dms.typing[slug];
   const reading = !mine && isReading(slug);
   const existing = dms.threads.find((row) => row.person.slug === slug);
   const unread = (existing?.unread ?? 0) + (mine || reading ? 0 : 1);
@@ -75,6 +86,7 @@ export function followDms(tenant: string, me: string) {
   stops = [
     listen(channel.user(), 'dm', received),
     listen(channel.user(), 'dm-read', () => { void loadInbox(); readWatchers.forEach((fn) => fn()); }),
+    listen(channel.user(), 'dm-typing', (data: { slug?: string }) => { if (data?.slug) typingFrom(data.slug); }),
     onResume(() => { void loadInbox(); }),
     followPresence(channel.online(), (ids) => { dms.online = ids.filter((id) => id !== me); }),
   ];
@@ -84,7 +96,29 @@ export function followDms(tenant: string, me: string) {
 export function unfollowDms() {
   stops.forEach((stop) => stop()); stops = [];
   window.clearInterval(timer);
-  Object.assign(dms, { tenant: '', me: '', threads: [], people: [], unread: 0, reading: [], online: [], listOpen: false, windows: [] });
+  typingTimers.forEach((id) => window.clearTimeout(id)); typingTimers.clear();
+  Object.assign(dms, { tenant: '', me: '', threads: [], people: [], unread: 0, queues: [], typing: {}, expanded: '', reading: [], online: [], listOpen: false, windows: [] });
+}
+
+// Typing. A signal shows "typing…" for TYPING_MS; the sender repeats it at most every TYPING_EVERY_MS while typing.
+// Live updates only (server/messages.ts): without them nobody sees it, so nothing is sent.
+const TYPING_MS = 6000;
+const TYPING_EVERY_MS = 3000;
+const typingTimers = new Map<string, number>();
+function typingFrom(slug: string) {
+  dms.typing[slug] = Date.now() + TYPING_MS;
+  window.clearTimeout(typingTimers.get(slug));
+  typingTimers.set(slug, window.setTimeout(() => { delete dms.typing[slug]; typingTimers.delete(slug); }, TYPING_MS));
+}
+// Reactive: the entry is removed when its time is up (typingFrom above) or their message arrives (received).
+export const isTyping = (slug: string | null | undefined) => !!slug && slug in dms.typing;
+const lastTyped = new Map<string, number>();
+export function sendTyping(slug: string) {
+  if (!dms.tenant || !isLive()) return;
+  const now = Date.now();
+  if (now - (lastTyped.get(slug) ?? 0) < TYPING_EVERY_MS) return;
+  lastTyped.set(slug, now);
+  void api(`/api/tenants/${dms.tenant}/messages/${slug}/typing`, 'POST', {}).catch(() => { /* A missed signal is harmless. */ });
 }
 
 // After a chat was read: clear its unread count locally (the server already marked it).
@@ -104,4 +138,14 @@ export function openChat(slug: string, name?: string) {
   addWindow({ slug, name: name ?? person?.name ?? '', minimized: false });
   dms.listOpen = false;
 }
-export function closeChat(slug: string) { dms.windows = dms.windows.filter((item) => item.slug !== slug); }
+export function closeChat(slug: string) {
+  dms.windows = dms.windows.filter((item) => item.slug !== slug);
+  if (dms.expanded === slug) dms.expanded = '';
+}
+// Expand a chat window into the two-pane view, and collapse it back into its window.
+export function expandChat(slug: string) { dms.expanded = slug; }
+export function collapseChat() {
+  const slug = dms.expanded;
+  dms.expanded = '';
+  if (slug) addWindow({ slug, name: dms.windows.find((item) => item.slug === slug)?.name ?? '', minimized: false });
+}

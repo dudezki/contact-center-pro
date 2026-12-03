@@ -4,6 +4,7 @@
 // the score the customer gave (1 to 5, with an optional comment). The server picks the agent it is credited to.
 import { onBeforeUnmount, ref, watch } from 'vue';
 import { api, ApiError } from './api';
+import { toast } from './toasts';
 
 type Rating = { score: number; comment: string; source: 'survey' | 'staff'; createdAt: string };
 const props = defineProps<{ tenant: string; kind: 'call' | 'conversation'; id: string }>();
@@ -37,12 +38,13 @@ function edit() {
 }
 async function save() {
   if (!score.value) return;
-  busy.value = true; problem.value = '';
+  busy.value = true;
   try {
     const data = await api<{ rating: Omit<Rating, 'source'> }>(`/api/tenants/${props.tenant}/ratings`, 'POST',
       { [props.kind === 'call' ? 'callId' : 'conversationId']: props.id, score: score.value, comment: comment.value });
     rating.value = { ...data.rating, source: 'staff' }; editing.value = false;
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+    toast.success('Rating saved.');
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 watch(() => [props.kind, props.id], load, { immediate: true });

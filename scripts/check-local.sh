@@ -32,6 +32,7 @@ psql -X -d contact_center -f db/tests/clip_isolation.sql
 psql -X -d contact_center -f db/tests/voice_isolation.sql
 psql -X -d contact_center -f db/tests/runs_isolation.sql
 psql -X -d contact_center -f db/tests/points_isolation.sql
+psql -X -d contact_center -f db/tests/self_serve_isolation.sql
 PGDATABASE=contact_center node scripts/seed.ts > "$root/credentials.json"
 export TEST_CREDENTIALS="$root/credentials.json"
 # The assistant talks to a local stand-in for the Claude API, never the real one.
@@ -41,12 +42,14 @@ export MOCK_ANTHROPIC_URL=http://127.0.0.1:4181
 # Live updates publish to the same stand-in's Ably endpoints (the browser check cannot reach Ably and keeps polling).
 # Workspace providers (Settings, Integrations), Apollo enrichment and Vapi talk to the same stand-in: OpenAI and Google AI
 # through their base URLs, Ollama through a loopback address, which ALLOW_PRIVATE_LLM_ENDPOINTS permits for this check only.
+# Self-serve sign-up sends its verification and reset emails to the same stand-in's Resend endpoint (GET /email-log).
 # The voice agent check acts as the worker (agent/) with a check-only secret and a placeholder LiveKit project.
 export VOICE_AGENT_SECRET=check-only-voice-agent-secret-0123456789 LIVEKIT_URL=wss://check.livekit.cloud
 PGUSER=dashboard_runtime PGDATABASE=contact_center DEMO_AUTH=1 LIVEKIT_API_KEY=APIcheck LIVEKIT_API_SECRET=check-only-livekit-secret-0123456789 ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL=$MOCK_ANTHROPIC_URL \
   OPENAI_BASE_URL=$MOCK_ANTHROPIC_URL/v1 GOOGLE_AI_BASE_URL=$MOCK_ANTHROPIC_URL/v1 ALLOW_PRIVATE_LLM_ENDPOINTS=1 \
   APOLLO_BASE_URL=$MOCK_ANTHROPIC_URL VAPI_BASE_URL=$MOCK_ANTHROPIC_URL/vapi LIVEKIT_API_BASE_URL=$MOCK_ANTHROPIC_URL VAPI_SIP_HOST=sip.check.vapi VAPI_WEBHOOK_ORIGIN=https://check.example INTEGRATIONS_SECRET=check-only-integrations-secret \
-  ABLY_API_KEY=appid.keyid:check-secret ABLY_REST_URL=$MOCK_ANTHROPIC_URL/ably node server/index.ts > "$root/app.log" 2>&1 &
+  ABLY_API_KEY=appid.keyid:check-secret ABLY_REST_URL=$MOCK_ANTHROPIC_URL/ably \
+  SELF_SERVE=1 RESEND_API_KEY=test-key RESEND_BASE_URL=$MOCK_ANTHROPIC_URL EMAIL_FROM='Lume <noreply@check.example>' node server/index.ts > "$root/app.log" 2>&1 &
 app=$!
 for (( attempt=0; attempt<70; attempt++ )); do
   if curl -fsS "$CHECK_URL/" >/dev/null 2>&1; then break; fi

@@ -1,6 +1,7 @@
 import { hash, token } from './auth.ts';
 import { audit, enterControl, enterTenant, lockTenant, reject, type Actor, type Client } from './db.ts';
 import { canExport, context, isRole, platform, uuid } from './policy.ts';
+import { displayName } from './names.ts';
 
 export type Input = Record<string, unknown>;
 
@@ -170,8 +171,8 @@ const platformRoles = ['provisioner', 'subscription_admin', 'platform_admin'];
 export async function platformGrants(db: Client, actor: Actor, body: Input | null, correlation: string) {
   if (body) await db.query('SELECT pg_advisory_xact_lock(654052143)');
   await platform(db, actor.id, 'platform_admin');
-  if (!body) return (await db.query(`SELECT u.subject,g.role,g.active FROM dashboard.platform_grants g
-    JOIN dashboard.users u ON u.id=g.user_id ORDER BY u.subject,g.role`)).rows;
+  if (!body) return (await db.query(`SELECT u.subject,${displayName()} AS name,g.role,g.active FROM dashboard.platform_grants g
+    JOIN dashboard.users u ON u.id=g.user_id ORDER BY 2,g.role`)).rows;
   const role = body.role;
   const active = body.active;
   if (typeof role !== 'string' || !platformRoles.includes(role) || typeof active !== 'boolean') {

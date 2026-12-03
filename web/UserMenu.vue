@@ -7,16 +7,19 @@ import Icon from './Icon.vue';
 import { currentTheme, toggleTheme } from './theme';
 
 type Workspace = { id: string; name: string; role: string; tone: number };
-const props = defineProps<{ subject: string; firstName?: string | null; busy?: boolean; canProfile?: boolean; canSettings?: boolean;
+// name is the person's full name, shown everywhere; subject (the sign-in name) only in "Signed in as".
+const props = defineProps<{ subject: string; name?: string | null; firstName?: string | null; busy?: boolean; canProfile?: boolean; canSettings?: boolean;
   workspaces?: Workspace[]; currentId?: string | null }>();
 const emit = defineEmits<{ profile: []; settings: []; signOut: []; workspace: [id: string] }>();
 const current = computed(() => props.workspaces?.find((item) => item.id === props.currentId));
 const monogram = (name: string) => name.split(/\s+/).filter(Boolean).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
 
-// The profile's first name when the API sends one; otherwise the first part of the sign-in name
-// ("maya.reyes" or "atlas-admin"), capitalised.
+// The profile's first name when the API sends one; otherwise the first word of the full name, and only without
+// either the first part of the sign-in name ("maya.reyes" or "atlas-admin"), capitalised.
+const fullName = computed(() => props.name?.trim() || props.subject);
 const shownName = computed(() => {
   if (props.firstName?.trim()) return props.firstName.trim();
+  if (props.name?.trim()) return props.name.trim().split(/\s+/)[0]!;
   const first = props.subject.split(/[.\-_@\s]+/).find(Boolean) ?? props.subject;
   return first.charAt(0).toUpperCase() + first.slice(1);
 });
@@ -60,12 +63,12 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside));
 <template>
   <div ref="root" class="rail-user">
     <button ref="button" type="button" class="user-trigger" aria-haspopup="menu" :aria-expanded="open" aria-controls="user-menu"
-      :title="subject" @click="toggle">
+      :title="fullName" @click="toggle">
       <span class="avatar" aria-hidden="true">{{ shownName.slice(0, 1) }}</span>
       <span class="user-trigger-text"><span class="rail-name">{{ shownName }}</span><span v-if="current" class="user-trigger-workspace">{{ current.name }}</span></span>
       <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 7.5 6 4.5 9 7.5" /></svg>
     </button>
-    <div v-if="open" id="user-menu" ref="list" class="user-menu" role="menu" :aria-label="subject" @keydown="onKey">
+    <div v-if="open" id="user-menu" ref="list" class="user-menu" role="menu" :aria-label="fullName" @keydown="onKey">
       <p class="user-menu-id">Signed in as <strong>{{ subject }}</strong></p>
       <template v-if="workspaces?.length">
         <p class="user-menu-label" aria-hidden="true">Workspaces</p>

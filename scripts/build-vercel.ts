@@ -50,7 +50,7 @@ const security = {
   'Content-Security-Policy': `default-src 'self'; script-src 'self' ${vapiScriptSrc}; worker-src 'self' blob:; style-src ${styleSrc}; media-src 'self' blob:; connect-src 'self' https://*.ably.net wss://*.ably.net https://*.ably-realtime.com wss://*.ably-realtime.com ${liveKit} ${vapiConnectSrc}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   'Strict-Transport-Security': 'max-age=63072000',
 };
-const spa = '^/(?:platform(?:/(?:workspaces|subscriptions|grants|models|usage))?|workspaces/[0-9a-fA-F-]{36}(?:/[a-z]+(?:-[a-z]+)*(?:/[a-zA-Z0-9-]{1,100})?)?)?$';
+const spa = '^/(?:login|signup|verify|forgot-password|reset-password|platform(?:/(?:workspaces|subscriptions|grants|models|usage))?|workspaces/[0-9a-fA-F-]{36}(?:/[a-z]+(?:-[a-z]+)*(?:/[a-zA-Z0-9-]{1,100})?)?)?$';
 await mkdir(output, { recursive: true });
 await writeFile(`${output}/config.json`, JSON.stringify({
   version: 3,

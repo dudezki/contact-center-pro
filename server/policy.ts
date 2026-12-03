@@ -48,7 +48,8 @@ export async function context(db: Client, tenant: string, actor: string, action?
   if (!await lockTenant(db, tenant)) reject(404, 'workspace_not_found');
   const { rows: [row] } = await db.query(`
     SELECT t.display_name, t.slug, t.status AS tenant_status, m.role,
-           s.plan_key, s.plan_version, s.status, s.revision, p.modules, p.seats
+           s.plan_key, s.plan_version, s.status, s.revision, p.modules, p.seats, s.trial_ends_at,
+           coalesce(s.trial_ends_at <= now(), false) AS trial_over
     FROM dashboard.tenants t
     JOIN dashboard.memberships m ON m.tenant_id=t.id AND m.user_id=$2 AND m.active
     LEFT JOIN dashboard.subscriptions s ON s.tenant_id=t.id
@@ -56,12 +57,16 @@ export async function context(db: Client, tenant: string, actor: string, action?
     WHERE t.id=$1`, [tenant, actor]);
   if (!row || !isRole(row.role)) reject(404, 'workspace_not_found');
   if (row.tenant_status !== 'operational' || row.status !== 'active') reject(403, 'workspace_unavailable');
+  // A self-serve trial (server/accounts.ts) is an active subscription with an end date; after it the workspace stays
+  // closed until it is upgraded. Nothing is deleted here.
+  if (row.trial_over) reject(403, 'trial_ended');
   const permissions = (roles[row.role as Role] as readonly Action[]).filter(
     (item) => !requiredModule[item] || row.modules.includes(requiredModule[item]));
   if (action && !permissions.includes(action)) reject(403, 'forbidden');
   return {
     id: tenant, displayName: row.display_name as string, role: row.role as Role,
     plan: row.plan_key as string, seats: row.seats as number,
+    trialEndsAt: row.trial_ends_at ? (row.trial_ends_at as Date).toISOString() : null,
     modules: (row.modules as string[]).filter((module) => module !== 'voice' && permissions.includes(module as Action)),
     planModules: (row.modules as string[]).filter((module) => module !== 'voice'),
     permissions

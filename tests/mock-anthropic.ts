@@ -13,6 +13,8 @@ type Block = { type: string; name?: string; content?: string; tool_use_id?: stri
 const log: unknown[] = [];
 const apolloLog: unknown[] = [];
 const ablyLog: unknown[] = [];
+// Emails the app sent through the Resend stand-in (server/email.ts), newest last: checks read the links from here.
+const emailLog: { to: string[]; subject: string; text: string }[] = [];
 const vapiLog: unknown[] = [];
 // Vapi phone-number writes and LiveKit server API calls made by the Vapi bridge (server/vapi-bridge.ts).
 const bridgeLog: { url: string; body: Record<string, unknown> }[] = [];
@@ -37,6 +39,17 @@ createServer(async (req, res) => {
   }
   if (req.method === 'GET' && req.url === '/apollo-log') return send(200, apolloLog);
   if (req.method === 'GET' && req.url === '/ably-log') return send(200, ablyLog);
+  if (req.method === 'GET' && req.url === '/email-log') return send(200, emailLog);
+  // A stand-in for Resend's send endpoint, with the check's key.
+  if (req.method === 'POST' && req.url === '/emails') {
+    if (req.headers.authorization !== 'Bearer test-key') return send(401, { name: 'validation_error' });
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    if (!body.from || !Array.isArray(body.to) || !body.subject || !body.text || !body.html) return send(422, { name: 'validation_error' });
+    emailLog.push({ to: body.to, subject: body.subject, text: body.text });
+    return send(200, { id: `email-${emailLog.length}` });
+  }
   // A stand-in for Ably's REST API: batch publish and token revocation, with the check's key.
   if (req.method === 'POST' && (req.url === '/ably/messages' || req.url?.startsWith('/ably/keys/'))) {
     if (req.headers.authorization !== 'Basic ' + Buffer.from('appid.keyid:check-secret').toString('base64')) return send(401, { error: { code: 40100 } });
@@ -67,6 +80,14 @@ createServer(async (req, res) => {
     if (req.method === 'GET' && req.url.startsWith('/vapi/assistant?')) return send(200, [assistant, { id: 'asst_check_2', name: 'Second', model: { provider: 'openai', model: 'gpt-4o-mini' } }]);
     if (req.method === 'GET' && req.url === '/vapi/assistant/asst_check_1') return send(200, assistant);
     if (req.method === 'GET' && req.url.startsWith('/vapi/assistant/')) return send(404, { message: 'Not found' });
+    // "Create in Vapi": the new assistant is logged with the bridge's writes, so the check can read what was sent.
+    if (req.method === 'POST' && req.url === '/vapi/assistant') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      bridgeLog.push({ url: req.url, body });
+      return send(201, { ...body, id: 'asst_created_' + bridgeLog.length, updatedAt: '2026-12-01T00:00:00Z' });
+    }
     // The bridge's SIP address: created with no assistant, removed on teardown.
     if (req.method === 'POST' && req.url === '/vapi/phone-number') {
       const chunks: Buffer[] = [];

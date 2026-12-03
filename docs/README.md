@@ -28,6 +28,8 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Finance incentives](19-finance-incentives.md) | Agent qualifying points, incentive quotes and point rules |
 | [HR basics](19-hr.md) | Directory, onboarding and signing, team signing, weekly schedules, HR profile and the persons model |
 | [Vapi assistants](19-vapi.md) | Vapi assistant linking, shared AI Layer instructions, bridge setup and webhook security |
+| [Public home page and sign-up](22-public-site.md) | Signed-out home page at `/`, `/login`, `/signup?plan=`, public plan copy, what registration still needs |
+| [Self-serve sign-up and trials](23-self-serve-signup.md) | Email accounts, verification, 14-day trial workspaces, password reset (`SELF_SERVE=1`); sales inbox and Stripe billing still to build |
 | [System Logs](21-system-logs.md) | The unified AI and platform log: LangSmith-style traces, triggers, retention, privacy |
 | [Codex kickoff prompt](05-codex-kickoff.md) | Paste-ready instructions for beginning implementation |
 

@@ -7,6 +7,7 @@
 import { computed, ref } from 'vue';
 import AvatarPicker, { type AvatarOption } from './AvatarPicker.vue';
 import { api, ApiError, type CampaignVoice } from './api';
+import { toast } from './toasts';
 
 const props = defineProps<{ tenant: string; campaign: string; campaignName: string; direction: 'inbound' | 'outbound'; voice: CampaignVoice;
   unsaved: boolean }>();
@@ -37,10 +38,11 @@ const options = computed<AvatarOption[]>(() => {
 const agentPage = (slug: string) => `/workspaces/${props.tenant}/agents/${slug}`;
 
 async function choose(value: string) {
-  busy.value = true; problem.value = '';
+  busy.value = true;
   try {
     emit('changed', await api<CampaignVoice>(`/api/tenants/${props.tenant}/campaigns/${props.campaign}/voice-agent`, 'PUT', { agentId: value || null }));
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+    toast.success(value ? 'Voice agent saved for this campaign.' : 'This campaign no longer has a voice agent.');
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 // "Call my phone": the outbound agent rings the admin's own phone through the workspace's SIP trunk.

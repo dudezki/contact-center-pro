@@ -128,6 +128,19 @@ sent to the browser (only a hint such as the last four characters).
   differ on purpose.
 - Rule (Lucky): the person is the central record; employees and users point at it and do not copy its fields. New
   code reads names from the person.
+- **Display names.** Anything a person reads (lists, drawers, avatars, notifications, chat, activity, exports,
+  assistant answers, LiveKit participant names) names a member by the person's `full_name`, never by the sign-in
+  (`users.subject`) or an id. Use `server/names.ts`: `displayName('u')` is the SQL expression (the person's name,
+  falling back to the sign-in only when the person has none) for any query that already reads `dashboard.users`,
+  and `memberNames(db, tenant)` maps a workspace's user ids to names. Both need the control role, like any read of
+  `users` or `persons`, after `policy.context` has checked the caller. An id that is not in the workspace is shown
+  as "Former member". The authenticated `Actor` carries `name` beside `subject`; use `actor.name` in text.
+  APIs that return members say `name`; they also return `subject` only where the sign-in itself is the information
+  (the Members roster, member profile, HR employee, Dialer settings, platform grants). Teams show `teams.name`,
+  CRM contacts `people.full_name`.
+- Demo sign-ins without an HR record get synthetic full names from `scripts/seed-names.ts` (idempotent; it renames
+  only a person that still has the name the sign-in trigger derived), wired into `scripts/seed.ts`,
+  `scripts/vercel-db.ts` and `scripts/local-setup.ts`. Northstar staff get theirs from `scripts/seed-hr.ts`.
 
 ## Field change audit
 

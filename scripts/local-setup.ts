@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import pg from 'pg';
+import { seedCampaigns } from './seed-campaigns.ts';
+import { seedNames } from './seed-names.ts';
 import { passwordHash } from '../server/auth.ts';
 
 const admin = process.env.LOCAL_DATABASE_ADMIN_URL ?? 'postgresql://cc_owner:local-only-owner-password@127.0.0.1:55432/contact_center';
@@ -69,6 +71,18 @@ if (count === 0) {
   console.log('Seeded the demo. Sign-ins are in .local/demo-accounts.json (keep it private).');
 } else {
   console.log('Demo data already present; left as it is. Sign-ins are in .local/demo-accounts.json.');
+  // Demo additions made after the first seed (as scripts/vercel-db.ts does on Vercel); each adds nothing a second time.
+  const owner = new pg.Client({ connectionString: admin });
+  await owner.connect();
+  try {
+    await owner.query('BEGIN');
+    const campaigns = await seedCampaigns(owner);
+    const renamed = await seedNames(owner);
+    await owner.query('COMMIT');
+    if (campaigns) console.log(`Added ${campaigns} demo campaigns.`);
+    if (renamed) console.log(`Gave ${renamed} demo accounts their full names.`);
+  } catch (error) { await owner.query('ROLLBACK'); throw error; }
+  finally { await owner.end(); }
 }
 
 // Shared demo password (DEMO_AUTH_PUBLIC=1): apply it to every demo account, as scripts/vercel-db.ts does on Vercel,

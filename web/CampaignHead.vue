@@ -4,15 +4,19 @@
 // people who may simulate) tucked over the stack of who else works it (web/StaffStack.vue), whose "Manage team" opens
 // the Team tab. The simulator uses the saved setup (AgentSimulator.vue warns about unsaved edits); the server checks
 // who may simulate.
+// The status controls (Start, Pause or Resume, and Mark completed) sit on the right, before the agent card, for people
+// who may edit the campaign. They match the list's "⋯" menu: App.vue makes the change, asks to type the slug before Mark completed,
+// and confirms with a toast. `statusBusy` keeps them disabled while a change is on its way.
 import { computed, ref } from 'vue';
 import AgentSimulator from './AgentSimulator.vue';
 import AgentAvatar from './AgentAvatar.vue';
 import StaffStack from './StaffStack.vue';
 import Icon from './Icon.vue';
-import { speakingAgent, type CampaignDetail } from './api';
+import { speakingAgent, type Campaign, type CampaignDetail } from './api';
+import { toggleAction } from './campaign-live';
 
-const props = defineProps<{ tenant: string; detail: CampaignDetail; statusLabel: string; modeLabel: string; dirty: boolean; backUrl: string }>();
-const emit = defineEmits<{ navigate: [url: string]; drawer: [open: boolean]; team: [] }>();
+const props = defineProps<{ tenant: string; detail: CampaignDetail; statusLabel: string; modeLabel: string; dirty: boolean; backUrl: string; statusBusy?: boolean }>();
+const emit = defineEmits<{ navigate: [url: string]; drawer: [open: boolean]; team: []; status: [to: Campaign['status']] }>();
 
 const campaign = computed(() => props.detail.campaign);
 const agent = computed(() => campaign.value.agentMode !== 'human' ? speakingAgent(props.detail.voice) : null);
@@ -26,6 +30,8 @@ const avatarOf = (id: string) => props.detail.voice.options.find((item) => item.
 // The agent is shown by its nickname, with its role under it.
 const nicknameOf = (id: string) => props.detail.voice.options.find((item) => item.id === id)?.nickname ?? null;
 const title = (agent: { id: string; name: string }) => nicknameOf(agent.id) || agent.name;
+const toggle = computed(() => props.detail.canEdit ? toggleAction(campaign.value.status) : null);
+const canComplete = computed(() => props.detail.canEdit && (campaign.value.status === 'active' || campaign.value.status === 'paused'));
 const simOpen = ref(false);
 const simButton = ref<HTMLButtonElement>();
 function closeSim() {
@@ -48,6 +54,12 @@ function closeSim() {
           <li>Managed by {{ campaign.manager.name }}</li>
         </ul>
       </div>
+      <div class="campaign-head-side">
+        <div v-if="toggle || canComplete" class="campaign-head-controls" role="group" aria-label="Campaign status">
+          <button v-if="toggle" :class="toggle.to === 'active' ? 'primary' : 'ghost'" class="small" type="button" :disabled="statusBusy"
+            @click="emit('status', toggle.to)"><Icon :name="toggle.to === 'active' ? 'play' : 'pause'" />{{ toggle.label }}</button>
+          <button v-if="canComplete" class="ghost small" type="button" :disabled="statusBusy" @click="emit('status', 'completed')"><Icon name="stop" />Mark completed</button>
+        </div>
       <div class="campaign-head-crew">
         <div v-if="agent" class="campaign-head-sim">
           <span class="sim-avatar-wrap"><AgentAvatar :name="title(agent)" :src="avatarOf(agent.id)" size="md" /><i class="sim-presence"></i></span>
@@ -58,6 +70,7 @@ function closeSim() {
           <button v-if="canSimulate" ref="simButton" class="primary" type="button" :aria-pressed="simOpen" @click="simOpen = true"><Icon name="ai" />Simulate</button>
         </div>
         <StaffStack :detail="detail" :with-agent="!!agent" @team="emit('team')" />
+      </div>
       </div>
     </div>
   </header>

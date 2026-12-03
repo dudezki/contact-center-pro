@@ -7,6 +7,8 @@ import QuickView from './QuickView.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError, type AiAgent, type AiLayerView } from './api';
 import { ago } from './labels';
+import { toast } from './toasts';
+import { confirmAction, confirmDiscard } from './confirm';
 // Loaded on demand: the editor (TipTap/ProseMirror) is only needed by people who edit prompts.
 const MarkdownEditor = defineAsyncComponent(() => import('./MarkdownEditor.vue'));
 
@@ -22,7 +24,6 @@ const form = ref({
 // The ordered model list. A blank model uses the one saved for that provider in Settings, Integrations.
 const models = ref((source?.models ?? []).map((item) => ({ provider: item.provider, model: item.model ?? '' })));
 const MAX_MODELS = 4;
-const problem = ref('');
 const busy = ref(false);
 const dirty = ref(false);
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
@@ -46,31 +47,32 @@ function move(index: number, by: number) {
 }
 function dropModel(index: number) { models.value.splice(index, 1); dirty.value = true; }
 
-function close() {
-  if (dirty.value && !window.confirm('Discard unsaved changes?')) return;
+async function close() {
+  if (dirty.value && !(await confirmDiscard())) return;
   emit('close');
 }
 
 async function save() {
   const value = form.value;
-  if (!value.tools.length && !window.confirm('This agent has no data tools, so it can only reason over the task it is given. Save anyway?')) return;
-  busy.value = true; problem.value = '';
+  if (!value.tools.length && !(await confirmAction({ title: 'Save without data tools?', body: 'This agent has no data tools, so it can only reason over the task it is given.', confirmLabel: 'Save anyway' }))) return;
+  busy.value = true;
   try {
     const saved = await api<AiAgent>(source ? `${base}/${source.id}` : base, source ? 'PATCH' : 'POST',
       { ...value, models: models.value.map((item) => ({ provider: item.provider, model: item.model.trim() || null })), version: source?.version ?? 0 });
     dirty.value = false;
     emit('saved', saved);
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 async function remove() {
-  if (!source || !window.confirm(`Delete ${source.name}? The Command Center stops handing it tasks right away.`)) return;
-  busy.value = true; problem.value = '';
+  if (!source || !(await confirmAction({ title: `Delete ${source.name}?`, body: 'The Command Center stops handing it tasks right away. This cannot be undone.',
+    confirmLabel: 'Delete agent', danger: true, typeToConfirm: source.slug }))) return;
+  busy.value = true;
   try {
     await api(`${base}/${source.id}`, 'DELETE', {});
     dirty.value = false;
     emit('deleted', source.name);
-  } catch (reason) { problem.value = describe(reason); } finally { busy.value = false; }
+  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
 onMounted(() => emit('drawer', true));
@@ -81,7 +83,7 @@ onBeforeUnmount(() => emit('drawer', false));
   <Teleport to="body">
     <Transition name="slide" appear>
     <div class="panel-layer">
-      <QuickView :title="source ? form.name || 'Agent' : 'New agent'" :problem="problem" @close="close">
+      <QuickView :title="source ? form.name || 'Agent' : 'New agent'" @close="close">
         <template #eyebrow>AI Layer agent</template>
         <form id="agent-form" class="side-form" @input="dirty = true" @change="dirty = true" @submit.prevent="save">
           <label>Name<input v-model="form.name" required maxlength="60" autocomplete="off" placeholder="Campaign analyst"></label>

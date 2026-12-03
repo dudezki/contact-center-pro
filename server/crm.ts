@@ -4,6 +4,7 @@
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
+import { memberNames } from './names.ts';
 
 const segments = ['consumer', 'small_business', 'enterprise'] as const;
 const openLead = "('new', 'contacted', 'mql', 'qualified')";
@@ -22,15 +23,10 @@ const text = (value: unknown, max: number) => {
   return trimmed || null;
 };
 
-async function names(db: Client, tenant: string) {
-  const { rows } = await db.query(`SELECT m.user_id AS id, u.subject FROM dashboard.memberships m
-    JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1`, [tenant]);
-  return new Map(rows.map((row) => [row.id as string, row.subject as string]));
-}
 
 export async function contacts(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'crm');
-  const owners = await names(db, tenant);
+  const owners = await memberNames(db, tenant);
   await enterTenant(db, tenant);
   const { rows } = await db.query(`SELECT p.id, p.slug, p.full_name AS name, p.phone, p.email, p.company, p.title, p.segment,
       p.do_not_call AS "doNotCall", p.source, p.owner_id AS "ownerId", p.created_at AS "createdAt",
@@ -139,7 +135,7 @@ export async function updateContact(db: Client, tenant: string, actor: Actor, id
 // its own record. Anyone who can open the contact (the CRM permission) can read it, like the contact itself.
 export async function contactHistory(db: Client, tenant: string, actor: Actor, id: string) {
   await context(db, tenant, actor.id, 'crm');
-  const owners = await names(db, tenant);
+  const owners = await memberNames(db, tenant);
   await enterTenant(db, tenant);
   const { rowCount } = await db.query('SELECT 1 FROM dashboard.people WHERE tenant_id = $1 AND id = $2', [tenant, id]);
   if (!rowCount) reject(404, 'person_not_found');
@@ -155,7 +151,7 @@ export async function contactHistory(db: Client, tenant: string, actor: Actor, i
 
 export async function prospecting(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'crm');
-  const owners = await names(db, tenant);
+  const owners = await memberNames(db, tenant);
   await enterTenant(db, tenant);
   const { rows: lists } = await db.query(`SELECT l.id, l.name, l.created_by AS "createdBy", l.created_at AS "createdAt",
       count(m.person_id)::int AS people,
@@ -216,7 +212,7 @@ export async function generateLeads(db: Client, tenant: string, actor: Actor, id
 
 export async function leads(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'crm');
-  const owners = await names(db, tenant);
+  const owners = await memberNames(db, tenant);
   await enterTenant(db, tenant);
   const { rows } = await db.query(`SELECT l.id, l.slug, l.status, l.source, l.created_at AS "createdAt", l.updated_at AS "updatedAt",
       l.owner_id AS "ownerId", p.id AS "personId", p.slug AS "personSlug", p.full_name AS name, p.company, p.title, p.segment,

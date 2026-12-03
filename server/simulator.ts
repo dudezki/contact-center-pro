@@ -118,6 +118,14 @@ async function campaignsTick(db: Client, tenant: string, take: Take, staffing: M
     FROM dashboard.calls c
     WHERE k.tenant_id = $1 AND k.status = 'dialing' AND (c.tenant_id, c.id) = (k.tenant_id, k.call_id)
       AND c.status IN ('wrap_up', 'ended', 'abandoned')`, [tenant])).rowCount ?? 0;
+  // The seeded demo campaigns (demo_loop) start their list over instead of completing, so the demo stays live.
+  // Skipped contacts stay skipped; earlier calls keep their history.
+  changed += (await db.query(`UPDATE dashboard.campaign_contacts k SET status = 'pending', attempts = 0, updated_at = now()
+    FROM dashboard.campaigns c
+    WHERE c.tenant_id = $1 AND c.direction = 'outbound' AND c.status = 'active' AND c.demo_loop
+      AND (k.tenant_id, k.campaign_id) = (c.tenant_id, c.id) AND k.status IN ('connected', 'no_answer')
+      AND NOT EXISTS (SELECT FROM dashboard.campaign_contacts o WHERE (o.tenant_id, o.campaign_id) = (c.tenant_id, c.id)
+        AND o.status IN ('pending', 'dialing'))`, [tenant])).rowCount ?? 0;
   changed += (await db.query(`UPDATE dashboard.campaigns c SET status = 'completed', updated_at = now()
     WHERE c.tenant_id = $1 AND c.direction = 'outbound' AND c.status = 'active'
       AND NOT EXISTS (SELECT FROM dashboard.campaign_contacts k WHERE (k.tenant_id, k.campaign_id) = (c.tenant_id, c.id)

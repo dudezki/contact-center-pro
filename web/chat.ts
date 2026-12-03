@@ -101,12 +101,13 @@ export function useChat(tenant: () => string, slug: () => string, visible: () =>
     if (slug()) void load();
   }
 
-  async function send() {
+  // Send what is typed, or share a queue snapshot (server/messages.ts takes the figures; any typed text goes with it).
+  async function send(share?: { queueId: string }) {
     const text = draft.value.trim();
-    if (!text || sending.value || !chat.value) return false;
+    if ((!text && !share) || sending.value || !chat.value) return false;
     sending.value = true; problem.value = '';
     try {
-      const message = await api<Dm>(`/api/tenants/${tenant()}/messages/${slug()}`, 'POST', { body: text });
+      const message = await api<Dm>(`/api/tenants/${tenant()}/messages/${slug()}`, 'POST', share ? { body: text, share } : { body: text });
       draft.value = '';
       if (!chat.value.messages.some((item) => item.id === message.id)) chat.value.messages.push(message);
       await scrollDown(true);

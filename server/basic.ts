@@ -119,10 +119,10 @@ export const formatters: Record<Exclude<Topic, 'briefing'>, (data: unknown, agen
     if (!agents.length) return '**Team performance:** no handled conversations yet.';
     const scored = agents.filter((item) => typeof item.score === 'number').sort((a, b) => n(b.score) - n(a.score));
     const busiest = [...agents].sort((a, b) => n(b.handled) - n(a.handled))[0]!;
-    const lines = [`**Team performance:** ${plural(agents.length, 'agent')} with activity. Most handled: **${cell(busiest.subject)}** (${n(busiest.handled)}).`];
+    const lines = [`**Team performance:** ${plural(agents.length, 'agent')} with activity. Most handled: **${cell(busiest.name)}** (${n(busiest.handled)}).`];
     if (scored.length) {
-      lines.push(`Top quality: **${cell(scored[0]!.subject)}** (${n(scored[0]!.score)}%).`);
-      if (scored.length > 1) lines.push(`Could use coaching: **${cell(scored.at(-1)!.subject)}** (${n(scored.at(-1)!.score)}%).`);
+      lines.push(`Top quality: **${cell(scored[0]!.name)}** (${n(scored[0]!.score)}%).`);
+      if (scored.length > 1) lines.push(`Could use coaching: **${cell(scored.at(-1)!.name)}** (${n(scored.at(-1)!.score)}%).`);
     }
     return lines.join('\n');
   },

@@ -1,0 +1,102 @@
+// Pure UI logic behind the campaign header, the Team tab, chat threads and the shared composer
+// (web/staffing.ts, web/chat-groups.ts). Run with: node --test tests/ui-logic.test.ts
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { stackOverflow, staffCrew, staffLine, coveredBy, staffingChanged, type StaffTeam } from '../web/staffing.ts';
+import { canSendText, clock, dayLabel, groupMessages, receipt } from '../web/chat-groups.ts';
+
+test('stack shows at most three and counts the rest as +N', () => {
+  const names = ['a', 'b', 'c', 'd', 'e'];
+  assert.deepEqual(stackOverflow(names), { visible: ['a', 'b', 'c'], more: 2 });
+  assert.deepEqual(stackOverflow(names.slice(0, 3)), { visible: ['a', 'b', 'c'], more: 0 });
+  assert.deepEqual(stackOverflow(names.slice(0, 1)), { visible: ['a'], more: 0 });
+  assert.deepEqual(stackOverflow([]), { visible: [], more: 0 });
+  assert.deepEqual(stackOverflow(names, 4), { visible: ['a', 'b', 'c', 'd'], more: 1 });
+  assert.deepEqual(stackOverflow(names, 0), { visible: [], more: 5 });
+});
+
+const billing: StaffTeam = { id: 't1', name: 'Billing desk', people: [{ id: 'leo', name: 'leo.tan' }, { id: 'ana', name: 'ana.cruz' }] };
+const renewals: StaffTeam = { id: 't2', name: 'Renewals squad', people: [{ id: 'ns', name: 'ns-agent' }, { id: 'maya', name: 'maya.reyes' }] };
+const names: Record<string, string> = { leo: 'leo.tan', ana: 'ana.cruz', maya: 'maya.reyes', ns: 'ns-agent' };
+const nameOf = (id: string) => names[id] ?? 'Former member';
+
+test('staffing count counts each person once across teams and agents', () => {
+  // Frame 3: Billing desk plus ana, leo (both already in it) and maya: three people.
+  const crew = staffCrew([billing], ['ana', 'leo', 'maya'], nameOf);
+  assert.equal(crew.length, 3);
+  assert.deepEqual(crew.map((person) => person.id).sort(), ['ana', 'leo', 'maya']);
+  assert.equal(staffLine([billing], ['ana', 'leo', 'maya'], nameOf), 'Billing desk + maya.reyes');
+  // Overlapping teams.
+  const overlap: StaffTeam = { id: 't3', name: 'Night', people: [{ id: 'leo', name: 'leo.tan' }, { id: 'maya', name: 'maya.reyes' }] };
+  assert.equal(staffCrew([billing, overlap], [], nameOf).length, 3);
+  assert.equal(staffCrew([billing, renewals], ['maya'], nameOf).length, 4);
+  assert.equal(staffCrew([], [], nameOf).length, 0);
+  assert.equal(staffCrew([], ['gone'], nameOf)[0]!.name, 'Former member');
+});
+
+test('an agent is covered by the first selected team that has them', () => {
+  const overlap: StaffTeam = { id: 't3', name: 'Night', people: [{ id: 'leo', name: 'leo.tan' }] };
+  const map = coveredBy([billing, overlap]);
+  assert.equal(map.get('leo'), 'Billing desk');
+  assert.equal(map.get('ana'), 'Billing desk');
+  assert.equal(map.has('maya'), false);
+});
+
+test('staffing changes ignore order', () => {
+  const saved = { managerId: 'm', teamIds: ['t1', 't2'], agentIds: ['a'] };
+  assert.equal(staffingChanged({ managerId: 'm', teamIds: ['t2', 't1'], agentIds: ['a'] }, saved), false);
+  assert.equal(staffingChanged({ managerId: 'x', teamIds: ['t1', 't2'], agentIds: ['a'] }, saved), true);
+  assert.equal(staffingChanged({ managerId: 'm', teamIds: ['t1'], agentIds: ['a'] }, saved), true);
+  assert.equal(staffingChanged({ managerId: 'm', teamIds: ['t1', 't2'], agentIds: ['a', 'b'] }, saved), true);
+});
+
+const at = (iso: string) => new Date(iso).toISOString();
+const message = (id: string, senderId: string, time: string) => ({ id, senderId, createdAt: at(time) });
+
+test('messages from one sender within five minutes form one group', () => {
+  const now = new Date('2026-12-03T12:00:00');
+  const items = groupMessages([
+    message('1', 'me', '2026-12-03T10:15:00'),
+    message('2', 'me', '2026-12-03T10:19:59'),
+    message('3', 'me', '2026-12-03T10:25:00'), // more than five minutes after the previous one
+    message('4', 'them', '2026-12-03T10:25:30'),
+    message('5', 'me', '2026-12-03T10:26:00'),
+  ], now);
+  assert.deepEqual(items.map((item) => item.kind === 'day' ? 'day:' + item.label : item.messages.map((m) => m.id).join(',')),
+    ['day:Today', '1,2', '3', '4', '5']);
+});
+
+test('a group boundary is exactly five minutes inclusive', () => {
+  const now = new Date('2026-12-03T12:00:00');
+  const items = groupMessages([message('1', 'a', '2026-12-03T10:00:00'), message('2', 'a', '2026-12-03T10:05:00')], now);
+  assert.equal(items.filter((item) => item.kind === 'group').length, 1);
+});
+
+test('a new day starts a new group behind a divider', () => {
+  const now = new Date('2026-12-03T12:00:00');
+  const items = groupMessages([message('1', 'a', '2026-12-01T23:58:00'), message('2', 'a', '2026-12-02T00:01:00'), message('3', 'a', '2026-12-03T09:00:00')], now);
+  assert.deepEqual(items.map((item) => item.kind === 'day' ? item.label : 'g'), ['Tue, Dec 1', 'g', 'Yesterday', 'g', 'Today', 'g']);
+  assert.equal(dayLabel('2025-07-04T10:00:00', now), 'Fri, Jul 4, 2025');
+});
+
+test('receipts say Delivered until read, then Seen', () => {
+  assert.equal(receipt(undefined), null);
+  assert.equal(receipt({ readAt: null }), 'Delivered');
+  assert.equal(receipt({ readAt: '2026-12-03T10:15:00Z' }), 'Seen');
+});
+
+test('send is enabled only with non-whitespace text and not disabled', () => {
+  assert.equal(canSendText(''), false);
+  assert.equal(canSendText('   \n\t '), false);
+  assert.equal(canSendText('hi'), true);
+  assert.equal(canSendText('  hi  '), true);
+  assert.equal(canSendText('hi', true), false);
+});
+
+test('queue clock formats waits', () => {
+  assert.equal(clock(0), '0:00');
+  assert.equal(clock(42), '0:42');
+  assert.equal(clock(605), '10:05');
+  assert.equal(clock(3723), '1:02:03');
+  assert.equal(clock(-5), '0:00');
+});
