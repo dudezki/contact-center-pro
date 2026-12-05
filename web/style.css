@@ -2276,8 +2276,9 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .sim-voice-off { text-align: center; }
 .campaign-simulation { margin: 8px 0 12px; }
 @media (max-width: 640px) {
-  .side-panel:has(.simulator-content) .side-panel-head { flex-wrap: wrap; padding: 14px 16px 12px; }
-  .side-panel:has(.simulator-content) .side-panel-head-actions { width: 100%; justify-content: flex-end; }
+  /* Prompt and close stay on the title row; the title gives way instead. */
+  .side-panel:has(.simulator-content) .side-panel-head { flex-wrap: nowrap; padding: 14px 16px 12px; }
+  .side-panel:has(.simulator-content) .side-panel-head > :first-child { min-width: 0; }
   .side-panel:has(.simulator-content) .side-panel-head-actions .small { min-height: 44px; }
   .sim-controls { padding: 8px 16px; }
   .sim-controls .filter { min-height: 44px; }
@@ -2570,7 +2571,7 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
   color: var(--ink-2); font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-input-chip .icon { flex: none; width: 13px; height: 13px; color: var(--muted); }
 .chat-input-call { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; height: 32px; padding: 0 12px; border: 0; border-radius: 999px;
-  background: var(--pine-soft); color: var(--call); font-size: 13px; font-weight: 600; }
+  background: var(--pine-soft); color: var(--pine-ink); font-size: 13px; font-weight: 600; }
 .chat-input-call:hover:not(:disabled) { background: color-mix(in srgb, var(--call) 20%, var(--surface)); }
 .chat-input-call:disabled { opacity: .45; cursor: default; }
 .chat-input-call .icon { width: 14px; height: 14px; }
@@ -2721,11 +2722,13 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
   .campaign-head-name h1 { font-size: 20px; }
   .campaign-head-icon { align-self: start; width: 36px; height: 36px; }
   .campaign-head-side { grid-column: 1 / -1; }
-  /* On a phone the agent card takes the row and the staff pill wraps under it, no longer tucked. */
-  .campaign-head-crew { flex: 1 1 100%; flex-wrap: wrap; gap: 8px; }
+  /* On a phone the agent card takes the row and the staff pill tucks under its right end, still a tray behind it. */
+  .campaign-head-crew { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; }
   .campaign-head-sim { flex: 1 1 100%; }
   .campaign-head-sim > button { margin-left: auto; }
-  .campaign-head-sim + .staff-stack { margin-left: 0; }
+  .campaign-head-sim + .staff-stack { margin: -12px 18px 0 0; }
+  .campaign-head-crew .staff-stack.with-agent .staff-stack-trigger { padding: 14px 5px 3px; }
+  .campaign-head-crew .staff-pop { right: 0; left: auto; transform-origin: right top; }
 }
 .sim-eyebrow { display: block; min-width: 0; line-height: 1.4; }
 
@@ -3244,7 +3247,7 @@ a.mp-link:hover { text-decoration: underline; }
    card and the typing bubble. Mine: dark, right. Theirs: warm grey, left, avatar beside the last bubble. */
 .chat-thread { display: flex; flex-direction: column; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .chat-day { align-self: center; }
-.chat-day span { display: inline-block; padding: 3px 10px; border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 11.5px; font-weight: 500; }
+.chat-day span { display: inline-block; padding: 3px 10px; border-radius: 999px; background: var(--hover); color: var(--ink-2); font-size: 11.5px; font-weight: 500; }
 .chat-group { display: flex; align-items: flex-end; gap: 8px; max-width: 86%; }
 .chat-group.mine { align-self: flex-end; justify-content: flex-end; }
 .chat-group-avatar { flex: none; margin-bottom: 20px; }
@@ -3299,6 +3302,11 @@ a.mp-link:hover { text-decoration: underline; }
 .sim-soft:hover:not(:disabled) { background: var(--stone); }
 .sim-soft[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
 .sim-soft .icon { width: 15px; height: 15px; }
+@media (max-width: 520px) {
+  /* The label stays for screen readers; the icon and its tooltip carry it on screen. */
+  .sim-soft-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .sim-soft:has(.sim-soft-label) { justify-content: center; min-width: 44px; padding: 0 10px; }
+}
 .sim-head-divider { width: 1px; height: 22px; margin: 0 4px; background: var(--line); }
 .side-panel-head-actions .side-panel-close { width: 34px; min-height: 34px; }
 .sim-live-bar { flex: none; display: flex; align-items: center; gap: 10px; margin: 14px 20px 0; padding: 6px 6px 6px 14px; border: 1px solid color-mix(in srgb, var(--call) 22%, transparent);
@@ -3469,3 +3477,10 @@ a.mp-link:hover { text-decoration: underline; }
 .confirm-enter-from .confirm-box { transform: translateY(8px) scale(.96); }
 .confirm-leave-to .confirm-box { transform: scale(.98); }
 @media (prefers-reduced-motion: reduce) { .confirm-enter-active, .confirm-leave-active { transition: opacity .15s linear !important; } .confirm-enter-active .confirm-box, .confirm-leave-active .confirm-box { transition: none; } .confirm-enter-from .confirm-box, .confirm-leave-to .confirm-box { transform: none; } }
+
+/* Touch: the redesigned compact controls (composer, simulator drawer, campaign header) reach 44px. */
+@media (pointer: coarse) {
+  .chat-input-card .chat-input-send, .side-panel-head-actions .side-panel-close, .sim-live-mute { width: 44px; height: 44px; min-height: 44px; }
+  .chat-input-call, .sim-live-end, .sim-soft, .sim-suggest-chip, .campaign-head-sim > button { height: 44px; min-height: 44px; }
+  .sim-soft { min-width: 44px; justify-content: center; }
+}

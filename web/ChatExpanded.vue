@@ -78,8 +78,19 @@ function keydown(event: KeyboardEvent) {
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
 }
 watch(() => !!chat.value, async (ready) => { if (ready) { await nextTick(); input.value?.focus({ preventScroll: true }); } });
-onMounted(() => { if (input.value) input.value.focus({ preventScroll: true }); else dialog.value?.focus({ preventScroll: true }); });
-onBeforeUnmount(() => { void nextTick(() => { if (opener?.isConnected) opener.focus(); }); });
+// The app behind is inert while the dialog is open, so a screen reader's virtual cursor cannot leave it either
+// (aria-modal alone is not honoured everywhere). Only the app root: the live regions and toasts beside it in <body>
+// must keep announcing. It is restored only if this dialog was the one that set it.
+const app = document.getElementById('app');
+let inerted = false;
+onMounted(() => {
+  if (app && !app.inert) { app.inert = true; inerted = true; }
+  if (input.value) input.value.focus({ preventScroll: true }); else dialog.value?.focus({ preventScroll: true });
+});
+onBeforeUnmount(() => {
+  if (inerted && app) app.inert = false;
+  void nextTick(() => { if (opener?.isConnected) opener.focus(); });
+});
 </script>
 
 <template>

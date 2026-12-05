@@ -264,7 +264,7 @@ watch(simDirection, () => {
             <span class="sim-chip" :class="'is-' + presence" role="status" :aria-label="callStatus">{{ chip }}</span>
           </template>
           <template #actions>
-            <button v-if="ready" class="sim-soft" type="button" :aria-pressed="promptView" :disabled="voiceActive" @click="togglePrompt"><Icon name="note" />{{ promptView ? 'Conversation' : 'Prompt' }}</button>
+            <button v-if="ready" class="sim-soft" type="button" :aria-pressed="promptView" :disabled="voiceActive" :data-tip="promptView ? 'Conversation' : 'Prompt'" @click="togglePrompt"><Icon name="note" /><span class="sim-soft-label">{{ promptView ? 'Conversation' : 'Prompt' }}</span></button>
             <button v-if="showAgentActions" class="ghost small" type="button" @click="emit('edit')">Edit agent</button>
             <button v-if="showAgentActions" class="ghost small danger-text" type="button" @click="emit('delete')">Delete</button>
             <span class="sim-head-divider" aria-hidden="true"></span>
