@@ -40,6 +40,7 @@ The open conversation lives in `web/assistant.ts`, a small reactive store with n
 - On desktop it opens as a small chat window. On phones it starts as a round chat button.
 - The window has a minimize button (back to the chat button) and an "Open full chat" button, which returns to the Command Center.
 - A question can be asked from the window. If an answer is still running when the person leaves, the chat button shows a pulsing dot.
+- Tables in answers (`web/markdown.ts`, `.cc-table` in `web/style.css`) follow the width of the chat, not the screen: below 560px (the floating window, phones) each row becomes a stacked card of column name and value pairs, so nothing scrolls sideways; the full chat keeps the table. Each cell carries its column name as `data-label`, and ARIA table roles keep the table readable to screen readers in both layouts.
 
 ## Basic mode (no language model)
 
