@@ -153,6 +153,9 @@ export async function integrations(db: Client, tenant: string, actor: Actor) {
   const registry = (await loadProviders(db)).filter((item) => item.active || saved.has(item.key));
   return {
     secretStorage: Boolean(key),
+    // Whether this server accepts http:// and local addresses (ALLOW_PRIVATE_LLM_ENDPOINTS, local development), so
+    // the form can say so instead of asking for public HTTPS.
+    localEndpoints: process.env.ALLOW_PRIVATE_LLM_ENDPOINTS === '1',
     active: (rows.find((row) => row.active)?.provider as LlmProvider | undefined) ?? 'platform',
     platform: { available: platformAvailable() && !!anthropic?.active, label: 'Anthropic', model: PLATFORM_MODEL },
     providers: registry.map(({ key: provider, label, active: enabled, definition }) => {

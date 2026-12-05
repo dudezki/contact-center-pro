@@ -173,6 +173,15 @@ const useAsOptions: SelectOption[] = [
   { value: 'fallback', label: 'Fallback', detail: 'answers only when an agent’s own model fails' },
 ];
 const useAsLabel = (value: LlmIntegration['useAs']) => value === 'default' ? 'Default for AI Layer chat' : value === 'fallback' ? 'Fallback for AI Layer chat' : '';
+// The server address field's example and hint. Local development servers (localEndpoints) also accept http:// and
+// loopback addresses, such as Ollama on this machine; everywhere else the server needs public HTTPS.
+const endpointPlaceholder = (provider: string) => provider === 'azure-openai' ? 'https://your-resource.openai.azure.com'
+  : provider === 'ollama' ? (view.value?.localEndpoints ? 'http://127.0.0.1:11434' : 'https://ollama.example.com') : 'https://llm.example.com';
+const endpointHint = (item: LlmIntegration) => item.provider === 'azure-openai'
+  ? 'Your Azure OpenAI resource endpoint. Enter the deployment name as the model.'
+  : view.value?.localEndpoints
+    ? `Your ${item.label} server. This server also accepts http:// and local addresses${item.provider === 'ollama' ? ', such as http://127.0.0.1:11434 for Ollama on this machine' : ''}.`
+    : `Your ${item.label} server, reachable over HTTPS from the internet.`;
 const modeOptions: SelectOption[] = [
   { value: 'sandbox', label: 'Sandbox', detail: 'sample data, no provider credits' },
   { value: 'live', label: 'Live', detail: 'calls the provider with this key' },
@@ -265,8 +274,8 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
               <label v-if="drawer.item.models">Model<UiSelect v-model="drawer.model" label="Model" :options="modelOptions" @change="dirty = true" /></label>
               <label v-else>Model<input v-model="drawer.model" required maxlength="100" spellcheck="false" autocomplete="off" :placeholder="drawer.item.suggestedModel">
                 <span class="hint">As {{ drawer.item.label }} spells it, for example {{ drawer.item.suggestedModel }}.</span></label>
-              <label v-if="drawer.item.customEndpoint">Server address<input v-model="drawer.endpoint" required type="url" maxlength="300" spellcheck="false" autocomplete="off" :placeholder="drawer.item.provider === 'azure-openai' ? 'https://your-resource.openai.azure.com' : 'https://llm.example.com'">
-                <span class="hint">{{ drawer.item.provider === 'azure-openai' ? 'Your Azure OpenAI resource endpoint. Enter the deployment name as the model.' : `Your ${drawer.item.label} server, reachable over HTTPS from the internet.` }}</span></label>
+              <label v-if="drawer.item.customEndpoint">Server address<input v-model="drawer.endpoint" required type="url" maxlength="300" spellcheck="false" autocomplete="off" :placeholder="endpointPlaceholder(drawer.item.provider)">
+                <span class="hint">{{ endpointHint(drawer.item) }}</span></label>
               <label><span>API key <span v-if="!drawer.item.keyRequired" class="hint">optional</span></span>
                 <input v-model="drawer.apiKey" type="password" maxlength="500" spellcheck="false" autocomplete="off" :required="drawer.item.keyRequired && !drawer.item.hasKey"
                   :placeholder="drawer.item.hasKey ? `Saved, ends in ${drawer.item.keyHint}` : 'Paste the key'">

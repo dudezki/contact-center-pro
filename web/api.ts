@@ -136,7 +136,7 @@ export type LlmIntegration = {
   agentChat: boolean; useAs: 'default' | 'fallback' | null;
 };
 export type IntegrationsView = {
-  secretStorage: boolean; active: LlmProvider | 'platform';
+  secretStorage: boolean; localEndpoints: boolean; active: LlmProvider | 'platform';
   platform: { available: boolean; label: string; model: string };
   providers: LlmIntegration[];
 };

@@ -32,7 +32,7 @@ server/llm.ts adapts the request and response shapes.
 
 API (all admin-only, JSON):
 
-- `GET /api/tenants/:id/integrations`: providers with model, endpoint, `keyHint` (last four characters), which is in use.
+- `GET /api/tenants/:id/integrations`: providers with model, endpoint, `keyHint` (last four characters), which is in use, and `localEndpoints` (whether this server accepts http:// and local addresses, so the form's example and hint say so).
 - `PUT /api/tenants/:id/integrations/:provider` `{ model, endpoint?, apiKey?, useAs? }`: omitted `apiKey` keeps the saved key, `''` clears it. `useAs` is Ollama only (`'default' | 'fallback' | null`, omitted keeps it); any other value or provider is 400 `invalid_use_as`.
 - `DELETE /api/tenants/:id/integrations/:provider`: removing the provider in use falls back to the platform default.
 - `PUT /api/tenants/:id/integrations/assistant` `{ provider: 'platform' | provider }`.
