@@ -19,8 +19,9 @@ import { context, uuid } from './policy.ts';
 import { editable, readSetup, type CampaignSetup } from './campaigns.ts';
 import { bargeView, publishBarges, publishFloor } from './callcenter.ts';
 import { agentEvent, MAX_AGENTS, todayUsage, type AgentModel } from './agents.ts';
-import { agentProvider, assistantConfig, type AssistantConfig } from './integrations.ts';
-import { ProviderError, startChat, type Turn } from './llm.ts';
+import { agentChatBackend, agentProvider, assistantConfig, type AssistantConfig } from './integrations.ts';
+import { ProviderError, type Turn } from './llm.ts';
+import { backendOrder, firstAvailable, startBackendChat } from './chat-backends.ts';
 import { createActivity } from './activity.ts';
 import { agentName, backendAccess, backends, bargeGrant, browserGrant, DEFAULT_WORKER_NAME, dialOut, liveKitFor, supportedBackend, workerImage } from './voice-backends.ts';
 import { compileProfile, covers, defaultProfile, directions, parseProfile, readProfile, tones, voicemailModes,
@@ -452,6 +453,9 @@ export async function startAgentTest(db: Client, tenant: string, actor: Actor, i
 
 // The simulator's text mode: the same compiled instructions, answered by the agent's own model (AI Layer) instead
 // of the voice pipeline. Cheap to run and needs no LiveKit. Usage counts toward the workspace's daily AI budget.
+// The model follows the workspace's agent chat backend (server/chat-backends.ts): the Ollama backend first when it
+// is the default, or after the agent's own models fail when it is the fallback. The browser sends the whole
+// conversation each turn, so the transcript and the compiled campaign context carry across turns.
 const SIM_TURNS = 40;
 type SimulationStreamEvent = { type: 'text'; text: string } | { type: 'discard' };
 export async function simulateAgent(tenant: string, actor: Actor, id: string, body: Record<string, unknown>,
@@ -491,19 +495,23 @@ export async function simulateAgent(tenant: string, actor: Actor, id: string, bo
     const compiled = compileProfile(readProfile(agent.profile, agent.name), agent.instructions, direction, workspace.displayName, campaign);
     const models = (row.models ?? []) as AgentModel[];
     await enterControl(db);
-    let config: AssistantConfig | undefined;
-    for (const item of models) { config = await agentProvider(db, tenant, item.provider, item.model).catch(() => undefined); if (config) break; }
-    config ??= await assistantConfig(db, tenant);
-    return { compiled, config };
+    const primary: AssistantConfig[] = [];
+    for (const item of models) {
+      const found = await agentProvider(db, tenant, item.provider, item.model).catch(() => undefined);
+      if (found) primary.push(found);
+    }
+    if (!primary.length) { const fallback = await assistantConfig(db, tenant); if (fallback) primary.push(fallback); }
+    const configs = backendOrder(primary, await agentChatBackend(db, tenant));
+    return { compiled, configs };
   });
-  const { compiled, config } = prepared;
+  const { compiled, configs } = prepared;
   if (preview) return { instructions: compiled.instructions, greeting: compiled.greeting, characters: compiled.instructions.length };
   // The agent speaks first on every call; the opening line is the first turn.
   if (!turns.length) {
     onStream?.({ type: 'text', text: compiled.greeting });
     return { reply: compiled.greeting, tokens: 0 };
   }
-  if (!config) reject(503, 'assistant_unavailable');
+  if (!configs.length) reject(503, 'assistant_unavailable');
   const history = (turns as Turn[]).map((turn) => ({ role: turn.role, content: turn.content.trim() }));
   // Providers want the conversation to start with the other person, so the opening line moves into the prompt.
   while (history[0]?.role === 'assistant') history.shift();
@@ -515,14 +523,23 @@ export async function simulateAgent(tenant: string, actor: Actor, id: string, bo
   const activity = onStream ? createActivity((event) => {
     if (event.type === 'text' || event.type === 'discard') onStream(event);
   }) : undefined;
-  const chat = startChat(config!, prompt, [], history, activity);
-  let step;
-  try { step = await chat.next(true); } catch (error) {
+  let answered;
+  try {
+    answered = await firstAvailable(configs, async (candidate) => {
+      const chat = startBackendChat(candidate, prompt, [], history, activity);
+      return { chat, step: await chat.next(true) };
+    }, (failed, error) => {
+      // Anything streamed from the failed model is withdrawn before the next one answers.
+      onStream?.({ type: 'discard' });
+      console.error('voice_simulation_fallback', failed.provider, error.kind, error.status ?? '');
+    });
+  } catch (error) {
     if (!(error instanceof ProviderError)) throw error;
     if (error.kind === 'rate') reject(429, 'assistant_busy');
     if (error.kind === 'auth' || error.kind === 'model') reject(503, 'assistant_misconfigured');
     return reject(502, 'assistant_failed');
   }
+  const { config, result: { chat, step } } = answered;
   const used = chat.usage.input + chat.usage.output;
   if (used) {
     await transaction(async (db) => {
@@ -531,11 +548,12 @@ export async function simulateAgent(tenant: string, actor: Actor, id: string, bo
         VALUES ($1, $2, $3, $4, $5, 1, $6, $7)
         ON CONFLICT (tenant_id, day, agent, provider, model, user_id) DO UPDATE SET runs = ai_layer_usage.runs + 1,
           input_tokens = ai_layer_usage.input_tokens + excluded.input_tokens, output_tokens = ai_layer_usage.output_tokens + excluded.output_tokens`,
-        [tenant, id, config!.provider, config!.model.slice(0, 100), actor.id, chat.usage.input, chat.usage.output]);
+        [tenant, id, config.provider, config.model.slice(0, 100), actor.id, chat.usage.input, chat.usage.output]);
     }).catch(() => console.error('voice_simulation_usage_failed'));
   }
   const reply = step.kind === 'answer' ? step.text.slice(0, 2000) || '…' : 'Sorry, I can’t help with that on this call.';
-  return { reply, tokens: used };
+  // Which model answered, so the simulator (and the check) can tell a fallback from the primary.
+  return { reply, tokens: used, model: `${config.label} · ${config.model}` };
 }
 
 // ---- A campaign's voice agent ------------------------------------------------------------------------------------

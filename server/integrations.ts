@@ -8,6 +8,8 @@
 // - The table is reachable only by the control role, and its row-level security policy shows a transaction only
 //   the rows of the workspace it has named (dashboard.tenant_id). The tenant role has no access at all.
 // - A workspace without its own provider uses the platform's Anthropic key (ANTHROPIC_API_KEY), if one is set.
+// - A workspace's Ollama connection can also run AI Layer agent chats (`useAs`: the default chat backend, or the
+//   fallback when an agent's own provider fails). Migration 041; the choice is applied in server/chat-backends.ts.
 // Data provider credentials for contact enrichment live in their own table, owned by the enrichment module.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
@@ -112,6 +114,17 @@ export function modelName(definition: ProviderDefinition, value: unknown) {
   return value.trim();
 }
 
+// The provider that can run AI Layer agent chats as a backend (server/ollama.ts), and how a workspace uses it.
+export const AGENT_CHAT_PROVIDER = 'ollama';
+export const agentChatRoles = ['default', 'fallback'] as const;
+export type AgentChatRole = typeof agentChatRoles[number];
+
+function useAs(provider: string, value: unknown): AgentChatRole | null {
+  if (value === null || value === '') return null;
+  if (provider !== AGENT_CHAT_PROVIDER || !(agentChatRoles as readonly unknown[]).includes(value)) return reject(400, 'invalid_use_as');
+  return value as AgentChatRole;
+}
+
 function apiKey(value: unknown) {
   if (typeof value !== 'string' || value.length > 500 || /[\s\x00-\x1f]/.test(value)) return reject(400, 'invalid_api_key');
   return value;
@@ -130,7 +143,7 @@ export async function integrations(db: Client, tenant: string, actor: Actor) {
   await context(db, tenant, actor.id, 'settings');
   await scope(db, tenant);
   const { rows } = await db.query(`SELECT i.provider, i.model, i.endpoint, i.key_hint, i.secret IS NOT NULL AS has_key,
-      i.active, i.updated_at, ${displayName()} AS updated_by
+      i.active, i.agent_chat, i.updated_at, ${displayName()} AS updated_by
     FROM dashboard.tenant_integrations i JOIN dashboard.users u ON u.id = i.updated_by
     WHERE i.tenant_id = $1`, [tenant]);
   const saved = new Map(rows.map((row) => [row.provider as string, row]));
@@ -150,6 +163,8 @@ export async function integrations(db: Client, tenant: string, actor: Actor) {
         configured: Boolean(row), model: row?.model ?? null, endpoint: row?.endpoint ?? null,
         hasKey: Boolean(row?.has_key), keyHint: row?.key_hint ?? null,
         active: Boolean(row?.active), updatedAt: row?.updated_at ?? null, updatedBy: row?.updated_by ?? null,
+        // Whether this provider can run AI Layer agent chats, and how this workspace uses it there (null: not at all).
+        agentChat: provider === AGENT_CHAT_PROVIDER, useAs: (row?.agent_chat as AgentChatRole | null | undefined) ?? null,
       };
     }),
   };
@@ -161,15 +176,18 @@ async function registryProvider(db: Client, provider: unknown, missing: string, 
   return found;
 }
 
-// Body: { model, endpoint? (providers with a workspace endpoint), apiKey? }. An omitted apiKey keeps the stored one and '' clears it.
+// Body: { model, endpoint? (providers with a workspace endpoint), apiKey?, useAs? }. An omitted apiKey keeps the stored
+// one and '' clears it. useAs ('default' | 'fallback' | null, Ollama only) says whether the connection runs AI Layer
+// agent chats; omitted keeps the stored choice.
 export async function saveIntegration(db: Client, tenant: string, actor: Actor, provider: unknown, body: Record<string, unknown>, correlation: string) {
   await context(db, tenant, actor.id, 'settings');
   const { key: name, definition } = await registryProvider(db, provider, 'integration_not_found');
   const model = modelName(definition, body.model);
   const endpoint = definition.endpoint === 'tenant' ? await endpointUrl(body.endpoint) : null;
+  const role = body.useAs === undefined ? undefined : useAs(name, body.useAs);
   await scope(db, tenant);
   const { rows: [existing] } = await db.query(
-    'SELECT secret, key_hint FROM dashboard.tenant_integrations WHERE tenant_id=$1 AND provider=$2 FOR UPDATE', [tenant, name]);
+    'SELECT secret, key_hint, agent_chat FROM dashboard.tenant_integrations WHERE tenant_id=$1 AND provider=$2 FOR UPDATE', [tenant, name]);
   let secret: Buffer | null = existing?.secret ?? null;
   let hint: string | null = existing?.key_hint ?? null;
   if (body.apiKey !== undefined) {
@@ -178,11 +196,11 @@ export async function saveIntegration(db: Client, tenant: string, actor: Actor, 
     hint = value ? value.slice(-4) : null;
   }
   if (definition.keyRequired && !secret) reject(400, 'api_key_required');
-  await db.query(`INSERT INTO dashboard.tenant_integrations (tenant_id, provider, model, endpoint, secret, key_hint, updated_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7)
+  await db.query(`INSERT INTO dashboard.tenant_integrations (tenant_id, provider, model, endpoint, secret, key_hint, agent_chat, updated_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
     ON CONFLICT (tenant_id, provider) DO UPDATE SET model=excluded.model, endpoint=excluded.endpoint, secret=excluded.secret,
-      key_hint=excluded.key_hint, updated_by=excluded.updated_by, updated_at=now()`,
-    [tenant, name, model, endpoint, secret, hint, actor.id]);
+      key_hint=excluded.key_hint, agent_chat=excluded.agent_chat, updated_by=excluded.updated_by, updated_at=now()`,
+    [tenant, name, model, endpoint, secret, hint, role === undefined ? existing?.agent_chat ?? null : role, actor.id]);
   await audit(db, actor.id, tenant, 'integration.save', correlation);
   return integrations(db, tenant, actor);
 }
@@ -217,6 +235,9 @@ export async function chooseAssistant(db: Client, tenant: string, actor: Actor, 
 export type AssistantConfig = {
   provider: LlmProvider; label: string; model: string; source: 'workspace' | 'platform';
   apiKey?: string; endpoint?: string;
+  // Set when the workspace's agent chat backend runs this config: its own adapter (server/ollama.ts) instead of
+  // the registry definition's wire format. Unset for every other use, including the Command Center.
+  adapter?: 'ollama';
   // The provider's current definition from the registry: how to call it (server/llm.ts).
   definition: ProviderDefinition;
 };
@@ -290,6 +311,25 @@ export async function agentProvider(db: Client, tenant: string, provider: string
   await scope(db, tenant);
   const { rows: [row] } = await db.query('SELECT provider, model, endpoint, secret FROM dashboard.tenant_integrations WHERE tenant_id=$1 AND provider=$2', [tenant, found.key]);
   return row ? config(tenant, found, row, model || row.model) : undefined;
+}
+
+// The workspace's agent chat backend (Settings, Integrations, "Use for AI Layer chat"), ready to call: the saved
+// Ollama connection with its key, and whether it is the default or the fallback. Undefined when none is set, or a
+// platform admin turned the provider off. A key that no longer decrypts counts as none (logged), so agent chat
+// keeps working on the primary provider.
+export async function agentChatBackend(db: Client, tenant: string): Promise<{ role: AgentChatRole; config: AssistantConfig } | undefined> {
+  const found = await loadProvider(db, AGENT_CHAT_PROVIDER);
+  if (!found?.active) return undefined;
+  await scope(db, tenant);
+  const { rows: [row] } = await db.query(`SELECT provider, model, endpoint, secret, agent_chat FROM dashboard.tenant_integrations
+    WHERE tenant_id=$1 AND provider=$2 AND agent_chat IS NOT NULL`, [tenant, found.key]);
+  if (!row) return undefined;
+  try {
+    return { role: row.agent_chat as AgentChatRole, config: { ...config(tenant, found, row), adapter: 'ollama' } };
+  } catch (error) {
+    if (error instanceof HttpError) return undefined;
+    throw error;
+  }
 }
 
 // A platform admin's test of a provider definition (saved or a draft) with a key, endpoint and model pasted for

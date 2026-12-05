@@ -370,6 +370,8 @@ async function answerSteps(tenant: string, actor: Actor, turns: Turn[], correlat
   const run = startRun({
     tenant, actor, role: workspace.role, workspaceName: workspace.displayName, correlation, allowed, runTool,
     agents: budget!.agents, command: provider, deadline: started + (budget!.agents.length ? AGENT_DEADLINE_MS : DEADLINE_MS), events, trace, traceParent: root,
+    // Earlier turns (text only) go to hand-offs, so an agent picks up the conversation instead of starting cold.
+    conversation: turns.slice(0, -1).map((turn) => ({ role: turn.role, content: turn.content })),
   }, budget!.cap - budget!.used);
   const handoffTool = delegateTool(run, []);
   const chat = startChat(provider, systemPrompt(workspace, actor, allowed, !!handoffTool), [...allowed, ...(handoffTool ? [handoffTool] : [])], turns, activity);

@@ -82,7 +82,7 @@ async function choose(provider: string) {
 }
 
 type Drawer =
-  | { kind: 'llm'; item: LlmIntegration; model: string; endpoint: string; apiKey: string; clearKey: boolean; use: boolean }
+  | { kind: 'llm'; item: LlmIntegration; model: string; endpoint: string; apiKey: string; clearKey: boolean; use: boolean; useAs: string }
   | { kind: 'data'; item: DataSource; enabled: boolean; mode: 'sandbox' | 'live'; apiKey: string; clearKey: boolean };
 const drawer = ref<Drawer>();
 const testResult = ref<{ ok: boolean; text: string }>();
@@ -92,7 +92,7 @@ watch(drawer, (value, previous) => { if (!!value !== !!previous) emit('drawer', 
 function configure(item: LlmIntegration) {
   testResult.value = undefined; dirty.value = false;
   drawer.value = { kind: 'llm', item, model: item.model ?? item.suggestedModel, endpoint: item.endpoint ?? '', apiKey: '', clearKey: false,
-    use: item.active || (!item.configured && view.value?.active === 'platform' && !view.value.platform.available) };
+    use: item.active || (!item.configured && view.value?.active === 'platform' && !view.value.platform.available), useAs: item.useAs ?? '' };
 }
 function configureSource(item: DataSource) {
   testResult.value = undefined; dirty.value = false;
@@ -113,11 +113,12 @@ async function save() {
       if (form.item.customEndpoint) body.endpoint = form.endpoint.trim();
       if (form.apiKey) body.apiKey = form.apiKey;
       else if (form.clearKey) body.apiKey = '';
+      if (form.item.agentChat) body.useAs = form.useAs || null;
       let next = await api<IntegrationsView>(`${base}/integrations/${form.item.provider}`, 'PUT', body);
       if (form.use && !form.item.active) next = await api<IntegrationsView>(`${base}/integrations/assistant`, 'PUT', { provider: form.item.provider });
       view.value = next;
       const item = next.providers.find((entry) => entry.provider === form.item.provider)!;
-      drawer.value = { ...form, item, apiKey: '', clearKey: false, use: item.active };
+      drawer.value = { ...form, item, apiKey: '', clearKey: false, use: item.active, useAs: item.useAs ?? '' };
       toast.success(`${item.label} saved.`);
     } else {
       const body: Record<string, unknown> = { enabled: form.enabled, mode: form.mode };
@@ -165,6 +166,13 @@ async function remove() {
 
 const modelOptions = computed<SelectOption[]>(() => drawer.value?.kind === 'llm'
   ? (drawer.value.item.models ?? []).map((value) => ({ value, label: value })) : []);
+// How AI Layer agents use a provider that can run their chats (server/chat-backends.ts).
+const useAsOptions: SelectOption[] = [
+  { value: '', label: 'Not used', detail: 'agents run on their own models' },
+  { value: 'default', label: 'Default', detail: 'answers first; agents’ own models are the fallback' },
+  { value: 'fallback', label: 'Fallback', detail: 'answers only when an agent’s own model fails' },
+];
+const useAsLabel = (value: LlmIntegration['useAs']) => value === 'default' ? 'Default for AI Layer chat' : value === 'fallback' ? 'Fallback for AI Layer chat' : '';
 const modeOptions: SelectOption[] = [
   { value: 'sandbox', label: 'Sandbox', detail: 'sample data, no provider credits' },
   { value: 'live', label: 'Live', detail: 'calls the provider with this key' },
@@ -212,7 +220,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
           <td class="view-col"><button v-if="!usePlatform" class="ghost small" type="button" :disabled="busy" @click="choose('platform')">Use</button></td>
         </tr>
         <tr v-for="item in view.providers" :key="item.provider">
-          <td><span class="subject">{{ item.label }}</span><span class="meta"><span v-if="item.configured && item.updatedAt">Saved {{ ago(item.updatedAt) }}<template v-if="item.updatedBy"> by {{ item.updatedBy }}</template></span><span v-else>Not connected</span><span v-if="item.endpoint" class="hide-sm">{{ item.endpoint }}</span></span></td>
+          <td><span class="subject">{{ item.label }}</span><span class="meta"><span v-if="item.configured && item.updatedAt">Saved {{ ago(item.updatedAt) }}<template v-if="item.updatedBy"> by {{ item.updatedBy }}</template></span><span v-else>Not connected</span><span v-if="item.endpoint" class="hide-sm">{{ item.endpoint }}</span><span v-if="item.useAs">{{ useAsLabel(item.useAs) }}</span></span></td>
           <td><span class="mono">{{ item.model ?? '–' }}</span></td>
           <td class="hide-sm"><span class="mono">{{ keyLabel(item) }}</span></td>
           <td><span v-if="item.active" class="status is-closed">In use</span>
@@ -264,6 +272,8 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
                   :placeholder="drawer.item.hasKey ? `Saved, ends in ${drawer.item.keyHint}` : 'Paste the key'">
                 <span class="hint">{{ drawer.item.hasKey ? 'Leave empty to keep the saved key.' : 'Stored encrypted. It is never shown again.' }}</span></label>
               <label v-if="drawer.item.hasKey && !drawer.item.keyRequired" class="check"><input v-model="drawer.clearKey" type="checkbox" :disabled="!!drawer.apiKey"> Remove the saved key</label>
+              <label v-if="drawer.item.agentChat">Use for AI Layer chat<UiSelect v-model="drawer.useAs" label="Use for AI Layer chat" :options="useAsOptions" @change="dirty = true" />
+                <span class="hint">Agent chats (the simulator and Command Center hand-offs) with the agent’s profile and campaign context.</span></label>
               <label v-if="!drawer.item.active" class="check"><input v-model="drawer.use" type="checkbox"> Use for the Command Center assistant</label>
               <p v-else class="hint">The Command Center assistant uses this provider.</p>
               <p v-if="testResult" class="test-result" :class="testResult.ok ? 'ok' : 'bad'" role="status">{{ testResult.text }}</p>

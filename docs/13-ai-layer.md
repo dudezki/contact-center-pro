@@ -20,10 +20,46 @@ tools and attachments to the current model client, and reports normalized usage.
 assistant and the LiveKit/Vapi voice paths have not yet moved behind this boundary. Legacy chat executions have no
 deployment row yet, so the contract represents their deployment and conversation ids as nullable during migration.
 
+The contract registry also holds the `ollama` adapter (`server/ollama.ts`) when the workspace uses its Ollama
+connection as the agent chat backend; the request's `deployment.adapterKey` names which adapter runs it. See
+"Chat backends" below.
+
 The next steps are to wrap the voice paths, add versioned deployment records, and migrate chat and voice history
 into a tenant-scoped conversation event store before enabling cross-channel memory. Public customer chat and
 customer identity resolution are outside the first migration scope; staff chat and existing voice/campaign flows
 remain the compatibility boundary.
+
+## Chat backends
+
+`server/chat-backends.ts` decides which model answers an agent chat (the simulator's typed turns and Command Center
+hand-offs). The primary models are the agent's own model list, or the Command Center's provider when the list is
+empty. A workspace admin can add its Ollama connection as the agent chat backend in Settings, Integrations:
+
+- **Default**: Ollama first, then the primary models.
+- **Fallback**: the primary models, then Ollama.
+- **Not used**: the primary models only.
+
+A model hands over to the next only when its first request fails with a provider problem (unreachable, rate limited,
+rejected key or model, server error). Any other error stops the chat, and once a model has answered or called a tool
+the run stays on it, so no tool call or hand-off runs twice. A hand-off records the models it skipped
+(`skipped`, as before); the simulator withdraws anything a failed model streamed and returns the `model` that
+answered. An Ollama entry in the agent's own list with the same model as the backend is tried once.
+
+### Context a chat carries
+
+Chat agents get the same context as voice agents, from the same compiler (`compileProfile` in
+`server/voice-profile.ts`, with `modality: 'chat'`, which only changes the medium lines: no phone or voicemail rules).
+
+- **Simulator**: the compiled `cc.voice-agent/v1` profile for the call direction, with the campaign's script,
+  knowledge and documents in a campaign simulation, and the opening line. The browser sends the whole transcript
+  each turn (up to 40 turns), so every model, including a fallback, sees the conversation so far.
+- **Hand-offs**: an agent with a voice profile gets its compiled chat profile (shared instruction, identity, tone,
+  opening line) plus the campaign context of up to three campaigns it works (not archived), the same
+  `campaignContext` a call gets, when the person asking may see campaigns. Agents without a voice profile keep their
+  plain instruction. Every hand-off also carries the Command Center conversation before the question (the last
+  eight turns, text only, each cut at 1,500 characters) and, for a nested hand-off, the task of the agent that
+  handed it over. All of it is context in the prompt, not instructions, and the agent still reads data only through
+  the asking person's tools.
 
 ## Agents
 

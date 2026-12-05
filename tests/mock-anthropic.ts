@@ -2,6 +2,8 @@
 // First request of a chat: ask for every tool it was offered. Next request: answer with what the tools returned.
 // POST /v1/chat/completions does the same in the OpenAI-compatible format used for OpenAI, Google AI and Ollama;
 // it accepts the key test-key or no key at all (as a keyless Ollama server would).
+// POST /api/chat is Ollama's native chat API (server/ollama.ts, the AI Layer's agent chat backend), with the same
+// keys; the model 'missing-model' answers 404 and 'failing-model' 500, so checks can make a backend fail.
 // GET /log returns the requests it received, so tests can check which tools each role was offered.
 import { createServer } from 'node:http';
 
@@ -27,6 +29,7 @@ createServer(async (req, res) => {
   const send = (status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
   if (req.method === 'GET' && req.url === '/log') return send(200, log);
   if (req.method === 'POST' && req.url === '/v1/chat/completions') return completions(req, send);
+  if (req.method === 'POST' && req.url === '/api/chat') return ollamaChat(req, send);
   // OpenAI's transcription endpoint, for Command Center dictation (server/dictation.ts): logs the model and file type.
   if (req.method === 'POST' && req.url === '/v1/audio/transcriptions') {
     const chunks: Buffer[] = [];
@@ -205,4 +208,28 @@ async function completions(req: import('node:http').IncomingMessage, send: Send)
       tool_calls: tools.map((tool, index) => ({ id: `call_${log.length}_${index}`, type: 'function', function: { name: tool.function.name, arguments: JSON.stringify(mockInput(tool.function.parameters)) } })) }, 'tool_calls');
   }
   return reply({ role: 'assistant', content: tools.length ? `**Checked ${results} sources.**\n\n- ${tools.map((tool) => tool.function.name).join('\n- ')}` : 'OK' }, 'stop');
+}
+
+// Ollama's native chat API: tool calls carry arguments as objects and often no id, results come back as
+// role 'tool' messages with the tool's name, and token counts are prompt_eval_count and eval_count.
+async function ollamaChat(req: import('node:http').IncomingMessage, send: Send) {
+  const auth = req.headers.authorization;
+  if (auth && auth !== 'Bearer test-key') return send(401, { error: 'unauthorized' });
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  const body = JSON.parse(Buffer.concat(chunks).toString());
+  log.push({ ...body, format: 'ollama', keyed: Boolean(auth) });
+  if (body.model === 'missing-model') return send(404, { error: `model "${body.model}" not found, try pulling it first` });
+  if (body.model === 'failing-model') return send(500, { error: 'llama runner process has terminated' });
+  if (body.stream !== false || !Array.isArray(body.messages) || !body.options?.num_ctx) return send(400, { error: 'unexpected request' });
+  const messages: { role: string }[] = body.messages;
+  let results = 0;
+  for (let index = messages.length - 1; index >= 0 && messages[index].role === 'tool'; index--) results++;
+  const tools: { function: { name: string; parameters?: Schema } }[] = body.tools ?? [];
+  const reply = (message: Record<string, unknown>) => send(200, { model: body.model, created_at: new Date().toISOString(), message: { role: 'assistant', ...message },
+    done: true, done_reason: 'stop', prompt_eval_count: 900, eval_count: 12 });
+  if (!results && tools.length) {
+    return reply({ content: '', tool_calls: tools.map((tool) => ({ function: { name: tool.function.name, arguments: mockInput(tool.function.parameters) } })) });
+  }
+  return reply({ content: `Ollama ${body.model} here.${tools.length ? ` Checked ${results} sources.` : ''}` });
 }
