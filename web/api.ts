@@ -132,9 +132,11 @@ export type LlmIntegration = {
   provider: LlmProvider; label: string; keyRequired: boolean; customEndpoint: boolean; models: string[] | null; suggestedModel: string; available: boolean;
   configured: boolean; model: string | null; endpoint: string | null; hasKey: boolean; keyHint: string | null;
   active: boolean; updatedAt: string | null; updatedBy: string | null;
+  // agentChat: this provider can run AI Layer agent chats (Ollama). useAs: how this workspace uses it there.
+  agentChat: boolean; useAs: 'default' | 'fallback' | null;
 };
 export type IntegrationsView = {
-  secretStorage: boolean; active: LlmProvider | 'platform';
+  secretStorage: boolean; localEndpoints: boolean; active: LlmProvider | 'platform';
   platform: { available: boolean; label: string; model: string };
   providers: LlmIntegration[];
 };
@@ -453,6 +455,7 @@ const messages: Record<string,string> = {
   invalid_api_key: 'Paste the API key exactly as the provider shows it, without spaces.',
   invalid_model: 'Enter the model name as the provider spells it.',
   invalid_endpoint: 'Enter the server address, for example https://ollama.example.com.',
+  invalid_use_as: 'Choose how AI Layer agents use this provider.',
   endpoint_https_required: 'The server address must start with https://.',
   endpoint_unresolvable: 'That server address could not be found.',
   endpoint_not_public: 'The server address must be reachable on the public internet, not a private or local network.',

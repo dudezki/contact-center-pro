@@ -36,7 +36,20 @@ A definition is JSON, at most 12 KB. It holds no credentials: each workspace's k
 | `usage` | Dot paths to token counts when a provider reports them somewhere unusual, such as `{ "input": "meta.tokens.in" }`. |
 
 Environment overrides for local checks still apply: `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_AI_BASE_URL`,
-and `ALLOW_PRIVATE_LLM_ENDPOINTS=1` (loopback and private addresses, for the check script only).
+`OLLAMA_BASE_URL` (replaces every workspace's Ollama address, for both the OpenAI-compatible path and the native
+agent chat backend) and `ALLOW_PRIVATE_LLM_ENDPOINTS=1` (loopback and private addresses, for the check script only).
+
+## Ollama as the AI Layer chat backend
+
+Besides its registry entry, Ollama has one adapter of its own, `server/ollama.ts`, registered with the execution
+contract as `ollama` next to `language-model` (`server/chat-backends.ts`). A workspace admin turns it on per
+workspace in Settings, Integrations as the default or fallback chat backend for AI Layer agents
+([10-tenant-settings.md](10-tenant-settings.md), "AI Layer chat backend"). It calls Ollama's native
+`POST /api/chat` (no streaming) because only that API takes `options.num_ctx`: it is sized to the prompt (about three
+characters a token plus room for the reply, a power of two from 8,192 to 32,768), so a compiled agent profile with
+campaign documents is not silently cut by Ollama's small default window. The registry definition does not drive this
+adapter; editing Ollama's definition changes only the OpenAI-compatible path. Errors map to the same problem kinds
+(`auth`, `model`, `rate`, `unreachable`, `failed`), which is what lets a failed backend hand over to the next model.
 
 ## Versions, rollback, on and off
 

@@ -13,14 +13,7 @@ import { createActivity, type Activity } from './activity.ts';
 import { isImage, type MediaType, type StoredFile } from './files.ts';
 import { endpointUrl, type AssistantConfig } from './integrations.ts';
 import { pathNumber } from './providers.ts';
-import {
-  AgentAdapterRegistry,
-  type AgentChatSession,
-  type AgentAdapter,
-  type AgentExecutionRequest,
-  type AgentToolResult,
-  capabilitiesForRequest,
-} from './agent-contract.ts';
+import type { AgentAdapter, AgentCapability, AgentToolResult } from './agent-contract.ts';
 
 // `parameters` is a JSON schema for tools that take input (the AI Layer's delegate tool). Data tools take none.
 export type ToolSpec = { name: string; description: string; parameters?: Record<string, unknown> };
@@ -59,12 +52,12 @@ const TIMEOUT_MS = 40_000;
 // A text attachment is cut here before it reaches the model, so one large log cannot fill the context.
 const TEXT_CHARS = 200_000;
 
-const fileText = (file: StoredFile) => {
+export const fileText = (file: StoredFile) => {
   const text = file.data.toString('utf8');
   return text.length > TEXT_CHARS ? text.slice(0, TEXT_CHARS) + `\n… (the rest of ${file.name} was cut)` : text;
 };
 // The question with a line naming its attachments, so the model can refer to them by name.
-const questionText = (turn: Turn) => {
+export const questionText = (turn: Turn) => {
   const names = (turn.files ?? []).map((file) => file.name);
   const lines = [turn.content];
   if (names.length) lines.push(`(Attached: ${names.join(', ')})`);
@@ -186,10 +179,12 @@ function anthropicChat(config: AssistantConfig, prompt: Prompt, tools: ToolSpec[
 
 // The request URL from the provider's definition. A fixed base URL and a workspace endpoint are both checked
 // again before every request, since a name may resolve somewhere else than when it was saved.
-// OPENAI_BASE_URL and GOOGLE_AI_BASE_URL override the built-ins for local checks against a stand-in.
+// OPENAI_BASE_URL, GOOGLE_AI_BASE_URL and OLLAMA_BASE_URL override the built-ins and the workspace's Ollama address
+// for local checks against a stand-in.
 async function requestUrl(config: AssistantConfig) {
   const definition = config.definition;
-  const override = config.provider === 'openai' ? process.env.OPENAI_BASE_URL : config.provider === 'google' ? process.env.GOOGLE_AI_BASE_URL : undefined;
+  const override = config.provider === 'openai' ? process.env.OPENAI_BASE_URL : config.provider === 'google' ? process.env.GOOGLE_AI_BASE_URL
+    : config.provider === 'ollama' ? process.env.OLLAMA_BASE_URL : undefined;
   let base: string;
   try {
     base = override ?? (definition.endpoint === 'tenant' ? await endpointUrl(config.endpoint) : await endpointUrl(definition.baseUrl, true));
@@ -207,7 +202,7 @@ function authHeaders(config: AssistantConfig): Record<string, string> {
   return auth.type === 'bearer' ? { authorization: `Bearer ${config.apiKey}` } : { [auth.header!]: config.apiKey };
 }
 
-async function readCapped(response: Response) {
+export async function readCapped(response: Response) {
   const reader = response.body?.getReader();
   if (!reader) return '';
   const chunks: Uint8Array[] = [];
@@ -316,13 +311,17 @@ export function startChat(config: AssistantConfig, prompt: Prompt, tools: ToolSp
   return config.definition.format === 'anthropic-messages' ? anthropicChat(config, prompt, tools, turns, activity) : compatChat(config, prompt, tools, turns, activity);
 }
 
-function languageModelAdapter(config: AssistantConfig): AgentAdapter {
+// A chat adapter for the execution contract (server/agent-contract.ts): maps the normalized request to a prompt,
+// turns and tools, and opens a Chat with `start`. Shared by the language-model adapter below and the Ollama
+// adapter (server/ollama.ts), so both read the same request the same way.
+export function chatAdapter(key: string, capabilities: readonly AgentCapability[],
+  start: (prompt: Prompt, tools: ToolSpec[], turns: Turn[]) => Chat): AgentAdapter {
   return {
-    key: 'language-model',
-    capabilities: ['text.input', 'text.output', 'tools', 'attachments'],
+    key,
+    capabilities,
     async open(request) {
       if (request.deployment.modality !== 'chat' || request.input.modality !== 'chat') {
-        throw new TypeError('The language-model adapter only accepts chat requests');
+        throw new TypeError(`The ${key} adapter only accepts chat requests`);
       }
       const turns: Turn[] = request.messages.map((message) => {
         if (message.role !== 'user' && message.role !== 'assistant') {
@@ -354,7 +353,7 @@ function languageModelAdapter(config: AssistantConfig): AgentAdapter {
         description: tool.description,
         ...(tool.inputSchema ? { parameters: tool.inputSchema } : {}),
       }));
-      const chat = startChat(config, prompt, tools, turns);
+      const chat = start(prompt, tools, turns);
       return {
         modality: 'chat',
         next: (final) => chat.next(final),
@@ -367,14 +366,9 @@ function languageModelAdapter(config: AssistantConfig): AgentAdapter {
   };
 }
 
-export async function startAgentChat(config: AssistantConfig, request: AgentExecutionRequest): Promise<AgentChatSession> {
-  const registry = new AgentAdapterRegistry();
-  registry.register(languageModelAdapter(config));
-  const adapter = registry.resolve(request.deployment.adapterKey, capabilitiesForRequest(request));
-  const session = await adapter.open(request);
-  if (session.modality !== 'chat') throw new TypeError('The selected adapter did not open a chat session');
-  return session;
-}
+// The registry's model providers in their own wire format (Anthropic Messages or OpenAI Chat Completions).
+export const languageModelAdapter = (config: AssistantConfig) => chatAdapter('language-model',
+  ['text.input', 'text.output', 'tools', 'attachments'], (prompt, tools, turns) => startChat(config, prompt, tools, turns));
 
 // A connection test: one short request with no tools and no workspace data.
 export async function probe(config: AssistantConfig) {

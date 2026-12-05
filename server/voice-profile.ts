@@ -125,7 +125,7 @@ function knowledgeContext(setup: CampaignSetup) {
 
 // The campaign's Setup tab as context the agent works within: the script, the client's knowledge and the customer
 // profile. The AI Layer agent's own profile decides who is speaking (campaigns have no persona of their own).
-export function campaignContext(setup: CampaignSetup, campaign: string) {
+export function campaignContext(setup: CampaignSetup, campaign: string, subject: 'call' | 'conversation' = 'call') {
   const icp = [
     setup.industries.length && `Industries: ${setup.industries.join(', ')}`,
     setup.companySizes.length && `Company sizes: ${setup.companySizes.join(', ')}`,
@@ -135,7 +135,7 @@ export function campaignContext(setup: CampaignSetup, campaign: string) {
     setup.valueProposition && `Value proposition: ${setup.valueProposition}`,
   ].filter(Boolean);
   return [
-    `This call belongs to the campaign "${campaign}".`,
+    `This ${subject} belongs to the campaign "${campaign}".`,
     setup.objective && `Campaign goal: ${setup.objective}`,
     setup.script && `Campaign script (follow it in order, in your own words):\n${setup.script}`,
     setup.questions.length && `Qualifying questions to work in naturally:\n${list(setup.questions)}`,
@@ -154,20 +154,30 @@ export type CompiledAgent = {
   direction: CallDirection; voicemail: VoiceProfile['outbound']['voicemail']; voicemailMessage: string;
 };
 
-// The profile as one set of instructions and an opening line for a call in one direction.
-export function compileProfile(profile: VoiceProfile, instructions: string, direction: CallDirection, workspace: string, campaign?: { name: string; setup: CampaignSetup }): CompiledAgent {
+// The profile as one set of instructions and an opening line for a call in one direction. `chat` compiles the same
+// profile, shared instruction, campaign context and opening line for a text chat (AI Layer chat agents,
+// server/agents.ts), so voice and chat never keep two copies of the prompt logic: only the medium lines differ.
+export function compileProfile(profile: VoiceProfile, instructions: string, direction: CallDirection, workspace: string,
+  campaign?: { name: string; setup: CampaignSetup }, modality: 'voice' | 'chat' = 'voice'): CompiledAgent {
   const { name, role } = profile.identity;
   const inbound = direction === 'inbound';
+  const chat = modality === 'chat';
   const parts = [
-    `You are ${name}${role ? `, ${role}` : ''}, a voice agent for ${workspace}. You are ${inbound ? 'answering an inbound phone call' : 'placing an outbound phone call'}.`,
-    `Speak ${profile.language} in a ${profile.tone} tone. This is a live phone call: keep each reply to one or two short sentences, ask one question at a time, and never use lists, markdown, emoji or read out links.`,
+    chat
+      ? `You are ${name}${role ? `, ${role}` : ''}, an AI agent for ${workspace}, working in a text chat.`
+      : `You are ${name}${role ? `, ${role}` : ''}, a voice agent for ${workspace}. You are ${inbound ? 'answering an inbound phone call' : 'placing an outbound phone call'}.`,
+    chat
+      ? `Write ${profile.language} in a ${profile.tone} tone. Keep replies short and clear.`
+      : `Speak ${profile.language} in a ${profile.tone} tone. This is a live phone call: keep each reply to one or two short sentences, ask one question at a time, and never use lists, markdown, emoji or read out links.`,
     instructions && `Instructions:\n${instructions}`,
-    !inbound && 'You called them. If they say it is a bad time, offer to call back later and end politely. If they ask not to be called again, apologise, confirm they will not be called again, and end the call.',
-    !inbound && (profile.outbound.voicemail === 'leave_message' && profile.outbound.voicemailMessage
+    !inbound && !chat && 'You called them. If they say it is a bad time, offer to call back later and end politely. If they ask not to be called again, apologise, confirm they will not be called again, and end the call.',
+    !inbound && !chat && (profile.outbound.voicemail === 'leave_message' && profile.outbound.voicemailMessage
       ? `If you reach voicemail, leave this message once and end the call: ${profile.outbound.voicemailMessage}`
       : 'If you reach voicemail or an answering machine, end the call without leaving a message.'),
-    campaign && campaignContext(campaign.setup, campaign.name),
-    'When the caller asks for a person, is upset, or needs something you cannot do, say a team member will follow up, confirm the best way to reach them, and end politely.',
+    campaign && campaignContext(campaign.setup, campaign.name, chat ? 'conversation' : 'call'),
+    chat
+      ? 'When the person asks for a human, is upset, or needs something you cannot do, say a team member will follow up.'
+      : 'When the caller asks for a person, is upset, or needs something you cannot do, say a team member will follow up, confirm the best way to reach them, and end politely.',
     'Never invent prices, policies, account details or promises that are not in these instructions. If you do not know, say so and offer a follow-up.',
   ];
   const first = inbound

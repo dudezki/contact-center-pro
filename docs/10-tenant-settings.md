@@ -22,6 +22,8 @@ sets up and chooses its own provider:
 | Microsoft Azure OpenAI | the deployment name | required (`api-key` header) | `<resource>/openai/deployments/<deployment>/chat/completions?api-version=…` |
 | Ollama | as the server names it | optional | `<server address>/v1/chat/completions` |
 
+Ollama can also run AI Layer agent chats: see "AI Layer chat backend" below.
+
 This list is the platform's Model providers registry ([14-model-providers.md](14-model-providers.md)): platform
 admins can change an endpoint, add a provider or turn one off without a code change.
 
@@ -30,11 +32,30 @@ server/llm.ts adapts the request and response shapes.
 
 API (all admin-only, JSON):
 
-- `GET /api/tenants/:id/integrations`: providers with model, endpoint, `keyHint` (last four characters), which is in use.
-- `PUT /api/tenants/:id/integrations/:provider` `{ model, endpoint?, apiKey? }`: omitted `apiKey` keeps the saved key, `''` clears it.
+- `GET /api/tenants/:id/integrations`: providers with model, endpoint, `keyHint` (last four characters), which is in use, and `localEndpoints` (whether this server accepts http:// and local addresses, so the form's example and hint say so).
+- `PUT /api/tenants/:id/integrations/:provider` `{ model, endpoint?, apiKey?, useAs? }`: omitted `apiKey` keeps the saved key, `''` clears it. `useAs` is Ollama only (`'default' | 'fallback' | null`, omitted keeps it); any other value or provider is 400 `invalid_use_as`.
 - `DELETE /api/tenants/:id/integrations/:provider`: removing the provider in use falls back to the platform default.
 - `PUT /api/tenants/:id/integrations/assistant` `{ provider: 'platform' | provider }`.
 - `POST /api/tenants/:id/integrations/:provider/test`: one short request with the saved settings; returns `{ ok, problem }` where problem is `auth`, `model`, `rate`, `unreachable` or `failed`.
+
+## AI Layer chat backend
+
+An admin can set the workspace's Ollama connection (server address, optional API key, model) as the chat backend
+for AI Layer agents: the drawer's *Use for AI Layer chat* choice, stored as `tenant_integrations.agent_chat`
+(migration 041, Ollama rows only). The list shows the choice under the provider's name, and `GET` returns
+`agentChat` (whether a provider offers it) and `useAs` per provider.
+
+| Use as | Who answers an agent chat |
+| --- | --- |
+| Not used (`null`) | The agent's own model list, else the Command Center's provider. Ollama can still answer the Command Center. |
+| Default | Ollama first. If its first request fails (unreachable, rate limited, rejected key or model), the agent's own models take over in order. |
+| Fallback | The agent's own models. Ollama runs only after every one of them has failed on its first request. |
+
+It applies to every chat an AI Layer agent answers: the simulator's typed turns and Command Center hand-offs. The
+backend runs Ollama's native `POST <server>/api/chat` (server/ollama.ts) so the context window (`num_ctx`) is sized
+to fit the agent's compiled profile; the Command Center keeps using the OpenAI-compatible endpoint above. The same
+address rules, key encryption and redirect and size limits apply. `OLLAMA_BASE_URL` sends both kinds of Ollama
+request to a stand-in for local checks. Details: [13-ai-layer.md](13-ai-layer.md), "Chat backends".
 
 ## Security
 

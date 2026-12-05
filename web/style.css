@@ -1326,6 +1326,21 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .cc-table th, .cc-table td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .cc-table th { background: var(--sunk); font-weight: 600; color: var(--ink-2); }
 .cc-table tr:last-child td { border-bottom: 0; }
+/* Narrow chats (a floating chat window, a phone): each row becomes a stacked card of label and value pairs, so a
+   table never scrolls sideways. The container is the table's own wrapper, so the floating window and the full
+   Command Center each switch by their own width; wide chats keep the table. */
+.cc-table { container-type: inline-size; }
+@container (max-width: 560px) {
+  .cc-table table, .cc-table tbody { display: block; }
+  .cc-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .cc-table tr { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); column-gap: 12px; row-gap: 4px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .cc-table tbody tr:last-child { border-bottom: 0; }
+  /* Each cell is a subgrid row: its label (from data-label) beside its value, aligned across the row's cells. */
+  .cc-table td { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline; height: auto; padding: 0; border: 0; white-space: normal; }
+  .cc-table td::before { content: attr(data-label); color: var(--ink-2); font-size: 12px; font-weight: 500; }
+  .cc-table td:not([data-label]) > span { grid-column: 1 / -1; }
+  .cc-table td > span { min-width: 0; overflow-wrap: anywhere; }
+}
 .cc-sources { margin-top: 6px; font-size: 12px; color: var(--muted); }
 .cc-wait { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 .cc-dots { display: inline-flex; gap: 4px; }

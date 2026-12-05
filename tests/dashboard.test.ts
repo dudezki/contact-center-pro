@@ -1302,6 +1302,46 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.equal((await call(N + '/ai-agents', agent)).data.usage, null);
   assert.equal((await call(N + '/ai-agents/' + analyst.id, admin, 'PATCH', { ...analyst, version: fallback.data.version, models: [] })).status, 200);
 
+  // The workspace's Ollama connection as the AI Layer's chat backend (Settings, Integrations). Admins only; the key
+  // never comes back. As the default, hand-offs run on Ollama's native API first, with the conversation so far.
+  const ollamaAt = (useAs: unknown, model = 'llama-test', who = admin, extra = {}) =>
+    call(N + '/integrations/ollama', who, 'PUT', { model, endpoint: process.env.MOCK_ANTHROPIC_URL, useAs, ...extra });
+  assert.equal((await ollamaAt('sometimes')).data.code, 'invalid_use_as');
+  assert.equal((await ollamaAt('default', 'llama-test', manager)).status, 403);
+  const asDefault = await ollamaAt('default', 'llama-test', admin, { apiKey: 'test-key' });
+  assert.equal(asDefault.status, 200, JSON.stringify(asDefault.data));
+  const ollamaRow = asDefault.data.providers.find((item: { provider: string }) => item.provider === 'ollama');
+  assert.deepEqual([ollamaRow.agentChat, ollamaRow.useAs, ollamaRow.keyHint], [true, 'default', '-key']);
+  assert.ok(!JSON.stringify(asDefault.data).includes('test-key'), 'the key is write-only');
+  assert.equal(asDefault.data.providers.find((item: { provider: string }) => item.provider === 'anthropic').agentChat, false);
+  const askWithHistory = () => call(N + '/assistant', agent, 'POST', { messages: [
+    { role: 'user', content: 'Remember the Riverside launch.' }, { role: 'assistant', content: 'Noted: the Riverside launch.' },
+    { role: 'user', content: 'How are my campaigns doing?' }] });
+  const nativeRequests = async () => (await mockLog()).filter((item) => item.format === 'ollama');
+  const onDefault = await askWithHistory();
+  assert.equal(onDefault.status, 200, JSON.stringify(onDefault.data));
+  assert.equal(onDefault.data.handoffs[0].status, 'done', JSON.stringify(onDefault.data.handoffs[0]));
+  assert.equal(onDefault.data.handoffs[0].model, 'Ollama · llama-test');
+  const native = (await nativeRequests()).at(-1)!;
+  assert.equal(native.keyed, true);
+  assert.ok(native.options.num_ctx >= 8192);
+  assert.match(native.messages[0].content, /conversation so far[\s\S]*Remember the Riverside launch/);
+  // As the fallback, the agent's own model answers while it works; Ollama runs only when it fails.
+  assert.equal((await ollamaAt('fallback')).data.providers.find((item: { provider: string }) => item.provider === 'ollama').useAs, 'fallback');
+  const nativeBefore = (await nativeRequests()).length;
+  const onPrimary = await askWithHistory();
+  assert.doesNotMatch(onPrimary.data.handoffs[0].model, /Ollama/);
+  assert.equal((await nativeRequests()).length, nativeBefore, 'a working primary never reaches the fallback');
+  const analystNow = (await call(N + '/ai-agents', admin)).data.agents.find((item: { slug: string }) => item.slug === 'campaign-analyst');
+  const failing = await call(N + '/ai-agents/' + analyst.id, admin, 'PATCH', { ...analystNow, models: [{ provider: 'ollama', model: 'missing-model' }] });
+  assert.equal(failing.status, 200, JSON.stringify(failing.data));
+  const rescued = (await askWithHistory()).data.handoffs[0];
+  assert.equal(rescued.status, 'done', JSON.stringify(rescued));
+  assert.equal(rescued.model, 'Ollama · llama-test');
+  assert.deepEqual(rescued.skipped, ['Ollama · missing-model (model)']);
+  assert.equal((await call(N + '/ai-agents/' + analyst.id, admin, 'PATCH', { ...analystNow, version: failing.data.version, models: [] })).status, 200);
+  assert.equal((await ollamaAt(null)).data.providers.find((item: { provider: string }) => item.provider === 'ollama').useAs, null);
+
   // A role the agent does not allow never gets it: QA reviewer is for admins, managers and quality reviewers.
   await setAgents(northstar.id, admin, (slug) => slug === 'qa-reviewer');
   const blocked = await call(N + '/assistant', agent, 'POST', { messages: [{ role: 'user', content: 'Coach me.' }] });
@@ -1861,6 +1901,33 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
   assert.ok(finalEvent?.result, 'the stream should include its final reply');
   const reply = { status: streamResponse.status, data: finalEvent.result };
   assert.ok(reply.data.reply.length > 0);
+  // Ollama as the agent chat backend runs the simulator too, with the same compiled profile. As the default it
+  // answers first, and a failing default hands back to the agent's own model; as the fallback it stays out of the
+  // way while the primary works.
+  const llmMock = process.env.MOCK_ANTHROPIC_URL ?? 'http://127.0.0.1:4181';
+  const ollamaRequests = async () => ((await (await fetch(llmMock + '/log')).json()) as { format?: string; messages?: { content: string }[] }[]).filter((item) => item.format === 'ollama');
+  const ollamaBefore = (await call(N + '/integrations', admin)).data.providers.find((item: { provider: string }) => item.provider === 'ollama');
+  const useOllama = (useAs: string | null, model = 'llama-test') => call(N + '/integrations/ollama', admin, 'PUT', { model, endpoint: llmMock, useAs });
+  const simulateTurn = () => call(N + `/ai-agents/${gatekeeper}/voice/simulate`, admin, 'POST', { direction: 'inbound',
+    turns: [{ role: 'assistant', content: opening.data.reply }, { role: 'user', content: 'When are you open?' }] });
+  assert.equal((await useOllama('default')).status, 200);
+  const onOllama = await simulateTurn();
+  assert.equal(onOllama.status, 200, JSON.stringify(onOllama.data));
+  assert.equal(onOllama.data.model, 'Ollama · llama-test');
+  assert.match(onOllama.data.reply, /Ollama llama-test here/);
+  assert.ok((await ollamaRequests()).at(-1)!.messages![0]!.content.includes(sharedInstructions), 'the compiled profile reaches Ollama');
+  assert.equal((await useOllama('default', 'failing-model')).status, 200);
+  const handedBack = await simulateTurn();
+  assert.equal(handedBack.status, 200, JSON.stringify(handedBack.data));
+  assert.doesNotMatch(handedBack.data.model, /Ollama/);
+  assert.equal((await useOllama('fallback')).status, 200);
+  const ollamaCount = (await ollamaRequests()).length;
+  const primaryAnswer = await simulateTurn();
+  assert.doesNotMatch(primaryAnswer.data.model, /Ollama/);
+  assert.equal((await ollamaRequests()).length, ollamaCount, 'the fallback is not called while the primary answers');
+  if (ollamaBefore?.configured) assert.equal((await call(N + '/integrations/ollama', admin, 'PUT', { model: ollamaBefore.model, endpoint: ollamaBefore.endpoint, useAs: ollamaBefore.useAs })).status, 200);
+  else assert.equal((await call(N + '/integrations/ollama', admin, 'DELETE', {})).status, 200);
+
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, admin, 'POST', { direction: 'sideways', turns: [] })).status, 400);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, manager, 'POST', { direction: 'inbound', turns: [] })).status, 403);
 

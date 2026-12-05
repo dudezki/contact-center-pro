@@ -42,11 +42,13 @@ export MOCK_ANTHROPIC_URL=http://127.0.0.1:4181
 # Live updates publish to the same stand-in's Ably endpoints (the browser check cannot reach Ably and keeps polling).
 # Workspace providers (Settings, Integrations), Apollo enrichment and Vapi talk to the same stand-in: OpenAI and Google AI
 # through their base URLs, Ollama through a loopback address, which ALLOW_PRIVATE_LLM_ENDPOINTS permits for this check only.
+# OLLAMA_BASE_URL also sends every Ollama request there (including the AI Layer's native /api/chat backend), whatever
+# address a test saves, so the check never calls a real Ollama server.
 # Self-serve sign-up sends its verification and reset emails to the same stand-in's Resend endpoint (GET /email-log).
 # The voice agent check acts as the worker (agent/) with a check-only secret and a placeholder LiveKit project.
 export VOICE_AGENT_SECRET=check-only-voice-agent-secret-0123456789 LIVEKIT_URL=wss://check.livekit.cloud
 PGUSER=dashboard_runtime PGDATABASE=contact_center DEMO_AUTH=1 LIVEKIT_API_KEY=APIcheck LIVEKIT_API_SECRET=check-only-livekit-secret-0123456789 ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL=$MOCK_ANTHROPIC_URL \
-  OPENAI_BASE_URL=$MOCK_ANTHROPIC_URL/v1 GOOGLE_AI_BASE_URL=$MOCK_ANTHROPIC_URL/v1 ALLOW_PRIVATE_LLM_ENDPOINTS=1 \
+  OPENAI_BASE_URL=$MOCK_ANTHROPIC_URL/v1 GOOGLE_AI_BASE_URL=$MOCK_ANTHROPIC_URL/v1 OLLAMA_BASE_URL=$MOCK_ANTHROPIC_URL ALLOW_PRIVATE_LLM_ENDPOINTS=1 \
   APOLLO_BASE_URL=$MOCK_ANTHROPIC_URL VAPI_BASE_URL=$MOCK_ANTHROPIC_URL/vapi LIVEKIT_API_BASE_URL=$MOCK_ANTHROPIC_URL VAPI_SIP_HOST=sip.check.vapi VAPI_WEBHOOK_ORIGIN=https://check.example INTEGRATIONS_SECRET=check-only-integrations-secret \
   ABLY_API_KEY=appid.keyid:check-secret ABLY_REST_URL=$MOCK_ANTHROPIC_URL/ably \
   SELF_SERVE=1 RESEND_API_KEY=test-key RESEND_BASE_URL=$MOCK_ANTHROPIC_URL EMAIL_FROM='Lume <noreply@check.example>' node server/index.ts > "$root/app.log" 2>&1 &
