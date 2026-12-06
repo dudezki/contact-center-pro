@@ -1785,6 +1785,15 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
   border-top: 1px solid var(--line); background: var(--sunk); font-size: 12px; line-height: 16px; color: var(--muted); }
 .record-rail .rail-card-foot .link-button { font-size: 12px; }
 .record-rail .rail-card-foot > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Company page (web/CompanyPage.vue): a company is square-cornered beside round people, row actions sit in a pair,
+   and a picker footer gives the select the room and the button its own size. */
+.record-avatar.company-avatar { border-radius: var(--radius); }
+/* Web and LinkedIn: the label column fits "LinkedIn" on one line. */
+.has-rail .record-basics.company-basics { grid-template-columns: 64px minmax(0, 1fr); }
+.record-rail .rail-actions { display: flex; flex: none; gap: 2px; }
+.record-rail .rail-pick .ui-select { flex: 1; min-width: 0; }
+.record-rail .rail-pick > .small { flex: none; }
+.has-rail .company-feed-note { margin: 0; padding: 16px 24px; font-size: 13px; line-height: 20px; color: var(--muted); }
 
 /* Row cards (web/cards.ts): on phones each table row becomes a card, so no table scrolls sideways. The first
    cell is the card's title, the quick view and quick edit buttons sit at its top right, a checkbox at its top

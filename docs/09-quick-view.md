@@ -46,7 +46,7 @@ A slug is not an access check. Every detail endpoint authorizes the caller first
 | `GET calls/:id` | `calls` | Agents see only their own calls. The transcript stays in the barge panel |
 | `GET prospecting/:id` | `crm` | |
 | `GET performance/:userId` | `performance` | Active agents only |
-| `PATCH contacts/:id` | `crm_manage` | Optional `name`, `phone`, `email`, `company`, `title`, `segment`, `doNotCall`, `location`, `industry`, `companySize`, `linkedinUrl` and `website`. Each is validated like a new contact. `industry` must be on the workspace's list (400 `unknown_industry`; see Industry below). A phone number that belongs to another contact returns 409 |
+| `PATCH contacts/:id` | `crm_manage` | Optional `name`, `phone`, `email`, `company`, `title`, `segment`, `doNotCall`, `location` and `linkedinUrl`. Each is validated like a new contact. `company` sets the contact's primary company by name, finding or adding it (docs/24-companies.md). A phone number that belongs to another contact returns 409 |
 | `POST industries` | `crm_manage` | `name`, 1 to 80 characters after trimming and collapsing spaces. Adds it to the workspace's industries, or finds the one already there in another case. Answers `{ name, created }` with the list's spelling. 409 `industry_limit` past 200. Audited as `industry.create` |
 | `POST contacts/:id/notes` | `crm` | Plain-text `body`, 1 to 2,000 characters. Notes are never edited or deleted. Each one is audited as `person.note` |
 | `PATCH leads/:id` | `crm_manage` | Optional `status` and `ownerId`. The owner must be an active admin, manager or supervisor. Closed leads return 409 |
@@ -75,12 +75,12 @@ At 640 px wide and below, every data table shows each row as a card, so no table
 
 The contact page is a three-column record:
 
-- **About (left).** Phone, email, company, job title, segment, owner, calling preference, source, last contact and created date.
+- **About (left).** Phone, email, company (the primary one, picked from the workspace's companies or added by name), job title, segment, owner, calling preference, source, last contact and created date.
 - **Activity (center).** Edge to edge, with no padding around the head: an underlined tab row, the note box flush
   under it (no border of its own), then a timeline, newest first, with filters for notes, calls, conversations, and leads and campaigns. Calls and conversations open in the drawer, and leads and campaigns open their pages.
 - **Rail (right).** A full-height column of cards with its own scroll. The pinned head (name, phone and email, the
   activity tabs and the note box) sits over About and Activity only, so the rail runs from the top bar to the bottom
-  of the window. It has no buttons of its own; each action sits in its card. From the top: **Related** cards (leads,
+  of the window. It has no buttons of its own; each action sits in its card. From the top: **Related** cards (companies, with the primary one marked; leads,
   campaigns, prospect lists, each with a count and an empty state; the Leads card's footer offers Make lead while the
   contact has no open lead), then **Integrations**: one card per source that has written to this contact, or, for
   managers, an Enrichment card with Enrich while nothing has. Today that is each enrichment source (Data Hub, Apollo): its mode (Built in, Sample data, Live), when it
@@ -93,7 +93,7 @@ activity as a plain section; on phones everything stacks.
 
 ### Industry
 
-A contact's Industry is picked from a list, so the same industry is spelled one way across the workspace and reports
+A company's Industry (a contact's, before companies; docs/24-companies.md) is picked from a list, so the same industry is spelled one way across the workspace and reports
 and filters can group by it. Each workspace has its own list (`dashboard.industries`, migration 042, row-level
 security like every tenant table): another workspace never sees or changes it.
 
@@ -101,11 +101,11 @@ security like every tenant table): another workspace never sees or changes it.
   added by a trigger when the workspace is created. Migration 042 gave existing workspaces the same list plus every
   value their contacts already used, in its most used spelling, and rewrote contacts whose value differed from that
   spelling only in case or spacing.
-- **Picking.** In the field's edit popover, people who can edit the contact (`crm_manage`: admins and managers) choose
-  from the list. The contact profile sends the list (`industries`) only to them. The server accepts an industry only
+- **Picking.** In the field's edit popover on the company page, people who can edit companies (`crm_manage`: admins and managers) choose
+  from the list. The company page sends the list (`industries`) only to them. The server accepts an industry only
   if it is on the workspace's list, matching any case and spacing, and stores the list's spelling.
 - **Adding.** "Add industry" under the list swaps it for a name box. Save adds the name (`POST industries`) and sets
-  the contact to it. Spacing is tidied and the first letter capitalised, like the standard list. A name already on the list in another spelling is simply chosen. Entries are not renamed or
+  the company to it. Spacing is tidied and the first letter capitalised, like the standard list. A name already on the list in another spelling is simply chosen. Entries are not renamed or
   removed from the app, so a stored value never loses its entry.
 - **Enrichment.** Applying an enriched industry stores it in the list's spelling and adds it to the list when the
   list lacks it, so every stored industry is on its workspace's list.

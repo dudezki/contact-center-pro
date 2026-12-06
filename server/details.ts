@@ -8,6 +8,7 @@ import { context } from './policy.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
 import { displayName } from './names.ts';
 import { industryNames } from './industries.ts';
+import { primaryCompanySql } from './companies.ts';
 
 const openLead = "('new', 'contacted', 'mql', 'qualified')";
 const scoreSql = '(e.greeting + e.accuracy + e.compliance + e.empathy + e.resolution) * 4';
@@ -27,10 +28,10 @@ export async function contactProfile(db: Client, tenant: string, actor: Actor, s
   const workspace = await context(db, tenant, actor.id, 'crm');
   const members = await roster(db, tenant);
   await enterTenant(db, tenant);
-  const { rows: [person] } = await db.query(`SELECT id, slug, full_name AS name, phone, email, company, title, segment,
-      do_not_call AS "doNotCall", source, owner_id AS "ownerId", created_at AS "createdAt", updated_at AS "updatedAt",
-      location, industry, company_size AS "companySize", linkedin_url AS "linkedinUrl", website, enriched_at AS "enrichedAt"
-    FROM dashboard.people WHERE tenant_id = $1 AND slug = $2`, [tenant, slug]);
+  const { rows: [person] } = await db.query(`SELECT p.id, p.slug, p.full_name AS name, p.phone, p.email, ${primaryCompanySql('p')} AS company,
+      p.title, p.segment, p.do_not_call AS "doNotCall", p.source, p.owner_id AS "ownerId", p.created_at AS "createdAt",
+      p.updated_at AS "updatedAt", p.location, p.linkedin_url AS "linkedinUrl", p.enriched_at AS "enrichedAt"
+    FROM dashboard.people p WHERE p.tenant_id = $1 AND p.slug = $2`, [tenant, slug]);
   if (!person) reject(404, 'person_not_found');
   const { rows: leads } = await db.query(`SELECT l.id, l.slug, l.status, l.source, c.name AS campaign, l.owner_id AS "ownerId",
       l.created_at AS "createdAt", l.updated_at AS "updatedAt"
@@ -45,14 +46,20 @@ export async function contactProfile(db: Client, tenant: string, actor: Actor, s
     JOIN dashboard.prospect_lists l ON (l.tenant_id, l.id) = (m.tenant_id, m.list_id)
     WHERE m.tenant_id = $1 AND m.person_id = $2 ORDER BY l.created_at DESC`, [tenant, person.id]);
   const enrichment = await enrichmentHistory(db, tenant, person.id);
-  // People who can edit the contact pick its industry from the workspace's list.
-  const industries = workspace.permissions.includes('crm_manage') ? await industryNames(db, tenant) : [];
+  // The contact's companies, primary first. People who can edit the contact pick its company from the workspace's.
+  const { rows: companies } = await db.query(`SELECT c.id, c.slug, c.name, c.industry, c.company_size AS "companySize", c.website,
+      k.is_primary AS primary
+    FROM dashboard.company_contacts k JOIN dashboard.companies c ON (c.tenant_id, c.id) = (k.tenant_id, k.company_id)
+    WHERE k.tenant_id = $1 AND k.person_id = $2 ORDER BY k.is_primary DESC, lower(c.name)`, [tenant, person.id]);
+  const companyNames = workspace.permissions.includes('crm_manage') ? (await db.query<{ id: string; name: string }>(
+    'SELECT id, name FROM dashboard.companies WHERE tenant_id = $1 ORDER BY lower(name) LIMIT 1000', [tenant])).rows : [];
   const { ownerId, ...rest } = person;
   const can = (permission: string) => workspace.permissions.includes(permission as never);
   return {
     canManage: can('crm_manage'),
     canNote: true,
-    industries,
+    companies,
+    companyOptions: companyNames,
     person: { ...rest, owner: nameOf(members, ownerId) },
     enrichment: enrichment.map(({ byId, ...row }) => ({ ...row, by: nameOf(members, byId) })),
     leads: leads.map(({ ownerId: owner, ...row }) => ({ ...row, owner: nameOf(members, owner) })),
@@ -62,6 +69,58 @@ export async function contactProfile(db: Client, tenant: string, actor: Actor, s
       calls: can('calls'), conversations: can('conversations'), quality: can('quality'), campaigns: can('campaigns'),
       agentOnly: workspace.role === 'agent' ? actor.id : null
     })
+  };
+}
+
+// A company's page: its details, the contacts linked to it (primary first), and what reaches the company through
+// them: their leads, the campaigns that dial them, the prospect lists they are on, and one timeline of their notes,
+// calls and conversations. Same role rules as the contact page; editors also get the industries and the workspace's
+// contacts to link.
+export async function companyProfile(db: Client, tenant: string, actor: Actor, slug: string) {
+  const workspace = await context(db, tenant, actor.id, 'crm');
+  const members = await roster(db, tenant);
+  const can = (permission: string) => workspace.permissions.includes(permission as never);
+  await enterTenant(db, tenant);
+  const { rows: [company] } = await db.query(`SELECT id, slug, name, industry, company_size AS "companySize", website, linkedin_url AS "linkedinUrl",
+      location, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"
+    FROM dashboard.companies WHERE tenant_id = $1 AND slug = $2`, [tenant, slug]);
+  if (!company) reject(404, 'company_not_found');
+  const { rows: contacts } = await db.query<{ id: string; slug: string; name: string; title: string | null; email: string | null;
+    doNotCall: boolean; primary: boolean; leadStatus: string | null }>(`SELECT p.id, p.slug, p.full_name AS name, p.title, p.email,
+      p.do_not_call AS "doNotCall", k.is_primary AS primary, l.status AS "leadStatus"
+    FROM dashboard.company_contacts k JOIN dashboard.people p ON (p.tenant_id, p.id) = (k.tenant_id, k.person_id)
+    LEFT JOIN dashboard.leads l ON (l.tenant_id, l.person_id) = (p.tenant_id, p.id) AND l.status IN ${openLead}
+    WHERE k.tenant_id = $1 AND k.company_id = $2 ORDER BY lower(p.full_name) LIMIT 500`, [tenant, company.id]);
+  const ids = contacts.map((item) => item.id);
+  const { rows: leads } = await db.query(`SELECT l.id, l.slug, l.status, l.source, p.full_name AS name, l.owner_id AS "ownerId",
+      l.created_at AS "createdAt", l.updated_at AS "updatedAt"
+    FROM dashboard.leads l JOIN dashboard.people p ON (p.tenant_id, p.id) = (l.tenant_id, l.person_id)
+    WHERE l.tenant_id = $1 AND l.person_id = ANY($2::uuid[]) ORDER BY l.created_at DESC LIMIT 200`, [tenant, ids]);
+  const { rows: campaigns } = can('campaigns') ? await db.query(`SELECT c.name, c.slug, c.direction, c.status AS "campaignStatus",
+      count(*)::int AS people, count(*) FILTER (WHERE k.status = 'connected')::int AS reached, max(k.updated_at) AS "updatedAt"
+    FROM dashboard.campaign_contacts k JOIN dashboard.campaigns c ON (c.tenant_id, c.id) = (k.tenant_id, k.campaign_id)
+    WHERE k.tenant_id = $1 AND k.person_id = ANY($2::uuid[]) GROUP BY c.tenant_id, c.id ORDER BY max(k.updated_at) DESC`, [tenant, ids]) : { rows: [] };
+  const { rows: lists } = await db.query(`SELECT l.id, l.name, count(*)::int AS people
+    FROM dashboard.prospect_list_members m JOIN dashboard.prospect_lists l ON (l.tenant_id, l.id) = (m.tenant_id, m.list_id)
+    WHERE m.tenant_id = $1 AND m.person_id = ANY($2::uuid[]) GROUP BY l.tenant_id, l.id ORDER BY l.created_at DESC`, [tenant, ids]);
+  const activity = (await touches(db, tenant, ids, members, {
+    calls: can('calls'), conversations: can('conversations'), quality: can('quality'), agentOnly: workspace.role === 'agent' ? actor.id : null
+  }, new Map(contacts.map((item) => [item.id, item.name])))).sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime()).slice(0, 200);
+  const manage = can('crm_manage');
+  const people = manage ? (await db.query(`SELECT p.id, p.full_name AS name, ${primaryCompanySql('p')} AS company
+    FROM dashboard.people p WHERE p.tenant_id = $1 ORDER BY lower(p.full_name) LIMIT 1000`, [tenant])).rows : [];
+  const { createdBy, ...rest } = company;
+  return {
+    canManage: manage,
+    canCampaign: can('campaign_manage'),
+    industries: manage ? await industryNames(db, tenant) : [],
+    company: { ...rest, createdBy: nameOf(members, createdBy) },
+    contacts,
+    leads: leads.map(({ ownerId, ...row }) => ({ ...row, owner: nameOf(members, ownerId) })),
+    campaigns,
+    lists,
+    activity,
+    people
   };
 }
 
@@ -77,43 +136,7 @@ async function contactActivity(db: Client, tenant: string, person: { id: string;
   leads: { id: string; slug: string; status: string; source: string; campaign: string | null; ownerId: string | null; createdAt: string; updatedAt: string }[],
   campaigns: { name: string; slug: string; status: string; attempts: number; updatedAt: string }[], members: Map<string, Member>,
   scope: { calls: boolean; conversations: boolean; quality: boolean; campaigns: boolean; agentOnly: string | null }) {
-  const items: Activity[] = [];
-  const { rows: notes } = await db.query(`SELECT id, body, author_id AS "authorId", created_at AS at FROM dashboard.contact_notes
-    WHERE tenant_id = $1 AND person_id = $2 ORDER BY created_at DESC LIMIT 100`, [tenant, person.id]);
-  for (const note of notes) items.push({ kind: 'note', id: note.id, at: note.at, title: 'Note', detail: null, by: nameOf(members, note.authorId), status: null, body: note.body });
-  if (scope.calls) {
-    const { rows: calls } = await db.query(`SELECT c.id, c.direction, c.status, c.agent_kind AS "agentKind", c.human_id, a.name AS bot,
-        q.name AS queue, cp.name AS campaign, c.created_at AS at,
-        extract(epoch FROM coalesce(c.ended_at, now()) - c.answered_at)::int AS "talkSeconds"
-      FROM dashboard.calls c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
-      LEFT JOIN dashboard.ai_agents a ON (a.tenant_id, a.id) = (c.tenant_id, c.ai_agent_id)
-      LEFT JOIN dashboard.campaigns cp ON (cp.tenant_id, cp.id) = (c.tenant_id, c.campaign_id)
-      WHERE c.tenant_id = $1 AND c.person_id = $2 AND ($3::uuid IS NULL OR c.human_id = $3)
-      ORDER BY c.created_at DESC LIMIT 100`, [tenant, person.id, scope.agentOnly]);
-    for (const call of calls) {
-      const agent = call.agentKind === 'ai' ? call.bot : nameOf(members, call.human_id);
-      const talk = call.talkSeconds === null ? null : minutes(call.talkSeconds);
-      const detail = call.status === 'abandoned' ? `Hung up waiting in ${call.queue}`
-        : talk === null ? (call.status === 'ended' ? 'Not answered' : `${call.queue} · ringing`)
-        : `${call.status === 'ended' ? 'Talked' : 'On the call'} ${talk} with ${agent ?? 'an agent'} · ${call.queue}`;
-      items.push({ kind: 'call', id: call.id, at: call.at, title: `${call.direction === 'inbound' ? 'Inbound' : 'Outbound'} call${call.campaign ? ' · ' + call.campaign : ''}`,
-        detail, by: agent, status: call.status, call: { direction: call.direction, agentKind: call.agentKind, talkSeconds: call.talkSeconds } });
-    }
-  }
-  if (scope.conversations) {
-    const { rows: talks } = await db.query(`SELECT c.id, c.subject, c.status, c.channel, q.name AS queue, c.assigned_user_id AS "assignedUserId",
-        c.opened_at AS at, ${scope.quality ? scoreSql : 'NULL::int'} AS score
-      FROM dashboard.conversations c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
-      LEFT JOIN dashboard.evaluations e ON (e.tenant_id, e.conversation_id) = (c.tenant_id, c.id)
-      WHERE c.tenant_id = $1 AND c.person_id = $2 AND ($3::uuid IS NULL OR c.assigned_user_id = $3)
-      ORDER BY c.opened_at DESC LIMIT 100`, [tenant, person.id, scope.agentOnly]);
-    const channels: Record<string, string> = { voice: 'Voice', chat: 'Chat', email: 'Email' };
-    for (const talk of talks) {
-      const assignee = nameOf(members, talk.assignedUserId);
-      items.push({ kind: 'conversation', id: talk.id, at: talk.at, title: talk.subject, by: assignee, status: talk.status, score: talk.score,
-        detail: [channels[talk.channel] ?? talk.channel, talk.queue, assignee ? 'with ' + assignee : 'unassigned'].join(' · ') });
-    }
-  }
+  const items: Activity[] = await touches(db, tenant, [person.id], members, scope);
   if (scope.campaigns) {
     const touched: Record<string, string> = { pending: 'Waiting to be dialed', dialing: 'Being dialed now', connected: 'Reached',
       no_answer: 'No answer', skipped: 'Skipped: do not call' };
@@ -133,6 +156,51 @@ async function contactActivity(db: Client, tenant: string, person: { id: string;
   const origins: Record<string, string> = { manual: 'Added by hand', import: 'Imported', inbound_call: 'Added from an inbound call', referral: 'Added from a referral' };
   items.push({ kind: 'created', id: person.id, at: person.createdAt, title: 'Contact created', detail: origins[person.source] ?? null, by: null, status: null });
   return items.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime()).slice(0, 200);
+}
+
+// Notes, calls and conversations with some people, up to 100 of each. With names (a company's page, which covers
+// several contacts) each title starts with the contact's name. Same role rules as contactActivity.
+async function touches(db: Client, tenant: string, ids: string[], members: Map<string, Member>,
+  scope: { calls: boolean; conversations: boolean; quality: boolean; agentOnly: string | null }, names?: Map<string, string>) {
+  const items: Activity[] = [];
+  const named = (person: string, title: string) => names ? `${names.get(person) ?? 'Contact'} · ${title}` : title;
+  const { rows: notes } = await db.query(`SELECT id, person_id AS person, body, author_id AS "authorId", created_at AS at FROM dashboard.contact_notes
+    WHERE tenant_id = $1 AND person_id = ANY($2::uuid[]) ORDER BY created_at DESC LIMIT 100`, [tenant, ids]);
+  for (const note of notes) items.push({ kind: 'note', id: note.id, at: note.at, title: named(note.person, 'Note'), detail: null, by: nameOf(members, note.authorId), status: null, body: note.body });
+  if (scope.calls) {
+    const { rows: calls } = await db.query(`SELECT c.id, c.person_id AS person, c.direction, c.status, c.agent_kind AS "agentKind", c.human_id, a.name AS bot,
+        q.name AS queue, cp.name AS campaign, c.created_at AS at,
+        extract(epoch FROM coalesce(c.ended_at, now()) - c.answered_at)::int AS "talkSeconds"
+      FROM dashboard.calls c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
+      LEFT JOIN dashboard.ai_agents a ON (a.tenant_id, a.id) = (c.tenant_id, c.ai_agent_id)
+      LEFT JOIN dashboard.campaigns cp ON (cp.tenant_id, cp.id) = (c.tenant_id, c.campaign_id)
+      WHERE c.tenant_id = $1 AND c.person_id = ANY($2::uuid[]) AND ($3::uuid IS NULL OR c.human_id = $3)
+      ORDER BY c.created_at DESC LIMIT 100`, [tenant, ids, scope.agentOnly]);
+    for (const call of calls) {
+      const agent = call.agentKind === 'ai' ? call.bot : nameOf(members, call.human_id);
+      const talk = call.talkSeconds === null ? null : minutes(call.talkSeconds);
+      const detail = call.status === 'abandoned' ? `Hung up waiting in ${call.queue}`
+        : talk === null ? (call.status === 'ended' ? 'Not answered' : `${call.queue} · ringing`)
+        : `${call.status === 'ended' ? 'Talked' : 'On the call'} ${talk} with ${agent ?? 'an agent'} · ${call.queue}`;
+      items.push({ kind: 'call', id: call.id, at: call.at, title: named(call.person, `${call.direction === 'inbound' ? 'Inbound' : 'Outbound'} call${call.campaign ? ' · ' + call.campaign : ''}`),
+        detail, by: agent, status: call.status, call: { direction: call.direction, agentKind: call.agentKind, talkSeconds: call.talkSeconds } });
+    }
+  }
+  if (scope.conversations) {
+    const { rows: talks } = await db.query(`SELECT c.id, c.person_id AS person, c.subject, c.status, c.channel, q.name AS queue, c.assigned_user_id AS "assignedUserId",
+        c.opened_at AS at, ${scope.quality ? scoreSql : 'NULL::int'} AS score
+      FROM dashboard.conversations c JOIN dashboard.queues q ON (q.tenant_id, q.id) = (c.tenant_id, c.queue_id)
+      LEFT JOIN dashboard.evaluations e ON (e.tenant_id, e.conversation_id) = (c.tenant_id, c.id)
+      WHERE c.tenant_id = $1 AND c.person_id = ANY($2::uuid[]) AND ($3::uuid IS NULL OR c.assigned_user_id = $3)
+      ORDER BY c.opened_at DESC LIMIT 100`, [tenant, ids, scope.agentOnly]);
+    const channels: Record<string, string> = { voice: 'Voice', chat: 'Chat', email: 'Email' };
+    for (const talk of talks) {
+      const assignee = nameOf(members, talk.assignedUserId);
+      items.push({ kind: 'conversation', id: talk.id, at: talk.at, title: named(talk.person, talk.subject), by: assignee, status: talk.status, score: talk.score,
+        detail: [channels[talk.channel] ?? talk.channel, talk.queue, assignee ? 'with ' + assignee : 'unassigned'].join(' · ') });
+    }
+  }
+  return items;
 }
 
 // A note on a contact. Anyone who can open the contact (the CRM permission) can add one; notes are plain text,
@@ -159,7 +227,8 @@ export async function leadProfile(db: Client, tenant: string, actor: Actor, slug
   await enterTenant(db, tenant);
   const { rows: [lead] } = await db.query(`SELECT l.id, l.slug, l.status, l.source, l.owner_id AS "ownerId",
       l.created_at AS "createdAt", l.updated_at AS "updatedAt", c.name AS campaign, c.slug AS "campaignSlug",
-      p.id AS "personId", p.slug AS "personSlug", p.full_name AS name, p.company, p.title, p.segment,
+      p.id AS "personId", p.slug AS "personSlug", p.full_name AS name, ${primaryCompanySql('p')} AS company,
+      ${primaryCompanySql('p', 'slug')} AS "companySlug", p.title, p.segment,
       p.do_not_call AS "doNotCall", ${maskSql('p.phone')} AS phone
     FROM dashboard.leads l
     JOIN dashboard.people p ON (p.tenant_id, p.id) = (l.tenant_id, l.person_id)
@@ -318,7 +387,7 @@ export async function listDetail(db: Client, tenant: string, actor: Actor, id: s
   const { rows: [list] } = await db.query(`SELECT id, name, created_by AS "createdBy", created_at AS "createdAt"
     FROM dashboard.prospect_lists WHERE tenant_id = $1 AND id = $2`, [tenant, id]);
   if (!list) reject(404, 'list_not_found');
-  const { rows: people } = await db.query(`SELECT p.slug, p.full_name AS name, p.company, p.segment, p.do_not_call AS "doNotCall",
+  const { rows: people } = await db.query(`SELECT p.slug, p.full_name AS name, ${primaryCompanySql('p')} AS company, p.segment, p.do_not_call AS "doNotCall",
       l.status AS "leadStatus"
     FROM dashboard.prospect_list_members m JOIN dashboard.people p ON (p.tenant_id, p.id) = (m.tenant_id, m.person_id)
     LEFT JOIN dashboard.leads l ON (l.tenant_id, l.person_id) = (p.tenant_id, p.id) AND l.status IN ${openLead}

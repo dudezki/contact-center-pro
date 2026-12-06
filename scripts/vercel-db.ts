@@ -40,6 +40,9 @@ if (users) {
   if (campaigns) console.log(`vercel-db: added ${campaigns} demo campaigns.`);
   const renamed = await (await import('./seed-names.ts')).seedNames(db);
   if (renamed) console.log(`vercel-db: gave ${renamed} demo accounts their full names.`);
+  // Company names written since migration 043 ran (by code that still wrote people.company) become companies too.
+  const { rows: [{ linked }] } = await db.query('SELECT dashboard.companies_from_contacts() AS linked');
+  if (linked) console.log(`vercel-db: linked ${linked} contacts to companies.`);
 }
 await db.end();
 if (users === 0) {

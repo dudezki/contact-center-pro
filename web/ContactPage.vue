@@ -52,7 +52,6 @@ const setFilter = (key: string) => { filter.value = key as typeof filter.value; 
 
 // The basic details, in the order they show. Only fields the server lets a manager change get actions.
 const segmentOptions: SelectOption[] = Object.entries(segmentLabels).map(([value, label]) => ({ value, label }));
-const sizeOptions: SelectOption[] = ['1-10', '11-50', '51-200', '201-1000', '1001+'].map((value) => ({ value, label: `${value} employees` }));
 const callingOptions: SelectOption[] = [{ value: 'false', label: 'Callable', dot: 'ink-closed' }, { value: 'true', label: 'Do not call', dot: 'ink-open' }];
 const empty = computed(() => data.value?.canManage ? 'Add' : '–');
 const textField = (field: FieldKey, key: string, label: string, raw: string | null, extra: Partial<FieldDef> = {}): FieldDef =>
@@ -70,36 +69,24 @@ const aboutFields = computed<FieldDef[]>(() => {
   if (!person) return [];
   const manage = data.value!.canManage;
   const fields: FieldDef[] = [
-    textField('company', 'company', 'Company', person.company),
+    // The primary company, picked from the workspace's companies; a new name adds the company (docs/24-companies.md).
+    { field: 'company', key: 'company', label: 'Company', raw: person.company, display: person.company ?? empty.value, input: 'select', clearable: true,
+      options: data.value!.companyOptions.map((item) => ({ value: item.name, label: item.name })),
+      create: { noun: 'company', max: 120, add: async (name) => name } },
     textField('title', 'title', 'Job title', person.title),
     { field: 'segment', key: 'segment', label: 'Segment', raw: person.segment, display: segmentLabels[person.segment], input: 'select', options: segmentOptions,
       format: (value) => segmentLabels[value as keyof typeof segmentLabels] ?? value },
     { field: 'do_not_call', key: 'doNotCall', label: 'Calling', raw: String(person.doNotCall), display: person.doNotCall ? 'Do not call' : 'Callable',
       input: 'select', options: callingOptions, format: (value) => value === 'true' ? 'Do not call' : 'Callable' },
   ];
-  // Enriched fields show when they hold a value, or always for managers so they can fill them in.
+  // Enriched fields show when they hold a value, or always for managers so they can fill them in. Industry, size and
+  // website belong to the company now, on its own page.
   if (manage || person.location) fields.push(textField('location', 'location', 'Location', person.location));
-  // Industry is picked from the workspace's list, so it is spelled one way across contacts; editors can add to it.
-  if (manage || person.industry) fields.push({ field: 'industry', key: 'industry', label: 'Industry', raw: person.industry,
-    display: person.industry ?? empty.value, input: 'select', clearable: true,
-    options: data.value!.industries.map((name) => ({ value: name, label: name })),
-    create: { noun: 'industry', max: 80, add: addIndustry } });
-  if (manage || person.companySize) fields.push({ field: 'company_size', key: 'companySize', label: 'Company size', raw: person.companySize,
-    display: person.companySize ? `${person.companySize} employees` : empty.value, input: 'select', options: sizeOptions, clearable: true,
-    format: (value) => `${value} employees` });
-  if (manage || person.website) fields.push(textField('website', 'website', 'Website', person.website, { input: 'url', max: 200, placeholder: 'https://example.com',
-    href: person.website ?? undefined, display: person.website?.replace(/^https?:\/\//, '') ?? empty.value }));
   if (manage || person.linkedinUrl) fields.push(textField('linkedin_url', 'linkedinUrl', 'LinkedIn', person.linkedinUrl, { input: 'url', max: 200,
     placeholder: 'https://www.linkedin.com/in/name', href: person.linkedinUrl ?? undefined,
     display: person.linkedinUrl?.replace(/^https:\/\/(www\.)?linkedin\.com/, '') ?? empty.value }));
   return fields;
 });
-// Adds an industry to the workspace's list (or finds it there in another spelling); answers the list's spelling.
-async function addIndustry(name: string) {
-  const result = await api<{ name: string; created: boolean }>(`${base()}/industries`, 'POST', { name });
-  if (result.created) toast.success(`${result.name} added to this workspace’s industries.`);
-  return result.name;
-}
 function fieldSaved(field: FieldDef['field'], value: unknown) {
   if (field === 'do_not_call') toast.success(value ? 'Marked do not call. They leave every campaign that has not reached them.' : 'They can be called again.');
   void load();
@@ -274,6 +261,20 @@ onBeforeUnmount(() => controller.abort());
 
     <aside v-if="data" class="record-rail" aria-label="Related records and integrations" tabindex="0">
       <h2 class="rail-label">Related</h2>
+      <section class="rail-card" aria-labelledby="related-companies">
+        <header class="rail-card-head">
+          <span class="rail-icon tone-blue" aria-hidden="true"><Icon name="companies" /></span>
+          <h3 id="related-companies">Companies</h3><span class="rail-count">{{ data.companies.length }}</span>
+        </header>
+        <ul v-if="data.companies.length" class="rail-rows">
+          <li v-for="item in data.companies" :key="item.id">
+            <div><a :href="page('companies', item.slug)" :title="item.name" @click.prevent="emit('navigate', page('companies', item.slug))">{{ item.name }}</a>
+              <span v-if="item.industry || item.companySize" class="meta"><span v-if="item.industry">{{ item.industry }}</span><span v-if="item.companySize">{{ item.companySize }} employees</span></span></div>
+            <span v-if="item.primary" class="rail-chip" title="Shown as this contact’s company in lists and leads">Primary</span>
+          </li>
+        </ul>
+        <p v-else class="rail-empty">{{ data.canManage ? 'No company yet. Set one in About.' : 'No company yet.' }}</p>
+      </section>
       <section class="rail-card" aria-labelledby="related-leads">
         <header class="rail-card-head">
           <span class="rail-icon tone-signal" aria-hidden="true"><Icon name="leads" /></span>

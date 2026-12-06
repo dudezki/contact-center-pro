@@ -7,6 +7,7 @@
 import { campaignVoice } from './voice.ts';
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { maskSql } from './crm.ts';
+import { primaryCompanySql } from './companies.ts';
 import { context, uuid } from './policy.ts';
 import { notify } from './notifications.ts';
 import { displayName } from './names.ts';
@@ -246,7 +247,7 @@ export async function campaignDetail(db: Client, tenant: string, actor: Actor, s
     FROM dashboard.teams t LEFT JOIN dashboard.team_members tm ON (tm.tenant_id, tm.team_id) = (t.tenant_id, t.id)
     WHERE t.tenant_id = $1 GROUP BY t.tenant_id, t.id ORDER BY t.name`, [tenant]);
   // Contacts show a masked number: the full phone stays on the CRM Contacts page.
-  const { rows: contacts } = await db.query(`SELECT k.id, p.id AS "personId", p.slug AS "personSlug", p.full_name AS name, p.company, ${maskSql('p.phone')} AS phone,
+  const { rows: contacts } = await db.query(`SELECT k.id, p.id AS "personId", p.slug AS "personSlug", p.full_name AS name, ${primaryCompanySql('p')} AS company, ${maskSql('p.phone')} AS phone,
       k.status, k.attempts, k.updated_at AS "updatedAt", l.status AS "leadStatus"
     FROM dashboard.campaign_contacts k
     JOIN dashboard.people p ON (p.tenant_id, p.id) = (k.tenant_id, k.person_id)

@@ -291,6 +291,8 @@ try {
   credentials.push(...(await seedHr(db)).credentials);
   await seedCampaigns(db);
   await seedNames(db);
+  // The demo contacts' company names become companies, linked as each contact's primary one (migration 043).
+  await db.query('SELECT dashboard.companies_from_contacts()');
   await db.query('SELECT dashboard.link_call_samples()');
   await db.query('COMMIT');
   console.log(JSON.stringify(credentials, null, 2));
