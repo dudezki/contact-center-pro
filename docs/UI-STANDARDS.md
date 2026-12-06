@@ -122,7 +122,11 @@ Two tiers, both through `confirmAction` (`web/confirm.ts`). The result afterward
 ## Navigation
 
 - **Sidebar by role** (docs/10-navigation-by-role.md). Groups such as CRM and Operations collapse; the brand stays
-  at the top and the nav scrolls between them.
+  at the top and the nav scrolls between them. The plan card floats over the end of the nav, like a chat composer over
+  its messages: the links scroll on under it, a shade (`--rail-shade`, 30% black in dark mode, faint in light) darkens the
+  rail from just above the card to the bottom, and the card's fill and shadow lift it off. App.vue publishes the card's
+  height as `--plan-overlap` so the nav can reach under it, keep its last link scrollable clear of it
+  (`scroll-padding-bottom` also keeps focused links above it), and stop the overlay scrollbar's track above it.
 - **Collapsible sidebar (wide screens).** The round hamburger button on the sidebar's border, level with the top bar, switches
   between the full sidebar (248px) and an icon rail (72px); it turns into an arrow on hover to show the direction. The choice
   is remembered per browser (`cc:rail-collapsed` in localStorage). In the icon rail the brand shows the mark, links show icons

@@ -2,6 +2,8 @@
 // The area hides its own scrollbar (.overlay-scroll) and gets a thin thumb drawn over its right edge, placed as the
 // next sibling in the area's positioned parent. The thumb shows and fades with the app's other scrollbars
 // (web/scrollbars.ts adds .cc-scroll-active to the area) and can be dragged; wheel, keys and touch scroll natively.
+// An area whose bottom sits under an overlay (the sidebar menu under the floating plan card) says so with
+// scroll-padding-bottom; the thumb's track stops above that strip.
 import type { Directive } from 'vue';
 
 type State = { thumb: HTMLElement; update: () => void; observers: (ResizeObserver | MutationObserver)[] };
@@ -25,8 +27,9 @@ function attach(area: HTMLElement) {
       const range = scrollHeight - clientHeight;
       thumb.hidden = range <= 1 || !area.isConnected || clientHeight === 0;
       if (thumb.hidden) return;
-      const track = clientHeight - inset * 2;
-      const size = Math.max(minThumb, Math.round(track * clientHeight / scrollHeight));
+      const covered = Math.min(clientHeight / 2, parseFloat(getComputedStyle(area).scrollPaddingBottom) || 0);
+      const track = clientHeight - covered - inset * 2;
+      const size = Math.max(minThumb, Math.round(track * (clientHeight - covered) / scrollHeight));
       const top = offsetTop + inset + Math.round((track - size) * Math.min(1, Math.max(0, scrollTop / range)));
       thumb.style.cssText = `top:${top}px;height:${size}px;left:${offsetLeft + offsetWidth - 8}px`;
     });
@@ -38,7 +41,8 @@ function attach(area: HTMLElement) {
     event.preventDefault();
     const startY = event.clientY;
     const startTop = area.scrollTop;
-    const ratio = area.scrollHeight / area.clientHeight;
+    const covered = Math.min(area.clientHeight / 2, parseFloat(getComputedStyle(area).scrollPaddingBottom) || 0);
+    const ratio = area.scrollHeight / (area.clientHeight - covered);
     thumb.setPointerCapture(event.pointerId);
     thumb.classList.add('dragging');
     const move = (next: PointerEvent) => { area.scrollTop = startTop + (next.clientY - startY) * ratio; };

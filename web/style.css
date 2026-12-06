@@ -15,6 +15,8 @@
   --muted: #676c74;
   --line: #e5e1da;
   --line-strong: #cdc7bd;
+  /* The shade under the floating plan card at the bottom of the sidebar; light mode keeps it faint so the user row stays readable. */
+  --rail-shade: rgba(22,24,27,.06);
   --shadow-pop: 0 2px 4px rgba(18,20,23,.08), 0 6px 16px -4px rgba(18,20,23,.18);
   /* Floating feedback (toasts) and the confirm dialog: lifted further off the page than a popover. */
   --shadow-float: 0 4px 10px rgba(18,20,23,.08), 0 18px 40px -10px rgba(18,20,23,.28);
@@ -86,6 +88,7 @@
     --muted: #9ba0a8;
     --line: #2a2f35;
     --line-strong: #3b4148;
+    --rail-shade: rgba(0,0,0,.3);
     --shadow-pop: 0 2px 4px rgba(0,0,0,.32), 0 6px 16px -4px rgba(0,0,0,.5);
     --shadow-float: 0 4px 10px rgba(0,0,0,.35), 0 18px 40px -10px rgba(0,0,0,.65);
     --scrim: rgba(0,0,0,.55);
@@ -141,6 +144,7 @@
   --muted: #9ba0a8;
   --line: #2a2f35;
   --line-strong: #3b4148;
+  --rail-shade: rgba(0,0,0,.3);
   --shadow-pop: 0 2px 4px rgba(0,0,0,.32), 0 6px 16px -4px rgba(0,0,0,.5);
   --shadow-float: 0 4px 10px rgba(0,0,0,.35), 0 18px 40px -10px rgba(0,0,0,.65);
   --scrim: rgba(0,0,0,.55);
@@ -377,6 +381,17 @@ nav a[aria-current] .icon { color: var(--signal); }
 .nav-sub a { min-height: 32px; padding: 4px 10px; font-size: 13.5px; }
 .more-group { padding: 8px 10px 2px; font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .plan-card { margin-top: auto; padding: 12px; border: 1px dashed var(--line-strong); border-radius: 8px; display: grid; gap: 3px; position: relative; }
+/* The plan card floats over the end of the menu, like a chat composer over its messages. The menu runs on under it
+   (App.vue publishes the card's height as --plan-overlap), a shade darkens the rail from just above the card to its
+   bottom, and the card's own fill and shadow lift it off that shade. ::before is the shade and ::after the card's fill,
+   both behind the card's text (negative z-index inside the card's stacking context); the user row sits above the shade. */
+.rail > nav { margin-bottom: calc(-1 * var(--plan-overlap, 0px)); scroll-padding-bottom: var(--plan-overlap, 0px); }
+.rail > .plan-card { z-index: 1; border-color: transparent; box-shadow: var(--shadow-pop); }
+.rail > .plan-card::before { content: ''; position: absolute; z-index: -2; top: -56px; bottom: -400px; left: -15px; right: -15px;
+  background: linear-gradient(to bottom, transparent, var(--rail-shade) 102px); pointer-events: none; }
+/* The fill layer also draws the dashed border, so the gaps between dashes show the card's fill rather than the links behind it. */
+.rail > .plan-card::after { content: ''; position: absolute; z-index: -1; inset: -1px; border: 1px dashed var(--line-strong); border-radius: 8px; background: var(--surface); pointer-events: none; }
+.rail > .plan-card + .rail-user { z-index: 2; }
 .plan-close { position: absolute; top: 4px; right: 4px; width: 26px; min-height: 26px; color: var(--muted); }
 .plan-close .icon { width: 13px; height: 13px; }
 .plan-card .plan-name { padding-right: 24px; }
@@ -421,7 +436,7 @@ nav a[aria-current] .icon { color: var(--signal); }
   .shell { height: 100dvh; overflow: hidden; }
   /* Brand and workspace switcher stay at the top, plan card and user menu at the bottom; only the links scroll. */
   .rail { position: relative; height: 100dvh; overflow: hidden; }
-  .rail > nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; align-content: start; margin-inline: -6px; padding: 2px 6px; }
+  .rail > nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; align-content: start; margin-inline: -6px; padding: 2px 6px calc(var(--plan-overlap, 0px) + 16px); }
   .rail > .plan-card { margin-top: 0; }
   .stage { height: 100dvh; overflow-y: auto; }
   .stage-head { position: sticky; top: 0; z-index: 5; background: var(--surface); }
@@ -825,7 +840,7 @@ table td.cell-select::after { content: ""; position: absolute; right: 13px; top:
     background: var(--paper); border-right: 1px solid var(--line); box-shadow: 0 0 0 rgba(22,24,27,0); overflow: hidden;
     transform: translateX(-100%); visibility: hidden; transition: transform .22s cubic-bezier(.2,.8,.2,1), visibility 0s linear .22s, box-shadow .22s; }
   .rail.open { transform: none; visibility: visible; box-shadow: var(--drawer-shadow-left); transition: transform .22s cubic-bezier(.2,.8,.2,1), visibility 0s, box-shadow .22s; }
-  .rail > nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; align-content: start; margin-inline: -6px; padding: 2px 6px; }
+  .rail > nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; align-content: start; margin-inline: -6px; padding: 2px 6px calc(var(--plan-overlap, 0px) + 16px); }
   .rail > .plan-card { margin-top: 0; }
   .rail-brand { padding-right: 44px; }
   .drawer-close { position: absolute; top: 12px; right: 12px; }

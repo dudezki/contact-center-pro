@@ -1333,6 +1333,26 @@ const platformLabels: Record<string, string> = {
 const narrow = ref(false);
 const drawerOpen = ref(false);
 const drawer = ref<HTMLElement>();
+// The plan card floats over the bottom of the menu, so the menu reaches under it. Its height (plus the rail's gap) is
+// published as --plan-overlap on the rail; CSS uses it to pull the menu down and pad its end so the last link can still
+// scroll clear of the card. A ResizeObserver tracks the card through the collapse animation and its locked-module list.
+const planCard = ref<HTMLElement>();
+let planObserver: ResizeObserver | undefined;
+function setPlanOverlap(card?: HTMLElement) {
+  const rail = drawer.value;
+  if (!rail) return;
+  const height = card?.offsetHeight ?? 0;
+  rail.style.setProperty('--plan-overlap', height ? height + (parseFloat(getComputedStyle(rail).rowGap) || 0) + 'px' : '0px');
+}
+watch(planCard, (card, previous) => {
+  if (previous) planObserver?.unobserve(previous);
+  if (card && typeof ResizeObserver !== 'undefined') {
+    planObserver ??= new ResizeObserver((entries) => entries.forEach((entry) => setPlanOverlap(entry.target as HTMLElement)));
+    planObserver.observe(card);
+  }
+  setPlanOverlap(card);
+});
+onBeforeUnmount(() => planObserver?.disconnect());
 const menuButton = ref<HTMLButtonElement>();
 const narrowQuery = window.matchMedia('(max-width: 900px)');
 const syncNarrow = () => { narrow.value = narrowQuery.matches; if (!narrow.value) closeDrawer(false); };
@@ -1643,7 +1663,7 @@ onBeforeUnmount(() => {
         </template>
         <a v-if="person?.platform.length" href="/platform" class="nav-platform" :title="iconRail ? 'Platform console' : undefined" @click.prevent="navigate('/platform')"><Icon name="platform" /><span class="nav-label">Platform console</span></a>
       </nav>
-      <div v-if="current && showPlan && !planHidden" class="plan-card">
+      <div v-if="current && showPlan && !planHidden" ref="planCard" class="plan-card">
         <button class="ghost icon-button plan-close" type="button" aria-label="Hide plan details until next sign-in" title="Hide until next sign-in" @click="hidePlan"><Icon name="close" /></button>
         <p class="plan-name">{{ title(current.plan) }} plan</p>
         <p class="plan-meta">Up to {{ current.seats }} active members</p>
