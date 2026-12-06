@@ -122,11 +122,14 @@ export async function send(db: Client, tenant: string, actor: Actor, slug: strin
 }
 
 // "Typing…": a live event to the other person only, at most every few seconds per sender (the browser throttles).
-// Nothing is stored; without live updates there is no indicator.
-export async function typing(db: Client, tenant: string, actor: Actor, slug: string) {
+// `{ stopped: true }` clears it at once, when the sender empties the box or closes the chat; sending a message clears
+// it on the other side too. Only the two people in the chat take part: partner() checks the caller's membership and
+// that the other person is a member of the same workspace, and the event goes to the other person's own channel,
+// which only they may subscribe to. Nothing is stored; without live updates there is no indicator.
+export async function typing(db: Client, tenant: string, actor: Actor, slug: string, body: Record<string, unknown> = {}) {
   const { other, everyone } = await partner(db, tenant, actor, slug);
   if (!other.active) return { ok: true };
   const me = everyone.find((row) => row.id === actor.id)!;
-  emit(channels.user(tenant, other.id), 'dm-typing', { from: actor.id, slug: me.slug });
+  emit(channels.user(tenant, other.id), 'dm-typing', { from: actor.id, slug: me.slug, ...(body.stopped === true ? { stopped: true } : {}) });
   return { ok: true };
 }

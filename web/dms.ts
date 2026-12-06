@@ -8,6 +8,7 @@
 import { reactive } from 'vue';
 import { api } from './api';
 import { channel, followPresence, isLive, listen, onResume } from './realtime';
+import { shouldSignal, shouldSignalStop, typersWhoLeft, TYPING_MS, type Typers } from './typing';
 
 export type DmThread = { person: { id: string; name: string; slug: string | null; active: boolean }; last: { body: string; createdAt: string; mine: boolean }; unread: number };
 export type DmPerson = { id: string; name: string; slug: string; role: string };
@@ -21,8 +22,9 @@ export const dms = reactive({
   tenant: '', me: '', threads: [] as DmThread[], people: [] as DmPerson[], unread: 0,
   // Queues this person may share into a chat (empty without call-floor access).
   queues: [] as DmQueue[],
-  // Who is typing to me right now: their member slug and until when (ms); a signal lasts a few seconds.
-  typing: {} as Record<string, number>,
+  // Who is typing to me right now, by their member slug: their member id and until when (ms). A signal lasts a few
+  // seconds; their message, a "stopped" signal or their leaving (presence) clears it sooner.
+  typing: {} as Typers,
   // The chat open in the two-pane expanded view (web/ChatExpanded.vue), or '' when closed.
   expanded: '',
   // Chats someone is looking at right now (a page or an expanded window), so new messages there count as read.
@@ -63,7 +65,7 @@ function received(message: Dm) {
   const slug = message.with?.slug ?? null;
   const mine = message.senderId === dms.me;
   // Their message ends their typing.
-  if (!mine && slug) delete dms.typing[slug];
+  if (!mine && slug) clearTyping(slug);
   const reading = !mine && isReading(slug);
   const existing = dms.threads.find((row) => row.person.slug === slug);
   const unread = (existing?.unread ?? 0) + (mine || reading ? 0 : 1);
@@ -86,9 +88,17 @@ export function followDms(tenant: string, me: string) {
   stops = [
     listen(channel.user(), 'dm', received),
     listen(channel.user(), 'dm-read', () => { void loadInbox(); readWatchers.forEach((fn) => fn()); }),
-    listen(channel.user(), 'dm-typing', (data: { slug?: string }) => { if (data?.slug) typingFrom(data.slug); }),
+    listen(channel.user(), 'dm-typing', (data: { slug?: string; from?: string; stopped?: boolean }) => {
+      if (!data?.slug) return;
+      if (data.stopped) clearTyping(data.slug);
+      else typingFrom(data.slug, data.from ?? '');
+    }),
     onResume(() => { void loadInbox(); }),
-    followPresence(channel.online(), (ids) => { dms.online = ids.filter((id) => id !== me); }),
+    followPresence(channel.online(), (ids) => {
+      dms.online = ids.filter((id) => id !== me);
+      // Someone who closed the app stops typing at once (Ably drops their presence when the tab closes).
+      typersWhoLeft(dms.typing, dms.online).forEach(clearTyping);
+    }),
   ];
   timer = window.setInterval(() => { if (!isLive() && !document.hidden) void loadInbox(); }, 30_000);
 }
@@ -96,30 +106,46 @@ export function followDms(tenant: string, me: string) {
 export function unfollowDms() {
   stops.forEach((stop) => stop()); stops = [];
   window.clearInterval(timer);
-  typingTimers.forEach((id) => window.clearTimeout(id)); typingTimers.clear();
+  typingTimers.forEach((id) => window.clearTimeout(id)); typingTimers.clear(); lastTyped.clear();
   Object.assign(dms, { tenant: '', me: '', threads: [], people: [], unread: 0, queues: [], typing: {}, expanded: '', reading: [], online: [], listOpen: false, windows: [] });
 }
 
-// Typing. A signal shows "typing…" for TYPING_MS; the sender repeats it at most every TYPING_EVERY_MS while typing.
-// Live updates only (server/messages.ts): without them nobody sees it, so nothing is sent.
-const TYPING_MS = 6000;
-const TYPING_EVERY_MS = 3000;
+// Typing. A signal shows "typing…" for TYPING_MS; the sender repeats it at most every TYPING_EVERY_MS while typing
+// and sends "stopped" when the box is emptied without sending or the chat closes. Live updates only
+// (server/messages.ts): without them nobody would see it, so nothing is sent. Helpers and timings: web/typing.ts.
 const typingTimers = new Map<string, number>();
-function typingFrom(slug: string) {
-  dms.typing[slug] = Date.now() + TYPING_MS;
+function typingFrom(slug: string, id: string) {
+  dms.typing[slug] = { id, until: Date.now() + TYPING_MS };
   window.clearTimeout(typingTimers.get(slug));
-  typingTimers.set(slug, window.setTimeout(() => { delete dms.typing[slug]; typingTimers.delete(slug); }, TYPING_MS));
+  typingTimers.set(slug, window.setTimeout(() => clearTyping(slug), TYPING_MS));
 }
-// Reactive: the entry is removed when its time is up (typingFrom above) or their message arrives (received).
+function clearTyping(slug: string) {
+  delete dms.typing[slug];
+  window.clearTimeout(typingTimers.get(slug));
+  typingTimers.delete(slug);
+}
+// Reactive: the entry is removed when its time is up, they send or stop, or they leave.
 export const isTyping = (slug: string | null | undefined) => !!slug && slug in dms.typing;
 const lastTyped = new Map<string, number>();
+const signal = (slug: string, body: object) => {
+  void api(`/api/tenants/${dms.tenant}/messages/${slug}/typing`, 'POST', body).catch(() => { /* A missed signal is harmless. */ });
+};
 export function sendTyping(slug: string) {
   if (!dms.tenant || !isLive()) return;
   const now = Date.now();
-  if (now - (lastTyped.get(slug) ?? 0) < TYPING_EVERY_MS) return;
+  if (!shouldSignal(lastTyped.get(slug), now)) return;
   lastTyped.set(slug, now);
-  void api(`/api/tenants/${dms.tenant}/messages/${slug}/typing`, 'POST', {}).catch(() => { /* A missed signal is harmless. */ });
+  signal(slug, {});
 }
+// The box was emptied or the chat closed: clear "typing…" on the other side now, if it may still be showing.
+export function stopTyping(slug: string) {
+  const last = lastTyped.get(slug);
+  lastTyped.delete(slug);
+  if (!dms.tenant || !isLive() || !shouldSignalStop(last, Date.now())) return;
+  signal(slug, { stopped: true });
+}
+// A message was sent: the other side clears "typing…" when it arrives, so no "stopped" signal is needed.
+export function typingSent(slug: string) { lastTyped.delete(slug); }
 
 // After a chat was read: clear its unread count locally (the server already marked it).
 export function markOpenRead(slug: string) {

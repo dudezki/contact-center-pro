@@ -1,9 +1,10 @@
 // Pure UI logic behind the campaign header, the Team tab, chat threads and the shared composer
-// (web/staffing.ts, web/chat-groups.ts). Run with: node --test tests/ui-logic.test.ts
+// (web/staffing.ts, web/chat-groups.ts, web/typing.ts). Run with: node --test tests/ui-logic.test.ts
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { stackOverflow, staffCrew, staffLine, coveredBy, staffingChanged, type StaffTeam } from '../web/staffing.ts';
 import { canSendText, clock, dayLabel, groupMessages, receipt } from '../web/chat-groups.ts';
+import { shouldSignal, shouldSignalStop, typersWhoLeft, typingLabel, TYPING_EVERY_MS, TYPING_MS } from '../web/typing.ts';
 
 test('stack shows at most three and counts the rest as +N', () => {
   const names = ['a', 'b', 'c', 'd', 'e'];
@@ -99,4 +100,31 @@ test('queue clock formats waits', () => {
   assert.equal(clock(605), '10:05');
   assert.equal(clock(3723), '1:02:03');
   assert.equal(clock(-5), '0:00');
+});
+
+test('typing label names one or two people, then says several', () => {
+  assert.equal(typingLabel([]), '');
+  assert.equal(typingLabel(['  ']), '');
+  assert.equal(typingLabel(['Ana Cruz']), 'Ana Cruz is typing…');
+  assert.equal(typingLabel(['Ana Cruz', 'Ana Cruz']), 'Ana Cruz is typing…');
+  assert.equal(typingLabel(['Ana Cruz', 'Leo Tan']), 'Ana Cruz and Leo Tan are typing…');
+  assert.equal(typingLabel(['Ana Cruz', 'Leo Tan', 'Maya Reyes']), 'Several people are typing…');
+});
+
+test('typing signals are throttled while typing, and "stopped" is sent only while it may still show', () => {
+  assert.ok(TYPING_EVERY_MS < TYPING_MS, 'a repeated signal arrives before the last one expires');
+  assert.equal(shouldSignal(undefined, 1000), true);
+  assert.equal(shouldSignal(1000, 1000 + TYPING_EVERY_MS - 1), false);
+  assert.equal(shouldSignal(1000, 1000 + TYPING_EVERY_MS), true);
+  assert.equal(shouldSignalStop(undefined, 1000), false, 'nothing was sent, nothing to stop');
+  assert.equal(shouldSignalStop(1000, 1000 + TYPING_MS - 1), true);
+  assert.equal(shouldSignalStop(1000, 1000 + TYPING_MS), false, 'already expired on the other side');
+});
+
+test('typing clears for people who left', () => {
+  const typers = { 'ana-cruz': { id: 'a', until: 9 }, 'leo-tan': { id: 'l', until: 9 } };
+  assert.deepEqual(typersWhoLeft(typers, ['a', 'l', 'x']), []);
+  assert.deepEqual(typersWhoLeft(typers, ['a']), ['leo-tan']);
+  assert.deepEqual(typersWhoLeft(typers, []).sort(), ['ana-cruz', 'leo-tan']);
+  assert.deepEqual(typersWhoLeft({}, []), []);
 });

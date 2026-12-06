@@ -31,7 +31,7 @@ You can also turn on **Revocable tokens** for the key in Ably. The server then r
 | --- | --- | --- |
 | `t:<tenant>:all` | Every member | `context` (role, plan, members or settings changed), `campaigns`, `conversations` |
 | `t:<tenant>:floor` | Roles that see the whole call floor (calls permission, not agents) | `floor`, the full floor snapshot |
-| `t:<tenant>:u:<user>` | That member only | `notification`, `read`, `exports`, `floor` (an agent's own view), `dm`, `dm-read` |
+| `t:<tenant>:u:<user>` | That member only | `notification`, `read`, `exports`, `floor` (an agent's own view), `dm`, `dm-read`, `dm-typing` |
 | `t:<tenant>:call:<call>` | The person barged into that call | `barge`, the call and its transcript |
 | `t:<tenant>:pulse` | Call viewers, demo only | Presence (see below) |
 
@@ -104,6 +104,7 @@ The **Messages** page in the sidebar lets any active member chat one-to-one with
 **Live updates**
 - A new message is pushed as `dm` to both people's own channels, naming the other person, so open chats, inboxes and the sidebar's unread count update.
 - Reading a chat sends `dm-read` to both people. The sender's last message then shows "Seen".
-- Without live updates, an open chat is re-read every 5 seconds and the inbox every 30 seconds.
+- While someone types, `POST /api/tenants/:id/messages/:member-slug/typing` (at most every 3 seconds, or `{ stopped: true }`) sends `dm-typing` to the other person's own channel only. It is never stored. See docs/16-chat-windows.md, "Typing indicator".
+- Without live updates, an open chat is re-read every 5 seconds and the inbox every 30 seconds. There is no typing indicator.
 
 The page address uses the other member's slug, for example `/workspaces/:id/messages/ana-cruz`. That slug is a name, not an access check.

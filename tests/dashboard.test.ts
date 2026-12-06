@@ -1515,6 +1515,17 @@ test('direct messages: only the two people read them, pushed live to both', asyn
   assert.equal(after.unread, managerNotes.unread - 1);
   assert.ok(await published((channel, name, data) => channel === `t:${northstar.id}:u:${managerId}` && name === 'read' && data.unread === after.unread));
   assert.equal((await call(N + '/messages', manager)).data.threads.find((item: { person: { slug: string } }) => item.person.slug === 'ns-agent').unread, 0);
+  // Typing: a live signal to the other person's own channel only, never stored; "stopped" clears it. Only members of
+  // the workspace can send it, and never to themselves.
+  assert.deepEqual((await call(N + '/messages/ns-agent/typing', manager, 'POST', {})).data, { ok: true });
+  const typed = await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'dm-typing' && data.from === managerId && !data.stopped);
+  assert.equal(typed?.slug, 'ns-manager');
+  assert.equal((await call(N + '/messages/ns-agent/typing', manager, 'POST', { stopped: true })).status, 200);
+  assert.ok(await published((channel, name, data) => channel === `t:${northstar.id}:u:${agentId}` && name === 'dm-typing' && data.from === managerId && data.stopped === true));
+  assert.equal((await call(N + '/messages/ns-manager/typing', manager, 'POST', {})).status, 404);
+  assert.equal((await call(N + '/messages/ns-agent/typing', atlasOnly, 'POST', {})).status, 404);
+  assert.equal((await call(N + '/messages/ns-agent/typing', manager, 'POST', {}, false)).status, 403);
+  assert.equal((await call(N + '/messages/ns-agent/typing', '', 'POST', {})).status, 401);
   const reply = await call(N + '/messages/ns-agent', manager, 'POST', { body: 'Yes, ping me when it starts.' });
   const thread = (await call(N + '/messages/ns-manager', agent)).data.messages;
   assert.deepEqual(thread.slice(-2).map((item: { body: string }) => item.body), ['Can you join my next call?', 'Yes, ping me when it starts.']);
