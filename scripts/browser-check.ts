@@ -650,10 +650,13 @@ try {
     await chatter.screenshot({ path: process.env.CHECK_CHAT_SHOTS + '/chat-window.png' });
   }
   const box = await chatWindow.boundingBox();
-  assert.ok(box && box.x + box.width <= 1440 - 20 && box.y + box.height >= 899, 'window docked at the bottom right');
+  assert.ok(box && Math.round(1440 - box.x - box.width) >= 20 && Math.round(900 - box.y - box.height) === 20, 'window floats 20px off the bottom right');
   await chatWindow.getByRole('button', { name: 'Minimize', exact: true }).click();
-  assert.equal(await chatWindow.getByLabel('Message Sam Okafor').count(), 0);
-  await chatWindow.getByRole('button', { name: 'Expand chat with Sam Okafor' }).click();
+  await chatWindow.getByLabel('Message Sam Okafor').waitFor({ state: 'detached' });
+  const head = chatWindow.locator('.chat-head');
+  const headBox = await head.boundingBox();
+  assert.ok(headBox && headBox.width === 52 && headBox.height === 52, 'a minimized chat is a 52px round head');
+  await head.click();
   await chatWindow.getByLabel('Message Sam Okafor').waitFor();
   await chatWindow.getByRole('button', { name: 'Close chat with Sam Okafor' }).click();
   await chatter.locator('.chat-window').waitFor({ state: 'detached' });
@@ -665,8 +668,8 @@ try {
   await chatter.getByRole('dialog', { name: 'Chats', exact: true }).getByRole('button', { name: /Sam Okafor/ }).click();
   await chatter.locator('.chat-bubble', { hasText: 'Backlog note 24' }).waitFor();
   await chatter.waitForFunction(() => { const b = document.querySelector('.chat-window-body')!; return b.scrollHeight - b.scrollTop - b.clientHeight < 2; });
-  const pinned = await chatter.evaluate(() => [document.querySelector('.chat-compose')!.getBoundingClientRect().bottom, innerHeight]);
-  assert.equal(Math.round(pinned[0]!), pinned[1], 'composer sits at the bottom of the window');
+  const pinned = await chatter.evaluate(() => [document.querySelector('.chat-compose')!.getBoundingClientRect().bottom, document.querySelector('.chat-window')!.getBoundingClientRect().bottom - 1]);
+  assert.ok(Math.abs(pinned[0]! - pinned[1]!) < 1, 'composer sits at the bottom of the window');
   await chatter.getByRole('button', { name: 'Close chat with Sam Okafor' }).click();
   // The full-page view still works for direct links.
   await chatter.goto(chatter.url().replace(/\/command$/, '/messages/ns-agent'));
@@ -684,7 +687,7 @@ try {
   await reader.getByRole('dialog', { name: 'Chats', exact: true }).getByRole('button', { name: /Nate Mercer.*unread/ }).click();
   const phoneWindow = reader.getByRole('region', { name: 'Nate Mercer' });
   await phoneWindow.locator('.chat-bubble', { hasText: 'Can you take the 3pm callback?' }).waitFor();
-  const phoneBox = await phoneWindow.boundingBox();
+  const phoneBox = await phoneWindow.locator('.chat-panel').boundingBox();
   assert.ok(phoneBox && phoneBox.width === 390 && phoneBox.height >= 840, 'chat fills the phone screen');
   // The page behind a full-screen chat does not scroll.
   assert.equal(await reader.evaluate(() => document.documentElement.classList.contains('sheet-lock')), true);

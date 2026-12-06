@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // One chat window (the popup): a header with the person (presence dot, role and status, or "typing…" in green) and
 // its window actions (expand into the two-pane view, minimize, close), the thread (web/ChatThread.vue) and the
-// composer (web/ChatComposer.vue). Click the name to minimize or expand; minimized, only the header shows, with the
-// unread count. On a phone an expanded window fills the screen.
+// composer (web/ChatComposer.vue). It uses the same shell as the Assistant's floating chat (web/AssistantDock.vue).
+// Click the name to minimize; minimized, the window becomes a round chat head (avatar, presence, unread badge) in the
+// row beside the Assistant button, and a click opens it again. On a phone an expanded window fills the screen.
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import ChatComposer from './ChatComposer.vue';
 import ChatThread from './ChatThread.vue';
@@ -40,8 +41,12 @@ async function send(share?: string) {
   const sent = await post(share ? { queueId: share } : undefined);
   if (sent || problem.value) input.value?.focus();
 }
-async function toggle() {
-  props.item.minimized = !props.item.minimized;
+// Focus moves once the swap animation has put the new element in place (mode out-in mounts it after the old one leaves).
+let focusNext = false;
+function toggle() { props.item.minimized = !props.item.minimized; focusNext = true; }
+async function settled() {
+  if (!focusNext) return;
+  focusNext = false;
   await nextTick();
   if (!props.item.minimized) { await scrollDown(); input.value?.focus({ preventScroll: true }); }
   else bar.value?.focus();
@@ -54,22 +59,31 @@ onMounted(() => { if (!props.item.minimized) input.value?.focus({ preventScroll:
 
 <template>
   <section class="chat-window" :class="{ minimized: item.minimized }" :aria-labelledby="titleId" @keydown.esc.prevent.stop="item.minimized ? close() : toggle()">
+    <!-- Same behaviour and motion as the Assistant's floating chat: the window and its round head swap with the "dock"
+         transition (scale and fade from the bottom right), focus follows to the head or the composer. -->
+    <Transition name="dock" mode="out-in" @after-enter="settled">
+    <div v-if="item.minimized" key="head" class="chat-head-wrap">
+      <span :id="titleId" class="sr-only">{{ name }}</span>
+      <button ref="bar" type="button" class="chat-head" aria-expanded="false" :aria-label="'Expand chat with ' + name + (unread ? `, ${unread} unread` : '')" :data-tip="name" @click="toggle">
+        <span class="avatar chat-avatar" :class="'tone-' + tone(name)" aria-hidden="true">{{ initials(name) }}</span>
+        <i v-if="online" class="presence" aria-hidden="true"></i>
+        <span v-if="unread" class="chat-badge" aria-hidden="true">{{ unread > 99 ? '99+' : unread }}</span>
+      </button>
+      <button type="button" class="chat-head-close" :aria-label="'Close chat with ' + name" @click="close"><Icon name="close" /></button>
+    </div>
+    <div v-else key="open" class="chat-panel">
     <header class="chat-window-head">
-      <button ref="bar" type="button" class="chat-window-bar" :aria-expanded="!item.minimized" :aria-label="(item.minimized ? 'Expand chat with ' : 'Minimize chat with ') + name + (unread ? `, ${unread} unread` : '')" @click="toggle">
+      <button ref="bar" type="button" class="chat-window-bar" aria-expanded="true" :aria-label="'Minimize chat with ' + name" @click="toggle">
         <span class="avatar chat-avatar" :class="'tone-' + tone(name)" aria-hidden="true">{{ initials(name) }}<i v-if="online" class="presence"></i></span>
-        <span class="chat-window-who">
-          <span :id="titleId" class="chat-window-name">{{ name }}</span>
-          <span v-if="status && !item.minimized" class="chat-window-status" :class="{ typing }">{{ status }}</span>
-        </span>
-        <span v-if="item.minimized && unread" class="dm-unread" aria-hidden="true">{{ unread > 99 ? '99+' : unread }}</span>
+        <span :id="titleId" class="chat-window-name">{{ name }}</span>
+        <span v-if="status" class="chat-window-status" :class="{ typing }">{{ status }}</span>
       </button>
       <div class="chat-window-actions">
-        <button v-if="!item.minimized" type="button" class="icon-button chat-icon-action hide-phone" :aria-label="'Expand chat with ' + name" data-tip="Expand" @click="expandChat(item.slug)"><Icon name="expand" /></button>
-        <button v-if="!item.minimized" type="button" class="icon-button chat-icon-action" aria-label="Minimize" data-tip="Minimize" @click="toggle"><Icon name="minus" /></button>
+        <button type="button" class="icon-button chat-icon-action hide-phone" :aria-label="'Expand chat with ' + name" data-tip="Expand" @click="expandChat(item.slug)"><Icon name="expand" /></button>
+        <button type="button" class="icon-button chat-icon-action" aria-label="Minimize" data-tip="Minimize" @click="toggle"><Icon name="minus" /></button>
         <button type="button" class="icon-button chat-icon-action" :aria-label="'Close chat with ' + name" data-tip="Close" @click="close"><Icon name="close" /></button>
       </div>
     </header>
-    <template v-if="!item.minimized">
       <div ref="log" class="chat-window-body">
         <ChatThread v-if="chat?.messages.length || typing" :messages="chat?.messages ?? []" :me="dms.me" :other-name="name" :typing="typing"
           :label="'Chat with ' + name" :queue-url="queueUrl" @navigate="(url) => emit('navigate', url)" />
@@ -83,6 +97,7 @@ onMounted(() => { if (!props.item.minimized) input.value?.focus({ preventScroll:
       <div v-if="chat?.person.active" class="chat-compose">
         <ChatComposer ref="input" v-model="draft" :id="'chat-input-' + item.slug" :slug="item.slug" :name="name" :sending="sending" @send="send()" @share="send" />
       </div>
-    </template>
+    </div>
+    </Transition>
   </section>
 </template>

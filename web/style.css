@@ -2079,29 +2079,56 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .chat-avatar { position: relative; width: 36px; height: 36px; font-size: 13px; color: #fff; }
 .chat-avatar.tone-0 { background: #234567; } .chat-avatar.tone-1 { background: #7a3f2b; } .chat-avatar.tone-2 { background: #2f6650; } .chat-avatar.tone-3 { background: #574878; }
 .chat-avatar.large { width: 52px; height: 52px; font-size: 18px; }
-.chat-window-head .chat-avatar { width: 30px; height: 30px; font-size: 11.5px; }
 .presence { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; background: var(--pine); border: 2px solid var(--surface); }
+.chat-pop-move { transition: transform .2s cubic-bezier(.2,.8,.2,1); }
 .chat-sheet-enter-active, .chat-pop-enter-active { transition: opacity .16s ease-out, transform .16s ease-out; }
 .chat-sheet-leave-active, .chat-pop-leave-active { transition: opacity .1s ease-in; }
 .chat-sheet-enter-from { opacity: 0; transform: translateY(-6px); }
 .chat-pop-enter-from { opacity: 0; transform: translateY(12px); }
 .chat-sheet-leave-to, .chat-pop-leave-to { opacity: 0; }
 
-.chat-windows { position: fixed; right: 20px; bottom: 0; z-index: 29; display: flex; align-items: flex-end; gap: 12px; pointer-events: none; }
+.chat-windows { position: fixed; right: 20px; bottom: 20px; z-index: 29; display: flex; align-items: flex-end; gap: 12px; pointer-events: none; }
 .chat-windows.dock-icon { right: 84px; }
 .chat-windows.dock-open { right: 412px; }
-.chat-window { pointer-events: auto; display: flex; flex-direction: column; width: 328px; height: min(460px, calc(100dvh - 90px)); background: var(--surface); border: 1px solid var(--line); border-bottom: 0;
-  border-radius: 14px 14px 0 0; box-shadow: 0 -2px 4px rgba(22,24,27,.04), 0 12px 40px rgba(22,24,27,.2); }
-.chat-window.minimized { width: 240px; height: auto; }
-.chat-window-head { flex: none; display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 6px; border-bottom: 1px solid var(--line); }
-.chat-window.minimized .chat-window-head { border-bottom: 0; }
-.chat-window-bar { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; padding: 3px 6px; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.chat-window-bar:hover { background: var(--hover); }
+/* Same shell as the Assistant's floating chat (.cc-float): 380x540, radius 16, full border and shadow, 48px head. */
+.chat-window { pointer-events: auto; position: relative; }
+.chat-panel { display: flex; flex-direction: column; width: 380px; height: min(540px, calc(100dvh - 100px)); overflow: hidden; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 20px 60px rgba(22,24,27,.22); }
+.chat-window-head { flex: none; display: flex; align-items: center; gap: 4px; min-height: 48px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); }
+.chat-window-bar { display: flex; align-items: center; justify-content: flex-start; gap: 8px; flex: 1; min-width: 0; margin: -4px 0 -4px -6px; padding: 4px 6px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.chat-window-bar:hover { background: var(--sunk); }
 .chat-window-bar:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.chat-window-head .chat-avatar { width: 24px; height: 24px; font-size: 9.5px; }
+.chat-window-head .presence { width: 9px; height: 9px; border-width: 1.5px; }
 .chat-window-who { display: grid; flex: 1; min-width: 0; }
-.chat-window-name { font-size: 13.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-window-status { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-window-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
+.chat-window-name { font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-window-bar .chat-window-name { flex: none; max-width: 60%; }
+.chat-window-status { min-width: 0; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-window-status.typing { color: var(--call); font-weight: 500; }
+.chat-window-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.chat-window-actions .chat-icon-action { width: 30px; height: 30px; min-height: 30px; border-radius: 8px; background: none; color: var(--muted); }
+.chat-window-actions .chat-icon-action:hover { background: var(--sunk); color: var(--ink); }
+.chat-window-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px; }
+/* Minimized: a 52px round chat head on the Assistant button's baseline, with presence (bottom right) and the unread badge (top right). */
+.chat-head-wrap { position: relative; width: 52px; height: 52px; }
+.chat-head { position: relative; display: grid; place-items: center; width: 52px; height: 52px; padding: 0; border: 0; border-radius: 50%; background: var(--surface); cursor: pointer;
+  box-shadow: 0 8px 24px rgba(22,24,27,.16); }
+.chat-head .chat-avatar { width: 46px; height: 46px; font-size: 16px; }
+.chat-head .presence { right: 1px; bottom: 1px; width: 12px; height: 12px; }
+.chat-head:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.chat-head::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); padding: 4px 8px; border-radius: 6px; background: var(--ink);
+  color: var(--on-ink); font-size: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .12s; }
+.chat-head:hover::after, .chat-head:focus-visible::after { opacity: 1; }
+.chat-badge { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--signal); color: var(--on-signal);
+  box-shadow: 0 0 0 2px var(--surface); font-size: 11px; font-weight: 700; line-height: 20px; text-align: center; }
+/* Close sits on the top-left edge and shows on hover or keyboard focus, so the head stays a clean circle. */
+.chat-head-close { position: absolute; top: -4px; left: -4px; display: grid; place-items: center; width: 20px; height: 20px; min-height: 20px; padding: 0; border: 1px solid var(--line);
+  border-radius: 50%; background: var(--surface); color: var(--muted); box-shadow: 0 2px 6px rgba(22,24,27,.12); opacity: 0; transition: opacity .12s; }
+.chat-head-close .icon { width: 11px; height: 11px; }
+.chat-head-close:hover { color: var(--ink); }
+.chat-head-wrap:hover .chat-head-close, .chat-head-close:focus-visible { opacity: 1; }
+@media (hover: none) { .chat-head-close { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .chat-head::after, .chat-head-close { transition: none; } }
 .chat-window-body .skeleton { margin: 0; }
 .chat-log { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .chat-log li { display: grid; justify-items: start; gap: 3px; max-width: 82%; }
@@ -2115,21 +2142,21 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .chat-hello { display: grid; justify-items: center; gap: 10px; padding: 32px 12px; text-align: center; color: var(--muted); font-size: 13px; }
 .chat-hello p { margin: 0; max-width: 28ch; }
 .chat-window-alert { margin: 0 10px 8px; }
-.chat-compose { flex: none; display: flex; align-items: flex-end; gap: 6px; padding: 8px 10px 10px; border-top: 1px solid var(--line); }
+.chat-compose { flex: none; display: flex; align-items: flex-end; gap: 6px; padding: 0 10px 10px; }
 .presence, .chat-avatar { flex: none; }
 @media (max-width: 640px) {
   /* Full-screen sheets follow the visible viewport (web/chat.ts usePhoneSheet), so the keyboard never hides the composer. */
   :root.sheet-lock, :root.sheet-lock body { overflow: hidden; overscroll-behavior: none; }
   .chat-list { top: var(--sheet-top, 0px); bottom: auto; width: 100vw; height: var(--sheet-height, 100dvh); border: 0; box-shadow: none; padding-bottom: env(safe-area-inset-bottom); }
   .chat-drawer-backdrop { display: none; }
-  .chat-windows, .chat-windows.dock-icon, .chat-windows.dock-open { left: 0; right: 0; display: block; }
-  .chat-window { position: fixed; inset: var(--sheet-top, 0px) 0 auto 0; z-index: 45; width: auto; height: var(--sheet-height, 100dvh); border: 0; border-radius: 0; padding-bottom: env(safe-area-inset-bottom); }
+  .chat-windows, .chat-windows.dock-icon, .chat-windows.dock-open { left: auto; right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); }
+  .chat-windows.dock-icon, .chat-windows.dock-open { right: 80px; }
+  .chat-panel { position: fixed; inset: var(--sheet-top, 0px) 0 auto 0; z-index: 45; width: auto; height: var(--sheet-height, 100dvh); border: 0; border-radius: 0; box-shadow: none; padding-bottom: env(safe-area-inset-bottom); }
   .chat-window-head { flex: none; }
-  .chat-window.minimized { inset: auto auto max(16px, env(safe-area-inset-bottom)) 12px; z-index: 29; width: min(300px, calc(100vw - 100px)); height: auto; padding: 0; border: 1px solid var(--line); border-radius: 14px; }
   .chat-window .hide-phone { display: none; }
   .chat-card, .chat-section { padding-inline: 16px; }
 }
-@media (prefers-reduced-motion: reduce) { .chat-sheet-enter-from, .chat-pop-enter-from { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .chat-sheet-enter-from, .chat-pop-enter-from { transform: none; } .chat-pop-move { transition: none; } }
 
 /* Telephony (web/Telephony.vue) */
 .side-panel-foot { flex-wrap: wrap; }
@@ -3339,15 +3366,6 @@ a.mp-link:hover { text-decoration: underline; }
 /* Chat popup (web/ChatWindow.vue), per the redesign: a roomier window, a 36px avatar, "typing…" in green, window
    actions as evenly spaced 30px icon buttons, and the card composer. */
 /* Desktop only: on phones the open window is a full-screen sheet (the max-width: 640px rule above). */
-@media (min-width: 641px) { .chat-window:not(.minimized) { width: 360px; height: min(580px, calc(100dvh - 90px)); } }
-.chat-window-head { gap: 6px; padding: 10px 10px 10px 8px; }
-.chat-window:not(.minimized) .chat-window-head .chat-avatar { width: 36px; height: 36px; font-size: 12.5px; }
-.chat-window:not(.minimized) .chat-window-name { font-size: 15px; }
-.chat-window-status.typing { color: var(--call); font-weight: 500; }
-.chat-window-actions { display: flex; align-items: center; gap: 4px; flex: none; }
-.chat-window-actions .chat-icon-action { width: 30px; height: 30px; min-height: 30px; border-radius: 8px; }
-.chat-window-body { padding: 14px 14px 10px; }
-.chat-compose { padding: 8px 12px 12px; border-top: 0; }
 .chat-composer { position: relative; flex: 1; min-width: 0; }
 .chat-share-menu { position: absolute; z-index: 5; left: 0; bottom: calc(100% + 6px); display: grid; gap: 2px; min-width: 200px; padding: 8px 6px 6px; border: 1px solid var(--line);
   border-radius: var(--radius-pop); background: var(--surface); box-shadow: var(--shadow-pop); }
