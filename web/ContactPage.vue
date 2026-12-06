@@ -69,10 +69,6 @@ const aboutFields = computed<FieldDef[]>(() => {
   if (!person) return [];
   const manage = data.value!.canManage;
   const fields: FieldDef[] = [
-    // The primary company, picked from the workspace's companies; a new name adds the company (docs/24-companies.md).
-    { field: 'company', key: 'company', label: 'Company', raw: person.company, display: person.company ?? empty.value, input: 'select', clearable: true,
-      options: data.value!.companyOptions.map((item) => ({ value: item.name, label: item.name })),
-      create: { noun: 'company', max: 120, add: async (name) => name } },
     textField('title', 'title', 'Job title', person.title),
     { field: 'segment', key: 'segment', label: 'Segment', raw: person.segment, display: segmentLabels[person.segment], input: 'select', options: segmentOptions,
       format: (value) => segmentLabels[value as keyof typeof segmentLabels] ?? value },
@@ -80,7 +76,7 @@ const aboutFields = computed<FieldDef[]>(() => {
       input: 'select', options: callingOptions, format: (value) => value === 'true' ? 'Do not call' : 'Callable' },
   ];
   // Enriched fields show when they hold a value, or always for managers so they can fill them in. Industry, size and
-  // website belong to the company now, on its own page.
+  // website belong to the company now, on its own page. Companies are associated in the rail, not edited here.
   if (manage || person.location) fields.push(textField('location', 'location', 'Location', person.location));
   if (manage || person.linkedinUrl) fields.push(textField('linkedin_url', 'linkedinUrl', 'LinkedIn', person.linkedinUrl, { input: 'url', max: 200,
     placeholder: 'https://www.linkedin.com/in/name', href: person.linkedinUrl ?? undefined,
@@ -112,6 +108,46 @@ function toggleChanges(name: string) {
   if (!next.delete(name)) next.add(name);
   expanded.value = next;
 }
+
+// Companies card: the contact's companies, primary first, three at a time with "View more" for the rest.
+// Managers associate another company (an existing one, or a new one by name), make one primary or remove one,
+// through the company endpoints (docs/24-companies.md); the server checks crm_manage on each.
+const companyPreview = 3;
+const allCompanies = ref(false);
+const shownCompanies = computed(() => allCompanies.value ? data.value?.companies ?? [] : (data.value?.companies ?? []).slice(0, companyPreview));
+const companyChoices = computed<SelectOption[]>(() => {
+  const linked = new Set(data.value?.companies.map((item) => item.id));
+  return (data.value?.companyOptions ?? []).filter((item) => !linked.has(item.id)).map((item) => ({ value: item.id, label: item.name, icon: 'companies' }));
+});
+const associating = ref(false);
+const newCompany = ref(false);
+const companyPick = ref('');
+const companyDraft = ref('');
+function startAssociating(on: boolean) { associating.value = on; newCompany.value = !companyChoices.value.length; companyPick.value = ''; companyDraft.value = ''; }
+const companyLinks = (id: string) => `${base()}/companies/${id}/contacts`;
+const associate = () => act(async () => {
+  const person = data.value!.person;
+  let id = companyPick.value, name = data.value!.companyOptions.find((item) => item.id === id)?.name ?? '';
+  if (newCompany.value) {
+    const typed = companyDraft.value.trim().replace(/\s+/g, ' ');
+    // A name the workspace already has, in any case, is that company; otherwise it is added first.
+    const known = data.value!.companyOptions.find((item) => item.name.toLowerCase() === typed.toLowerCase());
+    if (known) { id = known.id; name = known.name; }
+    else { const created = await api<{ id: string; name: string }>(`${base()}/companies`, 'POST', { name: typed }); id = created.id; name = created.name; }
+  }
+  const result = await api<{ primary: boolean }>(companyLinks(id), 'POST', { personId: person.id });
+  associating.value = false;
+  return `${person.name} associated with ${name}${result.primary ? ' as their primary company' : ''}.`;
+});
+const canAssociate = computed(() => newCompany.value ? !!companyDraft.value.trim() : !!companyPick.value);
+const makePrimary = (item: ContactProfile['companies'][number]) => act(async () => {
+  await api(companyLinks(item.id), 'POST', { personId: data.value!.person.id, primary: true });
+  return `${item.name} is now ${data.value!.person.name}’s primary company.`;
+});
+const dissociate = (item: ContactProfile['companies'][number]) => act(async () => {
+  await api(companyLinks(item.id), 'DELETE', { personId: data.value!.person.id });
+  return `${data.value!.person.name} removed from ${item.name}.`;
+});
 
 // The rail has no action buttons of its own: Make lead sits in the Leads card and Enrich in the integration cards.
 const canMakeLead = computed(() => !!data.value?.canManage && !data.value.person.doNotCall && !data.value.leads.some((lead) => openLead(lead.status)));
@@ -184,7 +220,7 @@ function noteKey(event: KeyboardEvent) {
 }
 
 onMounted(load);
-watch(() => props.slug, () => { draft.value = ''; filter.value = 'all'; expanded.value = new Set(); void load(); });
+watch(() => props.slug, () => { draft.value = ''; filter.value = 'all'; expanded.value = new Set(); allCompanies.value = false; associating.value = false; void load(); });
 onBeforeUnmount(() => controller.abort());
 </script>
 
@@ -267,13 +303,32 @@ onBeforeUnmount(() => controller.abort());
           <h3 id="related-companies">Companies</h3><span class="rail-count">{{ data.companies.length }}</span>
         </header>
         <ul v-if="data.companies.length" class="rail-rows">
-          <li v-for="item in data.companies" :key="item.id">
+          <li v-for="item in shownCompanies" :key="item.id">
             <div><a :href="page('companies', item.slug)" :title="item.name" @click.prevent="emit('navigate', page('companies', item.slug))">{{ item.name }}</a>
               <span v-if="item.industry || item.companySize" class="meta"><span v-if="item.industry">{{ item.industry }}</span><span v-if="item.companySize">{{ item.companySize }} employees</span></span></div>
             <span v-if="item.primary" class="rail-chip" title="Shown as this contact’s company in lists and leads">Primary</span>
+            <span v-if="data.canManage" class="rail-actions">
+              <button v-if="!item.primary" class="view-button" type="button" :disabled="busy" :aria-label="'Make ' + item.name + ' the primary company'" data-tip="Make primary" @click="makePrimary(item)"><Icon name="check" /></button>
+              <button class="view-button" type="button" :disabled="busy" :aria-label="'Remove the association with ' + item.name" data-tip="Remove" @click="dissociate(item)"><Icon name="close" /></button>
+            </span>
           </li>
         </ul>
-        <p v-else class="rail-empty">{{ data.canManage ? 'No company yet. Set one in About.' : 'No company yet.' }}</p>
+        <p v-else class="rail-empty">No company associated yet.</p>
+        <form v-if="associating" class="rail-associate" @submit.prevent="associate">
+          <UiSelect v-if="!newCompany" v-model="companyPick" label="Company" placeholder="Choose a company…" :options="companyChoices" />
+          <input v-else v-model="companyDraft" type="text" maxlength="120" placeholder="New company name" aria-label="New company name" autocomplete="off">
+          <div class="rail-associate-foot">
+            <button v-if="companyChoices.length" class="link-button" type="button" @click="newCompany = !newCompany; companyPick = ''; companyDraft = ''">{{ newCompany ? 'Choose from the list' : 'Create a new company' }}</button>
+            <button class="ghost small" type="button" :disabled="busy" @click="associating = false">Cancel</button>
+            <button class="primary small" :disabled="busy || !canAssociate">Associate</button>
+          </div>
+        </form>
+        <footer v-if="(data.companies.length > companyPreview || data.canManage) && !associating" class="rail-card-foot">
+          <button v-if="data.companies.length > companyPreview" class="link-button" type="button" :aria-expanded="allCompanies" @click="allCompanies = !allCompanies">
+            {{ allCompanies ? 'Show fewer' : `View more (${data.companies.length - companyPreview})` }} <Icon v-if="!allCompanies" name="arrow" /></button>
+          <span v-else>{{ data.companies.length ? 'Primary shows in lists and leads' : 'Not associated' }}</span>
+          <button v-if="data.canManage" class="ghost small" type="button" @click="startAssociating(true)"><Icon name="plus" />Associate</button>
+        </footer>
       </section>
       <section class="rail-card" aria-labelledby="related-leads">
         <header class="rail-card-head">

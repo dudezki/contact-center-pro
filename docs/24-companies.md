@@ -92,8 +92,11 @@ history as before. `industry`, `companySize` and `website` are no longer contact
     another), **Leads**, **Campaigns** (managers add every callable contact to an outbound campaign they run),
     **Prospect lists** (managers save every contact as a new list), and **Enrichment**, which opens the enrichment
     drawer for the company's contacts.
-- **Contact page.** Company is a pick-list of the workspace's companies, with "Add company"; a Companies card in the
-  rail lists every company the contact belongs to, with the primary one marked. Lead pages link the company.
+- **Contact page.** The company is not one of the contact's basic details. The **Companies** card at the top of the
+  right column lists the contact's companies, primary first, three at a time; "View more" shows the rest in place.
+  Managers press **Associate** to link an existing company or create one by name (`POST companies`, then
+  `POST companies/:id/contacts`), and on each row make it the primary company or remove the association. Lead pages
+  link the company.
 
 ## Enrichment
 
