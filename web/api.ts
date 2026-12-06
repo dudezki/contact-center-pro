@@ -218,17 +218,36 @@ export type EnrichmentRun = {
 };
 export type ContactProfile = {
   canManage: boolean;
-  // The workspace's industries, for people who can edit the contact; empty otherwise.
-  industries: string[];
+  // The contact's companies, primary first (docs/24-companies.md); `person.company` is the primary one's name.
+  companies: { id: string; slug: string; name: string; industry: string | null; companySize: string | null; website: string | null; primary: boolean }[];
+  // Every company in the workspace, for people who can edit the contact; empty otherwise.
+  companyOptions: { id: string; name: string }[];
   person: { id: string; slug: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
     doNotCall: boolean; source: string; owner: string | null; createdAt: string; updatedAt: string;
-    location: string | null; industry: string | null; companySize: string | null; linkedinUrl: string | null; website: string | null; enrichedAt: string | null };
+    location: string | null; linkedinUrl: string | null; enrichedAt: string | null };
   enrichment: { field: EnrichmentField; from: string | null; to: string; source: string; mode: 'native' | 'sandbox' | 'live'; by: string | null; at: string }[];
   leads: { id: string; slug: string; status: LeadStatus; source: string; campaign: string | null; owner: string | null; createdAt: string; updatedAt: string }[];
   campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; campaignStatus: Campaign['status']; status: string; attempts: number; updatedAt: string }[];
   lists: { id: string; name: string }[];
   canNote: boolean;
   activity: ContactActivity[];
+};
+// Companies (server/companies.ts, docs/24-companies.md).
+export type CompanyRow = { id: string; slug: string; name: string; industry: string | null; companySize: string | null; website: string | null;
+  location: string | null; createdAt: string; contacts: number; openLeads: number };
+export type CompanyList = { canManage: boolean; industries: string[]; companies: CompanyRow[] };
+export type CompanyField = 'name' | 'industry' | 'company_size' | 'website' | 'linkedin_url' | 'location';
+export type CompanyProfile = {
+  canManage: boolean; canCampaign: boolean; industries: string[];
+  company: { id: string; slug: string; name: string; industry: string | null; companySize: string | null; website: string | null; linkedinUrl: string | null;
+    location: string | null; createdBy: string | null; createdAt: string; updatedAt: string };
+  contacts: { id: string; slug: string; name: string; title: string | null; email: string | null; doNotCall: boolean; primary: boolean; leadStatus: LeadStatus | null }[];
+  leads: { id: string; slug: string; status: LeadStatus; source: string; name: string; owner: string | null; createdAt: string; updatedAt: string }[];
+  campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; campaignStatus: Campaign['status']; people: number; reached: number; updatedAt: string }[];
+  lists: { id: string; name: string; people: number }[];
+  activity: ContactActivity[];
+  // People who could be linked, for managers: every contact with their primary company's name.
+  people: { id: string; name: string; company: string | null }[];
 };
 export type ContactField = 'full_name' | 'phone' | 'email' | 'company' | 'title' | 'segment' | 'do_not_call' | EnrichmentField;
 export type ContactFieldChange = { field: ContactField; from: string | null; to: string | null; source: 'edit' | 'enrichment'; provider: string | null; by: string | null; at: string };
@@ -240,7 +259,7 @@ export type ContactActivity = {
 export type LeadProfile = {
   canManage: boolean;
   lead: { id: string; slug: string; status: LeadStatus; source: string; ownerId: string | null; owner: string | null; createdAt: string; updatedAt: string; campaign: string | null; campaignSlug: string | null;
-    personSlug: string; name: string; company: string | null; title: string | null; segment: Segment; doNotCall: boolean; phone: string };
+    personSlug: string; name: string; company: string | null; companySlug: string | null; title: string | null; segment: Segment; doNotCall: boolean; phone: string };
   history: { slug: string; status: LeadStatus; source: string; createdAt: string; updatedAt: string }[];
   owners: PersonRef[];
 };
@@ -373,6 +392,14 @@ const messages: Record<string,string> = {
   invalid_industry: 'Enter an industry of up to 80 characters.',
   unknown_industry: 'Choose an industry from the list, or add it first.',
   industry_limit: 'This workspace has 200 industries, the most it can have. Choose one from the list.',
+  invalid_company: 'Enter a company name of up to 120 characters.',
+  company_exists: 'This workspace already has a company with that name.',
+  invalid_company_linkedin: 'Enter a LinkedIn company page, like https://www.linkedin.com/company/name.',
+  invalid_company_size: 'Choose a company size.',
+  invalid_location: 'Enter a location of up to 120 characters.',
+  invalid_company_link: 'Choose whether this is the contact’s primary company.',
+  company_not_found: 'That company no longer exists.',
+  company_link_not_found: 'That contact is no longer linked to this company.',
   invalid_contact: 'Check the contact details and try again.',
   invalid_note: 'Write a note of up to 2,000 characters.',
   invalid_segment: 'Choose a segment.',

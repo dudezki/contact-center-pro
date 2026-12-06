@@ -5,7 +5,7 @@ import { audit, enterControl, enterTenant, reject, type Actor, type Client } fro
 import { context, uuid } from './policy.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
 import { memberNames } from './names.ts';
-import { industryName, listedIndustry } from './industries.ts';
+import { companyName, primaryCompanySql, setPrimaryCompany } from './companies.ts';
 
 const segments = ['consumer', 'small_business', 'enterprise'] as const;
 const openLead = "('new', 'contacted', 'mql', 'qualified')";
@@ -29,7 +29,7 @@ export async function contacts(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'crm');
   const owners = await memberNames(db, tenant);
   await enterTenant(db, tenant);
-  const { rows } = await db.query(`SELECT p.id, p.slug, p.full_name AS name, p.phone, p.email, p.company, p.title, p.segment,
+  const { rows } = await db.query(`SELECT p.id, p.slug, p.full_name AS name, p.phone, p.email, ${primaryCompanySql('p')} AS company, p.title, p.segment,
       p.do_not_call AS "doNotCall", p.source, p.owner_id AS "ownerId", p.created_at AS "createdAt",
       l.status AS "leadStatus",
       (SELECT count(*)::int FROM dashboard.prospect_list_members m WHERE (m.tenant_id, m.person_id) = (p.tenant_id, p.id)) AS lists,
@@ -57,9 +57,12 @@ export async function createContact(db: Client, tenant: string, actor: Actor, bo
   const { rows: [duplicate] } = await db.query(`SELECT 1 FROM dashboard.people
     WHERE tenant_id = $1 AND regexp_replace(phone, '\\D', '', 'g') = regexp_replace($2, '\\D', '', 'g')`, [tenant, phone]);
   if (duplicate) reject(409, 'person_exists');
-  const { rows: [row] } = await db.query(`INSERT INTO dashboard.people (tenant_id, full_name, phone, email, company, title, segment, owner_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-    [tenant, name, phone, email, text(body.company, 120), text(body.title, 120), segment, actor.id]);
+  const company = companyName(body.company);
+  const { rows: [row] } = await db.query(`INSERT INTO dashboard.people (tenant_id, full_name, phone, email, title, segment, owner_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+    [tenant, name, phone, email, text(body.title, 120), segment, actor.id]);
+  // The company named here becomes the contact's primary company, added to the workspace's companies if new.
+  if (company) await setPrimaryCompany(db, tenant, row.id, company, actor.id);
   await enterControl(db);
   await audit(db, actor.id, tenant, 'person.create', correlation, row.id);
   return { id: row.id as string };
@@ -70,29 +73,24 @@ export async function createContact(db: Client, tenant: string, actor: Actor, bo
 // Sending null or '' clears an optional field; name, phone, segment and the calling preference cannot be cleared.
 // Changing the name keeps the slug, so existing links still work. Each field that actually changed is recorded in
 // contact_field_changes with its old and new value, in the same transaction as the update.
-const companySizes = ['1-10', '11-50', '51-200', '201-1000', '1001+'];
 const linkedinPattern = /^https:\/\/([a-z]+\.)?linkedin\.com\/in\/[A-Za-z0-9_%-]+\/?$/;
-const websitePattern = /^https?:\/\/[A-Za-z0-9.-]+\.[A-Za-z]{2,}(\/\S*)?$/;
 const validPhone = (phone: string | null) => !!phone && /^\+?[\d\s().-]{7,30}$/.test(phone) && phone.replace(/\D/g, '').length >= 7;
 const optional = (max: number, pattern?: RegExp, code = 'invalid_contact') => (value: unknown) => {
   const result = text(value, max);
   return !result || !pattern || pattern.test(result) ? result : reject(400, code);
 };
-// Request key → [column, validator]. Column names come from this fixed list, never from the request.
+// Request key → [column, validator]. Column names come from this fixed list, never from the request. The company
+// is not a column: `company` names the contact's primary company (companies.ts). Industry, company size and website
+// belong to the company now and are edited on its page.
 const editable: Record<string, [string, (value: unknown) => unknown]> = {
   name: ['full_name', (value) => text(value, 120) ?? reject(400, 'invalid_name')],
   phone: ['phone', (value) => { const phone = text(value, 30); return validPhone(phone) ? phone : reject(400, 'invalid_phone'); }],
   email: ['email', optional(254, /^[^\s@]+@[^\s@]+$/, 'invalid_email')],
-  company: ['company', optional(120)],
   title: ['title', optional(120)],
   segment: ['segment', (value) => typeof value === 'string' && (segments as readonly string[]).includes(value) ? value : reject(400, 'invalid_segment')],
   doNotCall: ['do_not_call', (value) => typeof value === 'boolean' ? value : reject(400, 'invalid_contact')],
   location: ['location', optional(120)],
-  // Checked against the workspace's industries once inside the tenant, below.
-  industry: ['industry', industryName],
-  companySize: ['company_size', (value) => { const size = text(value, 20); return !size || companySizes.includes(size) ? size : reject(400, 'invalid_contact'); }],
-  linkedinUrl: ['linkedin_url', optional(200, linkedinPattern, 'invalid_linkedin')],
-  website: ['website', optional(200, websitePattern, 'invalid_website')]
+  linkedinUrl: ['linkedin_url', optional(200, linkedinPattern, 'invalid_linkedin')]
 };
 const stored = (value: unknown) => value === null || value === undefined ? null : String(value);
 
@@ -100,15 +98,14 @@ export async function updateContact(db: Client, tenant: string, actor: Actor, id
   await context(db, tenant, actor.id, 'crm_manage');
   const changes: [string, unknown][] = Object.entries(editable).filter(([key]) => key in body)
     .map(([key, [column, check]]) => [column, check(body[key])]);
-  if (!changes.length) reject(400, 'invalid_contact');
+  const companyChange = 'company' in body;
+  const company = companyChange ? companyName(body.company) : null;
+  if (!changes.length && !companyChange) reject(400, 'invalid_contact');
   const phone = changes.find(([column]) => column === 'phone')?.[1] as string | undefined;
   const callable = 'doNotCall' in body;
   await enterTenant(db, tenant);
-  // An industry must be one of the workspace's, stored in the list's spelling.
-  const industry = changes.find(([column]) => column === 'industry');
-  if (industry?.[1]) industry[1] = await listedIndustry(db, tenant, industry[1] as string) ?? reject(400, 'unknown_industry');
   // The values before the change, locked so two edits at once record a consistent history.
-  const { rows: [before] } = await db.query(`SELECT ${changes.map(([column]) => column).join(', ')} FROM dashboard.people
+  const { rows: [before] } = await db.query(`SELECT id${changes.map(([column]) => ', ' + column).join('')} FROM dashboard.people
     WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenant, id]);
   if (!before) reject(404, 'person_not_found');
   if (phone) {
@@ -116,14 +113,20 @@ export async function updateContact(db: Client, tenant: string, actor: Actor, id
       AND regexp_replace(phone, '\\D', '', 'g') = regexp_replace($3, '\\D', '', 'g')`, [tenant, id, phone]);
     if (duplicate) reject(409, 'person_exists');
   }
-  const sets = changes.map(([column], index) => `${column} = $${index + 3}`).join(', ');
-  const { rows: [row] } = await db.query(`UPDATE dashboard.people SET ${sets}, updated_at = now()
+  const sets = changes.map(([column], index) => `${column} = $${index + 3}, `).join('');
+  const { rows: [row] } = await db.query(`UPDATE dashboard.people SET ${sets}updated_at = now()
     WHERE tenant_id = $1 AND id = $2 RETURNING do_not_call AS "doNotCall"`, [tenant, id, ...changes.map(([, value]) => value)]);
-  const changed = changes.filter(([column, value]) => stored(before[column]) !== stored(value));
+  const changed: [string, unknown][] = changes.filter(([column, value]) => stored(before[column]) !== stored(value))
+    .map(([column, value]) => [column, value]);
+  const fromValue = new Map(changed.map(([column]) => [column, stored(before[column])]));
+  if (companyChange) {
+    const moved = await setPrimaryCompany(db, tenant, id, company, actor.id);
+    if (moved.from !== moved.to) { changed.push(['company', moved.to]); fromValue.set('company', moved.from); }
+  }
   if (changed.length) {
     await db.query(`INSERT INTO dashboard.contact_field_changes (tenant_id, person_id, field, old_value, new_value, changed_by, correlation_id)
       SELECT $1, $2, c.field, c.old_value, c.new_value, $3, $4 FROM unnest($5::text[], $6::text[], $7::text[]) AS c(field, old_value, new_value)`,
-      [tenant, id, actor.id, correlation, changed.map(([column]) => column), changed.map(([column]) => stored(before[column])), changed.map(([, value]) => stored(value))]);
+      [tenant, id, actor.id, correlation, changed.map(([column]) => column), changed.map(([column]) => fromValue.get(column) ?? null), changed.map(([, value]) => stored(value))]);
   }
   // Do not call takes effect at once: the person leaves every campaign that has not dialed them yet.
   if (callable && body.doNotCall) {
@@ -132,7 +135,7 @@ export async function updateContact(db: Client, tenant: string, actor: Actor, id
   }
   await enterControl(db);
   if (callable) await audit(db, actor.id, tenant, body.doNotCall ? 'person.do_not_call' : 'person.callable', correlation, id);
-  if (changes.length > (callable ? 1 : 0)) await audit(db, actor.id, tenant, 'person.update', correlation, id);
+  if (changes.length > (callable ? 1 : 0) || companyChange) await audit(db, actor.id, tenant, 'person.update', correlation, id);
   return { id, doNotCall: row.doNotCall as boolean, changed: changed.length };
 }
 
@@ -169,7 +172,7 @@ export async function prospecting(db: Client, tenant: string, actor: Actor) {
     LEFT JOIN dashboard.leads o ON (o.tenant_id, o.person_id) = (p.tenant_id, p.id) AND o.status IN ${openLead}
     WHERE l.tenant_id = $1 GROUP BY l.tenant_id, l.id ORDER BY l.created_at DESC`, [tenant]);
   // Prospects: callable people who have no open lead yet.
-  const { rows: prospects } = await db.query(`SELECT p.id, p.full_name AS name, p.company, p.title, p.segment
+  const { rows: prospects } = await db.query(`SELECT p.id, p.full_name AS name, ${primaryCompanySql('p')} AS company, p.title, p.segment
     FROM dashboard.people p WHERE p.tenant_id = $1 AND NOT p.do_not_call
       AND NOT EXISTS (SELECT FROM dashboard.leads l WHERE (l.tenant_id, l.person_id) = (p.tenant_id, p.id) AND l.status IN ${openLead})
     ORDER BY p.full_name LIMIT 1000`, [tenant]);
@@ -220,7 +223,7 @@ export async function leads(db: Client, tenant: string, actor: Actor) {
   const owners = await memberNames(db, tenant);
   await enterTenant(db, tenant);
   const { rows } = await db.query(`SELECT l.id, l.slug, l.status, l.source, l.created_at AS "createdAt", l.updated_at AS "updatedAt",
-      l.owner_id AS "ownerId", p.id AS "personId", p.slug AS "personSlug", p.full_name AS name, p.company, p.title, p.segment,
+      l.owner_id AS "ownerId", p.id AS "personId", p.slug AS "personSlug", p.full_name AS name, ${primaryCompanySql('p')} AS company, p.title, p.segment,
       ${maskSql('p.phone')} AS phone, c.name AS campaign
     FROM dashboard.leads l
     JOIN dashboard.people p ON (p.tenant_id, p.id) = (l.tenant_id, l.person_id)

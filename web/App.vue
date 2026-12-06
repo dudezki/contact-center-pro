@@ -23,6 +23,8 @@ import { base64, type Clip } from './clips';
 import QuickEdit, { type EditTarget } from './QuickEdit.vue';
 import QuickView from './QuickView.vue';
 import ContactPage from './ContactPage.vue';
+import CompanyPage from './CompanyPage.vue';
+import Companies from './Companies.vue';
 import EnrichPanel from './EnrichPanel.vue';
 import LeadPage from './LeadPage.vue';
 import MemberPage from './MemberPage.vue';
@@ -170,10 +172,10 @@ let provisioningRequest: { payload: string; key: string } | undefined;
 const bootstrapForm = ref({ tenant: '', invitee: '' });
 const invitationToken = ref('');
 const bootstrapId = ref('');
-// The CRM module opens three pages; every other module is one page.
+// The CRM module opens four pages; every other module is one page.
 // The Call dashboard module also opens Call records (the CDR).
-const moduleSections: Record<string, string[]> = { crm: ['contacts', 'prospecting', 'leads'], calls: ['calls', 'call-records'] };
-const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'members', 'general', 'integrations', 'system-logs'];
+const moduleSections: Record<string, string[]> = { crm: ['contacts', 'companies', 'prospecting', 'leads'], calls: ['calls', 'call-records'] };
+const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'companies', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'members', 'general', 'integrations', 'system-logs'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 // Whole days left in a self-serve trial, counting today; null for a workspace that is not on a trial.
 const trialDays = computed(() => current.value?.trialEndsAt
@@ -229,8 +231,8 @@ function readPage(match: RegExpExecArray | null) {
   if (section.value === 'integrations') integrationTab.value = isIntegrationTab(part) ? part : 'assistant';
   return !part || !!itemId.value || (section.value === 'integrations' && isIntegrationTab(part));
 }
-const detailSections = ['directory', 'campaigns', 'contacts', 'leads', 'members', 'messages', 'agents', 'quotes'];
-const profile = computed(() => !!itemId.value && ['contacts', 'leads', 'members', 'agents'].includes(section.value));
+const detailSections = ['directory', 'campaigns', 'contacts', 'companies', 'leads', 'members', 'messages', 'agents', 'quotes'];
+const profile = computed(() => !!itemId.value && ['contacts', 'companies', 'leads', 'members', 'agents'].includes(section.value));
 const crumb = ref('');
 const settingsDrawer = ref(false);
 const detail = ref<CampaignDetail>();
@@ -1428,7 +1430,7 @@ watch(iconRail, (on) => { if (!on) flyout.value = null; });
 // Campaigns sit between CRM and Operations, because a campaign spans both. Its items are sub-pages of the one
 // campaigns section (section/sub-page), so the group shows when the person may open campaigns at all.
 const navGroups = [
-  { key: 'crm', label: 'CRM', icon: 'crm', items: ['contacts', 'prospecting', 'leads'] },
+  { key: 'crm', label: 'CRM', icon: 'crm', items: ['contacts', 'companies', 'prospecting', 'leads'] },
   { key: 'campaigns', label: 'Campaigns', icon: 'campaigns', items: ['campaigns/inbound', 'campaigns/outbound'] },
   { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'call-records', 'quality', 'performance'] },
   { key: 'finance', label: 'Finance', icon: 'finance', items: ['points', 'quotes', 'rules'] },
@@ -1708,7 +1710,7 @@ onBeforeUnmount(() => {
           :mode-label="modeLabels[detail.campaign.direction][detail.campaign.agentMode] + (detail.campaign.aiAgent ? ` · ${detail.campaign.aiAgent}` : '')"
           :dirty="dirty" :back-url="campaignListUrl(detail.campaign.direction)" @navigate="navigate" @drawer="(open) => settingsDrawer = open" @team="openCampaignTab('team')"
           :status-busy="campaignStatusBusy" @status="onDetailStatus" />
-        <div v-else-if="!profile && section !== 'command' && !hrSections.includes(section)" class="page-head">
+        <div v-else-if="!profile && section !== 'command' && section !== 'companies' && !hrSections.includes(section)" class="page-head">
           <div>
             <p v-if="detail" class="back"><a :href="campaignListUrl(detail.campaign.direction)" @click.prevent="navigate(campaignListUrl(detail!.campaign.direction))">← {{ label('campaigns/' + detail.campaign.direction) }} campaigns</a></p>
             <h1>{{ detail ? detail.campaign.name : campaignView ? label('campaigns/' + campaignView) + ' campaigns' : label(section) }}</h1>
@@ -1764,6 +1766,8 @@ onBeforeUnmount(() => {
         <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :first-name="person?.firstName || person?.name || ''" :sections="sections" @navigate="navigate" />
 
         <ContactPage v-else-if="profile && section === 'contacts'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @quick="openQuick" @enrich="openEnrich" @title="(name) => crumb = name" />
+        <CompanyPage v-else-if="profile && section === 'companies'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @quick="openQuick" @enrich="openEnrich" @title="(name) => crumb = name" />
+        <Companies v-else-if="section === 'companies'" :tenant="current.id" @navigate="navigate" />
         <LeadPage v-else-if="profile && section === 'leads'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
         <MemberPage v-else-if="profile && section === 'members'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
 

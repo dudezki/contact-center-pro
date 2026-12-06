@@ -13,6 +13,7 @@ import { audit, enterControl, enterTenant, reject, transaction, type Actor, type
 import { context, uuid } from './policy.ts';
 import { open, seal, secretStorage } from './secrets.ts';
 import { ensureIndustry, industryName } from './industries.ts';
+import { companyName, primaryCompanySql, setPrimaryCompany } from './companies.ts';
 
 export const fields = ['email', 'company', 'title', 'location', 'industry', 'company_size', 'linkedin_url', 'website'] as const;
 type Field = (typeof fields)[number];
@@ -217,8 +218,15 @@ export async function configureSource(db: Client, tenant: string, actor: Actor, 
   return view;
 }
 
-const subjectSql = `SELECT id, slug, full_name AS name, email, company, title, location, industry, company_size, linkedin_url, website
-  FROM dashboard.people WHERE tenant_id = $1 AND id = ANY($2::uuid[]) ORDER BY full_name`;
+// Company, industry, size and website are the contact's primary company's (migration 043, docs/24-companies.md);
+// the rest are the contact's own.
+const subjectSql = `SELECT p.id, p.slug, p.full_name AS name, p.email, c.name AS company, p.title, p.location, c.industry, c.company_size,
+    p.linkedin_url, c.website
+  FROM dashboard.people p
+  LEFT JOIN dashboard.company_contacts k ON (k.tenant_id, k.person_id) = (p.tenant_id, p.id) AND k.is_primary
+  LEFT JOIN dashboard.companies c ON (c.tenant_id, c.id) = (k.tenant_id, k.company_id)
+  WHERE p.tenant_id = $1 AND p.id = ANY($2::uuid[]) ORDER BY p.full_name`;
+const companyFields = new Set<Field>(['industry', 'company_size', 'website']);
 
 // POST enrichment/runs: look the contacts up and store the preview. No transaction is held while an external
 // provider is called; the caller is authorized again before the preview is saved.
@@ -305,17 +313,15 @@ export async function apply(db: Client, tenant: string, actor: Actor, id: string
   const known = new Set(proposals.map((item) => item.person + '|' + item.field));
   if ([...accepted].some((key) => !known.has(key))) reject(400, 'invalid_selection');
   const changed = new Set<string>();
+  const companies = new Set<string>();
   const counts = { applied: 0, kept: 0, stale: 0 };
+  // A contact's company goes first, so its industry, size and website land on the company it was just linked to.
+  proposals.sort((a, b) => Number(b.field === 'company') - Number(a.field === 'company'));
   for (const item of proposals) {
     let decision: 'applied' | 'kept' | 'stale' = 'kept';
     if (accepted.has(item.person + '|' + item.field)) {
-      // An industry is stored in the workspace list's spelling, adding it to the list when the list lacks it.
-      const proposed = item.field === 'industry' ? await ensureIndustry(db, tenant, industryName(item.proposed) ?? item.proposed, actor.id) : item.proposed;
-      // The column name comes from the fixed field list, never from the request.
-      const { rowCount } = await db.query(`UPDATE dashboard.people SET ${item.field} = $3, enriched_at = now(), updated_at = now()
-        WHERE tenant_id = $1 AND id = $2 AND ${item.field} IS NOT DISTINCT FROM $4`, [tenant, item.person, proposed, item.current]);
-      decision = rowCount ? 'applied' : 'stale';
-      if (rowCount) changed.add(item.person);
+      decision = await applyField(db, tenant, actor.id, item, correlation, companies) ? 'applied' : 'stale';
+      if (decision === 'applied') changed.add(item.person);
     }
     counts[decision]++;
     await db.query(`UPDATE dashboard.enrichment_proposals SET decision = $5
@@ -326,7 +332,43 @@ export async function apply(db: Client, tenant: string, actor: Actor, id: string
   await enterControl(db);
   await audit(db, actor.id, tenant, 'enrichment.apply', correlation, id);
   for (const person of changed) await audit(db, actor.id, tenant, 'person.enrich', correlation, person);
+  for (const company of companies) await audit(db, actor.id, tenant, 'company.enrich', correlation, company);
   return { ...counts, people: changed.size };
+}
+
+// Writes one accepted field when the contact (or its primary company) still holds the value the preview saw, and
+// says whether it did. Column names come from the fixed field list, never from the request.
+async function applyField(db: Client, tenant: string, by: string, item: { person: string; field: Field; current: string | null; proposed: string },
+  correlation: string, companies: Set<string>) {
+  if (item.field === 'company') {
+    const { rows: [now] } = await db.query<{ name: string | null }>(`SELECT ${primaryCompanySql('p')} AS name FROM dashboard.people p
+      WHERE tenant_id = $1 AND id = $2`, [tenant, item.person]);
+    if (!now || (now.name ?? null) !== item.current) return false;
+    await setPrimaryCompany(db, tenant, item.person, companyName(item.proposed), by);
+    await db.query('UPDATE dashboard.people SET enriched_at = now(), updated_at = now() WHERE tenant_id = $1 AND id = $2', [tenant, item.person]);
+    return true;
+  }
+  // An industry is stored in the workspace list's spelling, adding it to the list when the list lacks it.
+  const proposed = item.field === 'industry' ? await ensureIndustry(db, tenant, industryName(item.proposed) ?? item.proposed, by) : item.proposed;
+  if (!companyFields.has(item.field)) {
+    const { rowCount } = await db.query(`UPDATE dashboard.people SET ${item.field} = $3, enriched_at = now(), updated_at = now()
+      WHERE tenant_id = $1 AND id = $2 AND ${item.field} IS NOT DISTINCT FROM $4`, [tenant, item.person, proposed, item.current]);
+    return Boolean(rowCount);
+  }
+  // Company details go to the contact's primary company; a contact without one has nowhere to put them. Several
+  // contacts of one company may bring the same value in one run: once the first has set it, the rest count as applied.
+  const { rows: [company] } = await db.query<{ id: string; old: string | null }>(`SELECT c.id, c.${item.field} AS old
+    FROM dashboard.company_contacts k JOIN dashboard.companies c ON (c.tenant_id, c.id) = (k.tenant_id, k.company_id)
+    WHERE k.tenant_id = $1 AND k.person_id = $2 AND k.is_primary FOR UPDATE OF c`, [tenant, item.person]);
+  if (!company || (company.old !== item.current && company.old !== proposed)) return false;
+  if (company.old !== proposed) {
+    await db.query(`UPDATE dashboard.companies SET ${item.field} = $3, enriched_at = now(), updated_at = now() WHERE tenant_id = $1 AND id = $2`,
+      [tenant, company.id, proposed]);
+    await db.query(`INSERT INTO dashboard.company_field_changes (tenant_id, company_id, field, old_value, new_value, changed_by, correlation_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)`, [tenant, company.id, item.field, company.old, proposed, by, correlation]);
+  }
+  companies.add(company.id);
+  return true;
 }
 
 // A contact's applied enrichment, newest first, for the profile page.

@@ -86,7 +86,7 @@ onBeforeUnmount(() => controller.abort());
     <div class="table-wrap bleed"><table v-cards class="inbox">
       <thead><tr><th scope="col">Name</th><th scope="col" class="hide-sm">Phone</th><th scope="col" class="hide-sm">Segment</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
       <tbody><tr :class="{ inactive: data.lead.doNotCall }">
-        <td><span class="subject">{{ data.lead.name }}</span><span class="meta"><span v-if="data.lead.company">{{ data.lead.company }}</span><span v-if="data.lead.title">{{ data.lead.title }}</span></span></td>
+        <td><span class="subject">{{ data.lead.name }}</span><span class="meta"><span v-if="data.lead.company"><a v-if="data.lead.companySlug" :href="`/workspaces/${tenant}/companies/${data.lead.companySlug}`" @click.prevent="emit('navigate', `/workspaces/${tenant}/companies/${data.lead.companySlug}`)">{{ data.lead.company }}</a><template v-else>{{ data.lead.company }}</template></span><span v-if="data.lead.title">{{ data.lead.title }}</span></span></td>
         <td class="mono hide-sm">{{ data.lead.phone }}</td>
         <td class="hide-sm"><span class="queue-tag">{{ segmentLabels[data.lead.segment] }}</span></td>
         <td class="view-col"><a class="view-button" :href="page('contacts', data.lead.personSlug)" :aria-label="'Open contact ' + data.lead.name" data-tip="Open profile" @click.prevent="emit('navigate', page('contacts', data.lead.personSlug))"><Icon name="view" /></a></td>

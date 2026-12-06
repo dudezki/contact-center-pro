@@ -533,11 +533,31 @@ test('call center modules, roles and isolation', async () => {
   }
   assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { phone: '+1 303 555 0177' })).status, 409, 'phone of another contact');
   assert.equal((await call(N + '/contacts/' + sam.id, quality, 'PATCH', { company: 'Nope' })).status, 403, 'quality analysts have no CRM');
+  // Companies (docs/24-companies.md): a contact's company is a record of its own, found or added by its name.
+  const samPage = (await call(N + '/contacts/sam-ortiz', manager)).data;
+  assert.deepEqual(samPage.companies.map((item: { name: string; primary: boolean }) => [item.name, item.primary]), [['Ortiz & Sons', true]]);
+  const ortiz = samPage.companies[0] as { id: string; slug: string };
+  assert.ok(samPage.companyOptions.some((item: { id: string }) => item.id === ortiz.id), 'editors pick from the workspace’s companies');
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { company: '  ORTIZ   & sons ' })).status, 200);
+  const samAgain = (await call(N + '/contacts/sam-ortiz', manager)).data;
+  assert.deepEqual([samAgain.person.company, samAgain.companies.length, samAgain.companies[0].id], ['Ortiz & Sons', 1, ortiz.id], 'the same company in any case');
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { industry: 'Retail' })).status, 400, 'industry belongs to the company now');
+  assert.equal((await call(N + '/companies', quality)).status, 403);
+  assert.equal((await call(N + '/companies', agent)).status, 403);
+  assert.equal((await call(N + '/companies', jordan)).status, 404);
+  assert.equal((await call(N + '/companies/' + ortiz.slug, jordan)).status, 404, 'another workspace never resolves the slug');
+  assert.equal((await call(B + '/companies', jordan)).status, 200, 'supervisors read companies');
+  assert.equal((await call(B + '/companies', jordan, 'POST', { name: 'Jordan Co' })).status, 403, 'only admins and managers change them');
+  const companyBook = (await call(N + '/companies', manager)).data;
+  assert.equal(companyBook.canManage, true);
+  assert.equal(companyBook.companies.find((item: { id: string }) => item.id === ortiz.id).contacts, 1);
   // Industry: picked from the workspace's own list, matched in any case and spacing, stored in the list's spelling.
-  assert.ok(rheaProfile.industries.includes('Retail'), 'every workspace starts with the standard industries');
-  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { industry: '  retail ' })).status, 200);
-  assert.equal((await call(N + '/contacts/sam-ortiz', manager)).data.person.industry, 'Retail');
-  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { industry: 'Kite surfing schools' })).status, 400, 'not on the list');
+  assert.ok(companyBook.industries.includes('Retail'), 'every workspace starts with the standard industries');
+  const ortizPath = N + '/companies/' + ortiz.id;
+  const ortizPage = async () => (await call(N + '/companies/' + ortiz.slug, manager)).data;
+  assert.equal((await call(ortizPath, manager, 'PATCH', { industry: '  retail ' })).status, 200);
+  assert.equal((await ortizPage()).company.industry, 'Retail');
+  assert.equal((await call(ortizPath, manager, 'PATCH', { industry: 'Kite surfing schools' })).status, 400, 'not on the list');
   for (const bad of [{}, { name: ' ' }, { name: 'x'.repeat(81) }, { name: 7 }]) {
     assert.equal((await call(N + '/industries', manager, 'POST', bad)).status, 400, JSON.stringify(bad));
   }
@@ -547,17 +567,58 @@ test('call center modules, roles and isolation', async () => {
   assert.deepEqual((await call(N + '/industries', manager, 'POST', { name: '  kite   surfing schools ' })).data, { name: 'Kite surfing schools', created: true },
     'spacing is tidied and the first letter capitalised');
   assert.deepEqual((await call(N + '/industries', admin, 'POST', { name: 'KITE SURFING SCHOOLS' })).data, { name: 'Kite surfing schools', created: false });
-  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { industry: 'kite surfing SCHOOLS' })).status, 200);
-  assert.equal((await call(N + '/contacts/sam-ortiz', manager)).data.person.industry, 'Kite surfing schools');
-  assert.ok((await call(N + '/contacts/sam-ortiz', manager)).data.industries.includes('Kite surfing schools'));
-  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { industry: null })).status, 200, 'industry can be cleared');
-  assert.equal((await call(N + '/contacts/sam-ortiz', manager)).data.person.industry, null);
+  assert.equal((await call(ortizPath, manager, 'PATCH', { industry: 'kite surfing SCHOOLS' })).status, 200);
+  assert.equal((await ortizPage()).company.industry, 'Kite surfing schools');
+  assert.ok((await ortizPage()).industries.includes('Kite surfing schools'));
+  assert.equal((await call(ortizPath, manager, 'PATCH', { industry: null })).status, 200, 'industry can be cleared');
+  assert.equal((await ortizPage()).company.industry, null);
+  assert.deepEqual((await call(ortizPath + '/history', manager)).data.changes.filter((item: { field: string }) => item.field === 'industry')
+    .map((item: { from: string | null; to: string | null }) => [item.from, item.to]), [['Kite surfing schools', null], ['Retail', 'Kite surfing schools'], [null, 'Retail']]);
+  for (const bad of [{}, { name: ' ' }, { name: 'x'.repeat(121) }, { companySize: '2-3' }, { website: 'nope' }, { linkedinUrl: 'https://www.linkedin.com/in/sam' }, { location: 'x'.repeat(121) }]) {
+    assert.equal((await call(ortizPath, manager, 'PATCH', bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await call(ortizPath, manager, 'PATCH', { companySize: '11-50', website: 'https://ortiz.example', linkedinUrl: 'https://www.linkedin.com/company/ortiz' })).status, 200);
+  assert.equal((await call(ortizPath, quality, 'PATCH', { location: 'Denver' })).status, 403);
+  assert.equal((await call(N + '/companies/' + randomUUID(), manager, 'PATCH', { location: 'Denver' })).status, 404);
+  // Adding a company, and names stay unique in a workspace whatever the case.
+  const northwind = await call(N + '/companies', manager, 'POST', { name: '  Northwind   Traders ', industry: 'retail', website: 'https://northwind.example' });
+  assert.equal(northwind.status, 200, JSON.stringify(northwind.data));
+  assert.deepEqual([northwind.data.name, northwind.data.slug], ['Northwind Traders', 'northwind-traders']);
+  assert.equal((await call(N + '/companies', manager, 'POST', { name: 'NORTHWIND traders' })).status, 409);
+  assert.equal((await call(ortizPath, manager, 'PATCH', { name: 'northwind traders' })).status, 409);
+  assert.equal((await call(N + '/companies', manager, 'POST', { name: 'Kite Co', industry: 'Unlisted thing' })).status, 400);
+  assert.equal((await call(N + '/companies', quality, 'POST', { name: 'Quality Co' })).status, 403);
+  // Many companies per contact, one of them primary: that one is the contact's company everywhere.
+  const nwLinks = N + '/companies/' + northwind.data.id + '/contacts';
+  assert.deepEqual((await call(nwLinks, manager, 'POST', { personId: sam.id })).data, { primary: false }, 'Sam keeps Ortiz & Sons as primary');
+  assert.equal((await call(N + '/contacts/sam-ortiz', manager)).data.companies.length, 2);
+  assert.deepEqual((await call(nwLinks, manager, 'POST', { personId: sam.id, primary: true })).data, { primary: true });
+  const samRow = async () => (await call(N + '/contacts', manager)).data.people.find((item: { id: string }) => item.id === sam.id);
+  assert.equal((await samRow()).company, 'Northwind Traders', 'lists show the primary company');
+  const nwPage = (await call(N + '/companies/northwind-traders', manager)).data;
+  assert.deepEqual(nwPage.contacts.map((item: { id: string; primary: boolean }) => [item.id, item.primary]), [[sam.id, true]]);
+  assert.ok(nwPage.people.length > 1 && nwPage.canManage);
+  assert.equal((await call(N + '/companies/northwind-traders', jordan)).status, 404);
+  assert.equal((await call(B + '/companies', jordan)).data.canManage, false, 'supervisors only read');
+  assert.equal((await call(nwLinks, manager, 'POST', { personId: randomUUID() })).status, 400);
+  assert.equal((await call(nwLinks, manager, 'POST', { personId: sam.id, primary: 'yes' })).status, 400);
+  assert.equal((await call(nwLinks, quality, 'POST', { personId: sam.id })).status, 403);
+  assert.equal((await call(nwLinks, manager, 'DELETE', { personId: sam.id })).status, 200);
+  assert.equal((await samRow()).company, 'Ortiz & Sons', 'removing the primary company promotes the other one');
+  assert.equal((await call(nwLinks, manager, 'DELETE', { personId: sam.id })).status, 404);
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { company: 'Northwind Traders' })).status, 200);
+  assert.deepEqual((await call(N + '/contacts/sam-ortiz', manager)).data.companies.map((item: { name: string }) => item.name), ['Northwind Traders'],
+    'setting the company replaces the primary link');
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { company: 'Ortiz & Sons' })).status, 200);
   // Contact notes and the activity timeline: CRM roles add plain-text notes; the timeline is newest first.
   const noted = await call(N + '/contacts/' + sam.id + '/notes', manager, 'POST', { body: '  Prefers <b>mornings</b>.\r\nCall the office line.  ' });
   assert.equal(noted.status, 200);
   const samActivity = (await call(N + '/contacts/sam-ortiz', manager)).data.activity;
   assert.equal(samActivity[0].kind, 'note');
   assert.equal(samActivity[0].body, 'Prefers <b>mornings</b>.\nCall the office line.', 'kept as plain text, trimmed, newlines normalized');
+  // A company's timeline is its contacts' activity, each titled with the contact's name.
+  const ortizActivity = (await ortizPage()).activity;
+  assert.ok(ortizActivity.some((item: { kind: string; title: string; body?: string }) => item.kind === 'note' && item.body === samActivity[0].body && item.title.includes('Samuel Ortiz')));
   assert.equal(samActivity[0].by, named['ns-manager']);
   assert.ok(samActivity.some((item: { kind: string }) => item.kind === 'created'));
   for (let i = 1; i < samActivity.length; i++) assert.ok(new Date(samActivity[i - 1].at) >= new Date(samActivity[i].at), 'newest first');
@@ -907,9 +968,13 @@ test('contact enrichment: providers, field review, integrity and isolation', asy
   // An applied industry is stored in the workspace list's spelling, and joins the list when it was not on it.
   const industryFill = fills.find((item) => item.field === 'industry');
   if (industryFill) {
+    // Industry, size and website land on the contact's primary company.
     const industryProfile = (await call(N + '/contacts/' + book.find((item) => item.id === industryFill.person)!.slug, manager)).data;
-    assert.ok(industryProfile.industries.includes(industryProfile.person.industry), 'applied industries are on the list');
-    assert.equal(industryProfile.person.industry.toLowerCase(), industryFill.proposed.toLowerCase());
+    const primary = industryProfile.companies.find((item: { primary: boolean }) => item.primary);
+    assert.equal(primary.industry.toLowerCase(), industryFill.proposed.toLowerCase());
+    const enrichedCompany = (await call(N + '/companies/' + primary.slug, manager)).data;
+    assert.ok(enrichedCompany.industries.includes(primary.industry), 'applied industries are on the list');
+    assert.ok((await call(N + '/companies/' + primary.id + '/history', manager)).data.changes.some((item: { field: string }) => item.field === 'industry'));
   }
   assert.ok(filledProfile.enrichment.some((item: { field: string; to: string; source: string; by: string; from: string | null }) =>
     item.field === filled.field && item.to === filled.proposed && item.source === 'Data Hub' && item.by === named['ns-manager'] && item.from === null));
