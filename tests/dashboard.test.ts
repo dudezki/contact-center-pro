@@ -533,6 +533,25 @@ test('call center modules, roles and isolation', async () => {
   }
   assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { phone: '+1 303 555 0177' })).status, 409, 'phone of another contact');
   assert.equal((await call(N + '/contacts/' + sam.id, quality, 'PATCH', { company: 'Nope' })).status, 403, 'quality analysts have no CRM');
+  // Industry: picked from the workspace's own list, matched in any case and spacing, stored in the list's spelling.
+  assert.ok(rheaProfile.industries.includes('Retail'), 'every workspace starts with the standard industries');
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { industry: '  retail ' })).status, 200);
+  assert.equal((await call(N + '/contacts/sam-ortiz', manager)).data.person.industry, 'Retail');
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { industry: 'Kite surfing schools' })).status, 400, 'not on the list');
+  for (const bad of [{}, { name: ' ' }, { name: 'x'.repeat(81) }, { name: 7 }]) {
+    assert.equal((await call(N + '/industries', manager, 'POST', bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await call(N + '/industries', quality, 'POST', { name: 'Kite surfing schools' })).status, 403, 'adding needs crm_manage');
+  assert.equal((await call(B + '/industries', jordan, 'POST', { name: 'Kite surfing schools' })).status, 403, 'supervisors only pick');
+  assert.equal((await call(N + '/industries', jordan, 'POST', { name: 'Kite surfing schools' })).status, 404, 'another workspace');
+  assert.deepEqual((await call(N + '/industries', manager, 'POST', { name: '  kite   surfing schools ' })).data, { name: 'Kite surfing schools', created: true },
+    'spacing is tidied and the first letter capitalised');
+  assert.deepEqual((await call(N + '/industries', admin, 'POST', { name: 'KITE SURFING SCHOOLS' })).data, { name: 'Kite surfing schools', created: false });
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { industry: 'kite surfing SCHOOLS' })).status, 200);
+  assert.equal((await call(N + '/contacts/sam-ortiz', manager)).data.person.industry, 'Kite surfing schools');
+  assert.ok((await call(N + '/contacts/sam-ortiz', manager)).data.industries.includes('Kite surfing schools'));
+  assert.equal((await call(N + '/contacts/' + sam.id, manager, 'PATCH', { industry: null })).status, 200, 'industry can be cleared');
+  assert.equal((await call(N + '/contacts/sam-ortiz', manager)).data.person.industry, null);
   // Contact notes and the activity timeline: CRM roles add plain-text notes; the timeline is newest first.
   const noted = await call(N + '/contacts/' + sam.id + '/notes', manager, 'POST', { body: '  Prefers <b>mornings</b>.\r\nCall the office line.  ' });
   assert.equal(noted.status, 200);
@@ -885,6 +904,13 @@ test('contact enrichment: providers, field review, integrity and isolation', asy
   const filled = fills.find((item) => item.person === fills[0].person)!;
   const filledProfile = (await call(N + '/contacts/' + book.find((item) => item.id === filled.person)!.slug, manager)).data;
   assert.ok(filledProfile.person.enrichedAt);
+  // An applied industry is stored in the workspace list's spelling, and joins the list when it was not on it.
+  const industryFill = fills.find((item) => item.field === 'industry');
+  if (industryFill) {
+    const industryProfile = (await call(N + '/contacts/' + book.find((item) => item.id === industryFill.person)!.slug, manager)).data;
+    assert.ok(industryProfile.industries.includes(industryProfile.person.industry), 'applied industries are on the list');
+    assert.equal(industryProfile.person.industry.toLowerCase(), industryFill.proposed.toLowerCase());
+  }
   assert.ok(filledProfile.enrichment.some((item: { field: string; to: string; source: string; by: string; from: string | null }) =>
     item.field === filled.field && item.to === filled.proposed && item.source === 'Data Hub' && item.by === named['ns-manager'] && item.from === null));
 

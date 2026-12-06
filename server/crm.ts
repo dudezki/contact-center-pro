@@ -5,6 +5,7 @@ import { audit, enterControl, enterTenant, reject, type Actor, type Client } fro
 import { context, uuid } from './policy.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
 import { memberNames } from './names.ts';
+import { industryName, listedIndustry } from './industries.ts';
 
 const segments = ['consumer', 'small_business', 'enterprise'] as const;
 const openLead = "('new', 'contacted', 'mql', 'qualified')";
@@ -87,7 +88,8 @@ const editable: Record<string, [string, (value: unknown) => unknown]> = {
   segment: ['segment', (value) => typeof value === 'string' && (segments as readonly string[]).includes(value) ? value : reject(400, 'invalid_segment')],
   doNotCall: ['do_not_call', (value) => typeof value === 'boolean' ? value : reject(400, 'invalid_contact')],
   location: ['location', optional(120)],
-  industry: ['industry', optional(80)],
+  // Checked against the workspace's industries once inside the tenant, below.
+  industry: ['industry', industryName],
   companySize: ['company_size', (value) => { const size = text(value, 20); return !size || companySizes.includes(size) ? size : reject(400, 'invalid_contact'); }],
   linkedinUrl: ['linkedin_url', optional(200, linkedinPattern, 'invalid_linkedin')],
   website: ['website', optional(200, websitePattern, 'invalid_website')]
@@ -102,6 +104,9 @@ export async function updateContact(db: Client, tenant: string, actor: Actor, id
   const phone = changes.find(([column]) => column === 'phone')?.[1] as string | undefined;
   const callable = 'doNotCall' in body;
   await enterTenant(db, tenant);
+  // An industry must be one of the workspace's, stored in the list's spelling.
+  const industry = changes.find(([column]) => column === 'industry');
+  if (industry?.[1]) industry[1] = await listedIndustry(db, tenant, industry[1] as string) ?? reject(400, 'unknown_industry');
   // The values before the change, locked so two edits at once record a consistent history.
   const { rows: [before] } = await db.query(`SELECT ${changes.map(([column]) => column).join(', ')} FROM dashboard.people
     WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenant, id]);

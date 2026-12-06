@@ -79,7 +79,11 @@ const aboutFields = computed<FieldDef[]>(() => {
   ];
   // Enriched fields show when they hold a value, or always for managers so they can fill them in.
   if (manage || person.location) fields.push(textField('location', 'location', 'Location', person.location));
-  if (manage || person.industry) fields.push(textField('industry', 'industry', 'Industry', person.industry, { max: 80 }));
+  // Industry is picked from the workspace's list, so it is spelled one way across contacts; editors can add to it.
+  if (manage || person.industry) fields.push({ field: 'industry', key: 'industry', label: 'Industry', raw: person.industry,
+    display: person.industry ?? empty.value, input: 'select', clearable: true,
+    options: data.value!.industries.map((name) => ({ value: name, label: name })),
+    create: { noun: 'industry', max: 80, add: addIndustry } });
   if (manage || person.companySize) fields.push({ field: 'company_size', key: 'companySize', label: 'Company size', raw: person.companySize,
     display: person.companySize ? `${person.companySize} employees` : empty.value, input: 'select', options: sizeOptions, clearable: true,
     format: (value) => `${value} employees` });
@@ -90,6 +94,12 @@ const aboutFields = computed<FieldDef[]>(() => {
     display: person.linkedinUrl?.replace(/^https:\/\/(www\.)?linkedin\.com/, '') ?? empty.value }));
   return fields;
 });
+// Adds an industry to the workspace's list (or finds it there in another spelling); answers the list's spelling.
+async function addIndustry(name: string) {
+  const result = await api<{ name: string; created: boolean }>(`${base()}/industries`, 'POST', { name });
+  if (result.created) toast.success(`${result.name} added to this workspace’s industries.`);
+  return result.name;
+}
 function fieldSaved(field: FieldDef['field'], value: unknown) {
   if (field === 'do_not_call') toast.success(value ? 'Marked do not call. They leave every campaign that has not reached them.' : 'They can be called again.');
   void load();

@@ -16,7 +16,7 @@ data provider without losing what the team already entered.
    that field is skipped (reported as "changed after the preview"), never overwritten. A preview can be applied
    once, only by the person who ran it, within 30 minutes.
 
-Enrichable fields: email, company, job title, location, industry, company size, LinkedIn, website. Name, phone,
+Enrichable fields: email, company, job title, location, industry, company size, LinkedIn, website. An applied industry is stored in the spelling of the workspace's industry list and joins the list when it is not on it (docs/09-quick-view.md, Industry). Name, phone,
 segment, calling preference and owner are never enriched. Values from any provider are cleaned and validated
 (`sanitize` in `server/enrichment.ts`) before they are stored.
 

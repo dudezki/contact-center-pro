@@ -218,6 +218,8 @@ export type EnrichmentRun = {
 };
 export type ContactProfile = {
   canManage: boolean;
+  // The workspace's industries, for people who can edit the contact; empty otherwise.
+  industries: string[];
   person: { id: string; slug: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
     doNotCall: boolean; source: string; owner: string | null; createdAt: string; updatedAt: string;
     location: string | null; industry: string | null; companySize: string | null; linkedinUrl: string | null; website: string | null; enrichedAt: string | null };
@@ -368,6 +370,9 @@ const messages: Record<string,string> = {
   invalid_email: 'Enter a valid email address or leave it empty.',
   invalid_linkedin: 'Enter a LinkedIn profile address, like https://www.linkedin.com/in/name.',
   invalid_website: 'Enter a full website address, like https://example.com.',
+  invalid_industry: 'Enter an industry of up to 80 characters.',
+  unknown_industry: 'Choose an industry from the list, or add it first.',
+  industry_limit: 'This workspace has 200 industries, the most it can have. Choose one from the list.',
   invalid_contact: 'Check the contact details and try again.',
   invalid_note: 'Write a note of up to 2,000 characters.',
   invalid_segment: 'Choose a segment.',

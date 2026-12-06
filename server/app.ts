@@ -14,6 +14,7 @@ import { inbox, send, thread, typing } from './messages.ts';
 import { emit } from './outbox.ts';
 import { background, channels, realtimeAccess, realtimeEnabled, revokeTokens } from './realtime.ts';
 import { addCampaignContacts, archiveCampaign, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, duplicateCampaign, saveCampaignSetup, updateCampaign } from './campaigns.ts';
+import { createIndustry } from './industries.ts';
 import { contactHistory, contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
 import { ask, assistantStatus, deleteChat, listChats, readChat, tools as dataTools } from './assistant.ts';
@@ -535,6 +536,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       }
       if (module === 'contacts' && child && suffix === 'notes' && method === 'POST') return addContactNote(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'contacts' && child && suffix === 'history' && method === 'GET') return contactHistory(db, tenant, actor, uuid(child));
+      if (module === 'industries' && !child && !suffix && method === 'POST') return createIndustry(db, tenant, actor, body, correlation);
       if (module === 'prospecting') {
         if (method === 'GET' && !child && !suffix) return prospecting(db, tenant, actor);
         if (method === 'GET' && child && !suffix) return listDetail(db, tenant, actor, uuid(child));
