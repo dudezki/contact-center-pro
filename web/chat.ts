@@ -4,7 +4,7 @@
 // while it is on screen.
 import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import { api, ApiError } from './api';
-import { loadInbox, markOpenRead, onDm, onDmRead, startReading, stopReading, type Dm } from './dms';
+import { loadInbox, markOpenRead, onDm, onDmRead, startReading, stopReading, typingSent, type Dm } from './dms';
 import { isLive } from './realtime';
 
 export type Chat = { person: { id: string; name: string; slug: string; role: string; active: boolean }; messages: Dm[] };
@@ -108,6 +108,8 @@ export function useChat(tenant: () => string, slug: () => string, visible: () =>
     sending.value = true; problem.value = '';
     try {
       const message = await api<Dm>(`/api/tenants/${tenant()}/messages/${slug()}`, 'POST', share ? { body: text, share } : { body: text });
+      // The message itself ends "typing…" on the other side, so emptying the box sends no "stopped" signal.
+      typingSent(slug());
       draft.value = '';
       if (!chat.value.messages.some((item) => item.id === message.id)) chat.value.messages.push(message);
       await scrollDown(true);

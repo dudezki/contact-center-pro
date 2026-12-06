@@ -4,12 +4,15 @@
 // composer (web/ChatComposer.vue). It uses the same shell as the Assistant's floating chat (web/AssistantDock.vue).
 // Click the name to minimize; minimized, the window becomes a round chat head (avatar, presence, unread badge) in the
 // row beside the Assistant button, and a click opens it again. On a phone an expanded window fills the screen.
+// While the other person types, the open window says "typing…" under their name and the minimized head shows three
+// dots; a polite live region outside both says "<Name> is typing…" to screen readers, once, minimized or not.
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import ChatComposer from './ChatComposer.vue';
 import ChatThread from './ChatThread.vue';
 import Icon from './Icon.vue';
 import { closeChat, dms, expandChat, isOnline, isTyping, type ChatWindow } from './dms';
 import { initials, roleNames, tone, useChat, usePhoneSheet } from './chat';
+import { typingLabel } from './typing';
 
 const props = defineProps<{ tenant: string; item: ChatWindow }>();
 const emit = defineEmits<{ navigate: [url: string] }>();
@@ -26,6 +29,7 @@ const personId = computed(() => chat.value?.person.id ?? dms.threads.find((row) 
   ?? dms.people.find((item) => item.slug === props.item.slug)?.id);
 const online = computed(() => isOnline(personId.value));
 const typing = computed(() => isTyping(props.item.slug));
+const typingText = computed(() => typing.value ? typingLabel([name.value]) : '');
 const unread = computed(() => dms.threads.find((row) => row.person.slug === props.item.slug)?.unread ?? 0);
 const status = computed(() => {
   if (typing.value) return 'typing…';
@@ -61,12 +65,14 @@ onMounted(() => { if (!props.item.minimized) input.value?.focus({ preventScroll:
   <section class="chat-window" :class="{ minimized: item.minimized }" :aria-labelledby="titleId" @keydown.esc.prevent.stop="item.minimized ? close() : toggle()">
     <!-- Same behaviour and motion as the Assistant's floating chat: the window and its round head swap with the "dock"
          transition (scale and fade from the bottom right), focus follows to the head or the composer. -->
+    <p class="sr-only" aria-live="polite">{{ typingText }}</p>
     <Transition name="dock" mode="out-in" @after-enter="settled">
     <div v-if="item.minimized" key="head" class="chat-head-wrap">
       <span :id="titleId" class="sr-only">{{ name }}</span>
-      <button ref="bar" type="button" class="chat-head" aria-expanded="false" :aria-label="'Expand chat with ' + name + (unread ? `, ${unread} unread` : '')" :data-tip="name" @click="toggle">
+      <button ref="bar" type="button" class="chat-head" aria-expanded="false" :aria-label="'Expand chat with ' + name + (unread ? `, ${unread} unread` : '')" :data-tip="typingText || name" @click="toggle">
         <span class="avatar chat-avatar" :class="'tone-' + tone(name)" aria-hidden="true">{{ initials(name) }}</span>
         <i v-if="online" class="presence" aria-hidden="true"></i>
+        <span v-if="typing" class="chat-head-typing" aria-hidden="true"><i></i><i></i><i></i></span>
         <span v-if="unread" class="chat-badge" aria-hidden="true">{{ unread > 99 ? '99+' : unread }}</span>
       </button>
       <button type="button" class="chat-head-close" :aria-label="'Close chat with ' + name" @click="close"><Icon name="close" /></button>

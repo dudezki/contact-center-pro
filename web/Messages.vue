@@ -10,6 +10,7 @@ import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { dms, isOnline, isTyping } from './dms';
 import { initials, roleNames, tone, useChat, when } from './chat';
+import { typingLabel } from './typing';
 
 const props = defineProps<{ tenant: string; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string] }>();
@@ -18,6 +19,8 @@ const log = ref<HTMLElement>();
 const input = ref<InstanceType<typeof ChatComposer>>();
 const { chat, problem, draft, sending, send: post } = useChat(() => props.tenant, () => props.slug, () => true, log);
 const typing = computed(() => isTyping(props.slug));
+// Said to screen readers by a polite live region; the header shows "typing…" under the name.
+const typingText = computed(() => typing.value && chat.value ? typingLabel([chat.value.person.name]) : '');
 const queueUrl = () => `/workspaces/${props.tenant}/calls`;
 
 const url = (slug: string) => `/workspaces/${props.tenant}/messages/${slug}`;
@@ -49,6 +52,7 @@ async function send(share?: string) { await post(share ? { queueId: share } : un
     </section>
 
     <section class="dm-chat" :aria-label="chat ? 'Chat with ' + chat.person.name : 'Chat'">
+      <p class="sr-only" aria-live="polite">{{ typingText }}</p>
       <template v-if="slug">
         <header class="dm-head">
           <a class="dm-back" :href="'/workspaces/' + tenant + '/messages'" aria-label="All chats" @click.prevent="emit('navigate', '/workspaces/' + tenant + '/messages')"><Icon name="back" /></a>

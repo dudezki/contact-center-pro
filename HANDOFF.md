@@ -6,6 +6,8 @@ Two standing references sit beside this file: [docs/UI-STANDARDS.md](docs/UI-STA
 
 ## Current state and open PRs
 
+**2026-12-07 (branch `codex/chat-typing-unread`, off `main`, no migration):** chat typing indicator finished (a "stopped" signal, clearing when the typer leaves by presence, "<Name> is typing…" for screen readers, dots on minimized chat heads; `web/typing.ts`) and the unread badge on minimized chat heads documented. Typing needs live updates (Ably); without them nothing is sent or shown, on purpose. Docs: docs/16-chat-windows.md ("Typing indicator"), docs/11-live-updates.md.
+
 **2026-12-01 (branch `codex/ai-layer-adapters`):** campaign knowledge and documents (031), agent avatars (032) and nicknames as the agents' display names (033), with more demo agents (Olivia, an outbound caller to link to a Vapi assistant); campaign header and "Staffed by" grid; Markdown editor for instructions; Lume logo and favicon; collapsible sidebar (icon rail with hover flyout menus, overlay scrollbar); one **New campaign** button with a channel menu (`web/campaign-channels.ts`: email, SMS and social are "Coming soon"); create forms in drawers; on/off switches (`web/UiSwitch.vue`) for "Who dials"; Chats drawer as edge-to-edge rows. UI rules added to docs/UI-STANDARDS.md: no inline forms, switches instead of tabs in forms.
 
 Merged to `main` on 2026-11-30: sidebar plan card and first-name user menu (#38), HR basics (#39), contact page inline edit, field history and overflow tabs (#40), Finance incentives (#41), HR profile and the central `persons` table (#42), plus Codex's Vapi assistants, call samples, Quality clips and Call records (direct commits).

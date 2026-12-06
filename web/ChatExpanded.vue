@@ -10,6 +10,7 @@ import ChatThread from './ChatThread.vue';
 import Icon from './Icon.vue';
 import { closeChat, collapseChat, dms, isOnline, isTyping } from './dms';
 import { initials, roleNames, tone, useChat, when } from './chat';
+import { typingLabel } from './typing';
 
 const props = defineProps<{ tenant: string }>();
 const emit = defineEmits<{ navigate: [url: string] }>();
@@ -43,6 +44,8 @@ const rows = computed(() => {
 const name = computed(() => chat.value?.person.name ?? dms.people.find((item) => item.slug === slug.value)?.name ?? '');
 const online = computed(() => isOnline(chat.value?.person.id));
 const typing = computed(() => isTyping(slug.value));
+// Said to screen readers by a polite live region; the header shows "typing…" under the name.
+const typingText = computed(() => typing.value ? typingLabel([name.value]) : '');
 const status = computed(() => {
   if (typing.value) return 'typing…';
   if (!chat.value) return '';
@@ -126,6 +129,7 @@ onBeforeUnmount(() => {
       </aside>
 
       <div class="chat-x-main">
+        <p class="sr-only" aria-live="polite">{{ typingText }}</p>
         <header class="chat-x-head">
           <span class="avatar chat-avatar" :class="'tone-' + tone(name)" aria-hidden="true">{{ initials(name) }}<i v-if="online" class="presence"></i></span>
           <span class="chat-window-who">

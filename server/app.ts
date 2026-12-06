@@ -503,7 +503,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
         if (method === 'GET' && child) return thread(db, tenant, actor, slug(child));
         if (method === 'POST' && child) return send(db, tenant, actor, slug(child), body);
       }
-      if (module === 'messages' && child && suffix === 'typing' && method === 'POST') return typing(db, tenant, actor, slug(child));
+      if (module === 'messages' && child && suffix === 'typing' && method === 'POST') return typing(db, tenant, actor, slug(child), body);
       // Demo only: one open Call dashboard per workspace calls this to keep the simulator moving (see web/realtime.ts).
       if (method === 'GET' && module === 'pulse' && !child) return { ok: !!(await context(db, tenant, actor.id, 'calls')) };
       if (method === 'GET' && module === 'assistant' && !child) return assistantStatus(db, tenant, actor);

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // The composer of a chat with a person (the popup, the expanded view and the Messages page): the shared ChatInput,
-// plus what direct messages add to it. Typing sends a throttled "typing…" signal (web/dms.ts). The attach button
+// plus what direct messages add to it. Typing sends a throttled "typing…" signal (web/dms.ts); emptying the box
+// without sending, switching to another chat or closing this one sends "stopped", so the other side clears it at
+// once. The attach button
 // shares a live queue snapshot (server/messages.ts takes the figures), so it shows only for people who may see the
 // call floor; direct messages take no files. The queue menu sits above the box; Escape or a click outside closes it.
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import ChatInput from './ChatInput.vue';
-import { dms, sendTyping } from './dms';
+import { dms, sendTyping, stopTyping } from './dms';
 
 const props = defineProps<{ id: string; slug: string; name: string; sending: boolean }>();
 const draft = defineModel<string>({ required: true });
@@ -34,7 +36,9 @@ watch(open, (now) => {
   if (now) document.addEventListener('pointerdown', outside, true);
   else document.removeEventListener('pointerdown', outside, true);
 });
-onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true));
+watch(() => !draft.value.trim(), (empty) => { if (empty) stopTyping(props.slug); });
+watch(() => props.slug, (_next, previous) => stopTyping(previous));
+onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside, true); stopTyping(props.slug); });
 </script>
 
 <template>
