@@ -75,12 +75,12 @@ At 640 px wide and below, every data table shows each row as a card, so no table
 
 The contact page is a three-column record:
 
-- **About (left).** Phone, email, company (the primary one, picked from the workspace's companies or added by name), job title, segment, owner, calling preference, source, last contact and created date.
+- **About (left).** Phone, email, job title, segment, owner, calling preference, source, last contact and created date.
 - **Activity (center).** Edge to edge, with no padding around the head: an underlined tab row, the note box flush
   under it (no border of its own), then a timeline, newest first, with filters for notes, calls, conversations, and leads and campaigns. Calls and conversations open in the drawer, and leads and campaigns open their pages.
 - **Rail (right).** A full-height column of cards with its own scroll. The pinned head (name, phone and email, the
   activity tabs and the note box) sits over About and Activity only, so the rail runs from the top bar to the bottom
-  of the window. It has no buttons of its own; each action sits in its card. From the top: **Related** cards (companies, with the primary one marked; leads,
+  of the window. It has no buttons of its own; each action sits in its card. From the top: **Related** cards (companies: the first three, primary first, with View more, and Associate for managers; leads,
   campaigns, prospect lists, each with a count and an empty state; the Leads card's footer offers Make lead while the
   contact has no open lead), then **Integrations**: one card per source that has written to this contact, or, for
   managers, an Enrichment card with Enrich while nothing has. Today that is each enrichment source (Data Hub, Apollo): its mode (Built in, Sample data, Live), when it
