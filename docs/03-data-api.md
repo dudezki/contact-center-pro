@@ -28,7 +28,7 @@ Keep membership and subscription writes transactional with their authorization c
 | POST /api/platform/tenants/{tenantId}/bootstrap-invitations | Issue initial admin invitation for an eligible tenant |
 | POST /api/invitations/accept | Verify invitee and consume invitation atomically |
 | PUT /api/platform/tenants/{tenantId}/subscription | Assign plan or change subscription status using expected revision |
-| GET /api/tenants/{tenantId}/overview | Return tenant-scoped queue and conversation summaries |
+| GET /api/tenants/{tenantId}/overview | Return tenant-scoped queue and conversation summaries (feeds the Command Center figures and the assistant's Workload source; there is no Overview page) |
 | GET, PATCH /api/tenants/{tenantId}/conversations/{id} | Read or update a scoped conversation subject to assignment policy |
 | GET /api/tenants/{tenantId}/analytics | Return tenant-scoped analytics |
 | POST /api/tenants/{tenantId}/voice/sessions | Reserve quota and return a short-lived tenant-room join grant |

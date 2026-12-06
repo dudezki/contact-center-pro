@@ -17,11 +17,13 @@ The sidebar lists only the pages in `sections`, which come from the `context` en
 
 | Level | Sidebar |
 | --- | --- |
-| Agent | Command Center, Overview, Conversations, Analytics (their own figures), Campaigns: Inbound and Outbound (their own), Operations: Call dashboard, Call records (their own calls), Quality |
-| Quality analyst | Command Center, Overview, Conversations, Analytics (scorecards only), Operations: Call dashboard, Call records, Quality |
+| Agent | Command Center, Conversations, Analytics (their own figures), Campaigns: Inbound and Outbound (their own), Operations: Call dashboard, Call records (their own calls), Quality |
+| Quality analyst | Command Center, Conversations, Analytics (scorecards only), Operations: Call dashboard, Call records, Quality |
 | Supervisor | Adds Exports, CRM (read only); Analytics covers their team (docs/25-analytics.md) |
 | Manager | Adds CRM editing, Team performance |
 | Tenant admin | Everything in the plan, Members, the Settings group and the plan card |
+
+There is no Overview page any more (December 2026). The `overview` plan module and permission stay: they are the base workspace access that opens the Command Center and Assistants, and `GET /api/tenants/:id/overview` still feeds the Command Center's figures and the assistant's Workload source. The Command Center's live figures and Analytics (docs/25-analytics.md) replaced the page, so `/workspaces/<id>/overview` redirects to Analytics when the role and plan have it, otherwise to the Command Center. On the plan card and the sign-in page the module is named Command Center.
 
 The plan card (plan name, seats, modules outside the plan) shows only to roles that manage members, because no other role can act on it.
 

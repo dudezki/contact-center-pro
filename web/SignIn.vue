@@ -135,7 +135,7 @@ const index = (account: Account) => accounts.indexOf(account);
               <li><span>Account support</span><b>4</b></li>
               <li><span>Order support</span><b>4</b></li>
             </ul>
-            <p class="floor-mods"><span>Overview</span><span>Conversations</span><span class="off">Analytics</span><span class="off">Exports</span></p>
+            <p class="floor-mods"><span>Command Center</span><span>Conversations</span><span class="off">Analytics</span><span class="off">Exports</span></p>
           </div>
           <div class="floor-switch" aria-hidden="true"><span>jordan</span><svg viewBox="0 0 48 12"><path d="M0 6h44m0 0-5-4m5 4-5 4" /></svg></div>
           <div class="floor">
@@ -144,7 +144,7 @@ const index = (account: Account) => accounts.indexOf(account);
               <li><span>Priority care</span><b>4</b></li>
               <li><span>Technical support</span><b>4</b></li>
             </ul>
-            <p class="floor-mods"><span>Overview</span><span>Conversations</span><span>Analytics</span><span>Exports</span></p>
+            <p class="floor-mods"><span>Command Center</span><span>Conversations</span><span>Analytics</span><span>Exports</span></p>
           </div>
           <figcaption>Switching workspace changes the menu, the data and the allowed actions together. Nothing from the previous workspace stays on screen.</figcaption>
         </figure>

@@ -66,7 +66,7 @@ import Analytics from './Analytics.vue';
 import { dms, followDms, openChat, unfollowDms } from './dms';
 import ChatList from './ChatList.vue';
 import ChatWindows from './ChatWindows.vue';
-import { api, ApiError, speakingAgent, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Count, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
+import { api, ApiError, speakingAgent, type AgentPerformance, type CallFloor, type Campaign, type CampaignBoard, type CampaignDetail, type Lead, type LeadStatus, type Person, type Prospect, type ProspectList, type Segment, type Catalog, type Context, type Conversation, type Evaluation, type Grant, type Identity, type Member, type Report, type Reviewable, type Scores, type Workspace } from './api';
 
 const person = ref<Identity>();
 const workspaces = ref<Workspace[]>([]);
@@ -82,8 +82,6 @@ const accountMode = ref<(typeof accountPages)[keyof typeof accountPages]>('verif
 const trialEnded = ref(false);
 const error = ref('');
 const busy = ref(false);
-const counts = ref<Count[]>([]);
-const queues = ref<{ name: string; count: number }[]>([]);
 const workspaceName = ref('');
 const records = ref<Conversation[]>([]);
 const reports = ref<Report[]>([]);
@@ -177,8 +175,10 @@ const invitationToken = ref('');
 const bootstrapId = ref('');
 // The CRM module opens four pages; every other module is one page.
 // The Call dashboard module also opens Call records (the CDR).
-const moduleSections: Record<string, string[]> = { crm: ['contacts', 'companies', 'prospecting', 'leads'], calls: ['calls', 'call-records'] };
-const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversations', 'analytics', 'exports', 'contacts', 'companies', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'members', 'general', 'integrations', 'system-logs'];
+// The overview module opens no page of its own any more: it is the base workspace permission behind the Command
+// Center, whose live figures (and Analytics) replaced the old Overview page. /overview redirects (retiredPage below).
+const moduleSections: Record<string, string[]> = { overview: [], crm: ['contacts', 'companies', 'prospecting', 'leads'], calls: ['calls', 'call-records'] };
+const sectionOrder = ['command', 'agents', 'messages', 'conversations', 'analytics', 'exports', 'contacts', 'companies', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'members', 'general', 'integrations', 'system-logs'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 // Whole days left in a self-serve trial, counting today; null for a workspace that is not on a trial.
 const trialDays = computed(() => current.value?.trialEndsAt
@@ -244,18 +244,13 @@ const teamForm = ref({ managerId: '', agentIds: [] as string[], teamIds: [] as s
 const newTeam = ref({ open: false, name: '', memberIds: [] as string[] });
 const contactPick = ref<string[]>([]);
 const addTarget = ref('');
-const statusTotals = computed(() => ['open', 'pending', 'closed'].map((status) => ({
-  status, count: counts.value.find((item) => item.status === status)?.count ?? 0
-})));
-const total = computed(() => statusTotals.value.reduce((sum, item) => sum + item.count, 0));
-const largestQueue = computed(() => Math.max(1, ...queues.value.map((queue) => queue.count)));
 const title = (value: string) => value ? value[0].toUpperCase() + value.slice(1) : '';
 const path = (part: string) => `/api/tenants/${workspaceId.value}/${part}`;
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 
 function resetContent() {
   bargeOpen.value = ''; quick.value = undefined; edit.value = undefined; enriching.value = undefined; crumb.value = '';
-  counts.value = []; queues.value = []; records.value = []; reports.value = []; members.value = [];
+  records.value = []; reports.value = []; members.value = [];
   floor.value = undefined; board.value = undefined; creating.value = false; detail.value = undefined; listSim.value = undefined; campaignTab.value = 'overview';
   newTeam.value = { open: false, name: '', memberIds: [] }; contactPick.value = []; addTarget.value = '';
   people.value = []; prospectLists.value = []; prospects.value = []; leadRows.value = []; crmCanManage.value = false;
@@ -285,10 +280,7 @@ async function loadSection(controller: AbortController) {
     // Profile pages load their own record.
     if (profile.value) return;
     // Analytics loads its own figures (web/Analytics.vue).
-    if (selected === 'overview') {
-      const data = await api<{ counts: Count[]; queues: { name: string; count: number }[] }>(target, 'GET', {}, signal);
-      if (!signal.aborted) { counts.value = data.counts; queues.value = data.queues; }
-    } else if (selected === 'conversations') {
+    if (selected === 'conversations') {
       const data = await api<Conversation[]>(target, 'GET', {}, signal);
       const assignees = current.value?.permissions.includes('assign')
         ? await api<Member[]>(path('members'), 'GET', {}, signal) : [];
@@ -351,6 +343,15 @@ async function loadSection(controller: AbortController) {
   }
 }
 
+// The Overview page was folded into Analytics and the Command Center (docs/25-analytics.md). Old links and bookmarks
+// to /overview land on Analytics when the role and plan have it, otherwise on the Command Center.
+function retiredPage() {
+  if (section.value !== 'overview' || !current.value) return;
+  section.value = sections.value.includes('analytics') ? 'analytics' : 'command';
+  lastRoute = `/workspaces/${current.value.id}/${section.value}`;
+  history.replaceState(history.state, '', lastRoute);
+}
+
 async function route(moveFocus = false) {
   const previous = view.value;
   // The sign-up page is public and needs no session, so it opens without asking the API (web/Signup.vue).
@@ -407,6 +408,7 @@ async function route(moveFocus = false) {
       if (signal.aborted) return;
       current.value = data;
       workspaceName.value = data.displayName;
+      retiredPage();
       if (!sections.value.includes(section.value) || !known) {
         view.value = 'error';
         error.value = 'Your role or plan does not allow this page.';
@@ -470,6 +472,7 @@ async function route(moveFocus = false) {
         workspaceName.value = data.displayName;
         section.value = match?.[2] ?? 'command';
         const known = readPage(match);
+        retiredPage();
         if (!sections.value.includes(section.value) || !known) {
           view.value = 'error';
           error.value = 'Your role or plan does not allow this page.';
@@ -1142,7 +1145,7 @@ function startLive(workspace: Context, me: Identity) {
   liveStops.push(
     listen(channel.all(), 'context', () => { void reauthorize(); void recheckAccess(); }),
     listen(channel.all(), 'campaigns', () => liveReload(['campaigns'])),
-    listen(channel.all(), 'conversations', () => liveReload(['conversations', 'overview'])),
+    listen(channel.all(), 'conversations', () => liveReload(['conversations'])),
     listen(channel.user(), 'exports', () => liveReload(['exports'])),
     onResume(() => { void recheckAccess(); void reloadSection(); }),
   );
@@ -1189,7 +1192,8 @@ async function recheckAccess() {
 const filter = ref<'all'|'open'|'pending'|'closed'>('all');
 const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'performance'];
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
-const sectionLabels: Record<string, string> = { command: 'Command Center', agents: 'Assistants', calls: 'Call dashboard', 'call-records': 'Call records', performance: 'Team performance', crm: 'CRM',
+// overview is a plan module, not a page: it is the base access that opens the Command Center.
+const sectionLabels: Record<string, string> = { overview: 'Command Center', command: 'Command Center', agents: 'Assistants', calls: 'Call dashboard', 'call-records': 'Call records', performance: 'Team performance', crm: 'CRM',
   points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules', 'system-logs': 'System Logs',
   'campaigns/inbound': 'Inbound', 'campaigns/outbound': 'Outbound' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
@@ -1288,8 +1292,6 @@ const recordTotals = computed(() => ({
   pending: records.value.filter((item) => item.status === 'pending').length,
   closed: records.value.filter((item) => item.status === 'closed').length
 }));
-const share = (count: number) => total.value ? Math.round(count / total.value * 100) : 0;
-const resolved = computed(() => share(statusTotals.value.find((item) => item.status === 'closed')?.count ?? 0));
 const activeSeats = computed(() => members.value.filter((member) => member.active).length);
 const monogram = (name: string) => name.split(/\s+/).filter(Boolean).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
 const tone = (id: string) => [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
@@ -1716,7 +1718,6 @@ onBeforeUnmount(() => {
             <h1>{{ detail ? detail.campaign.name : campaignView ? label('campaigns/' + campaignView) + ' campaigns' : label(section) }}</h1>
             <p v-if="section === 'messages'" class="subtitle">Direct messages with the people in this workspace. Only the two of you can read them.</p>
             <p v-else-if="section === 'command'" class="subtitle">Live figures for {{ current.role === 'agent' ? 'your work' : 'the workspace' }}, and an assistant that answers from the data your role can see.</p>
-            <p v-else-if="section === 'overview'" class="subtitle">{{ current.role === 'agent' ? 'Counts include only the conversations assigned to you.' : 'Current workload across every queue in this workspace.' }}</p>
             <p v-else-if="section === 'analytics'" class="subtitle">{{ analyticsScope || 'Figures for what your role covers.' }}</p>
             <p v-else-if="section === 'conversations'" class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned to you' : 'in this workspace' }}</p>
             <p v-else-if="section === 'exports'" class="subtitle">CSV snapshots of conversation totals. Only you can download the reports you request.</p>
@@ -1740,8 +1741,7 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'quotes'" class="subtitle">Incentive quotes for human agents. Drafts can be refreshed; approved quotes are final.</p>
             <p v-else-if="section === 'rules'" class="subtitle">How many points each kind of work earns, what a point is worth, and when an agent qualifies.</p>
           </div>
-          <a v-if="section === 'overview' && sections.includes('conversations')" class="text-action" :href="'/workspaces/' + current.id + '/conversations'" @click.prevent="navigate('/workspaces/' + current.id + '/conversations')">Open inbox <Icon name="arrow" /></a>
-          <div v-else-if="section === 'contacts' && crmCanManage" class="actions">
+          <div v-if="section === 'contacts' && crmCanManage" class="actions">
             <button class="primary" type="button" @click="creating = true">New contact</button>
           </div>
           <span v-else-if="detail" class="status" :class="'camp-' + detail.campaign.status">{{ campaignStatus[detail.campaign.status] }}</span>
@@ -1770,29 +1770,6 @@ onBeforeUnmount(() => {
         <Companies v-else-if="section === 'companies'" :tenant="current.id" @navigate="navigate" />
         <LeadPage v-else-if="profile && section === 'leads'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
         <MemberPage v-else-if="profile && section === 'members'" :key="profileRevision" :tenant="current.id" :slug="itemId" @navigate="navigate" @edit="openEdit" @title="(name) => crumb = name" />
-
-        <template v-else-if="section === 'overview' && !error">
-          <dl class="kpis">
-            <div class="kpi kpi-open"><dt>Open</dt><dd>{{ statusTotals[0].count }}</dd><span class="kpi-note">waiting on the team</span></div>
-            <div class="kpi"><dt>Pending</dt><dd>{{ statusTotals[1].count }}</dd><span class="kpi-note">waiting on the customer</span></div>
-            <div class="kpi"><dt>Closed</dt><dd>{{ statusTotals[2].count }}</dd><span class="kpi-note">of {{ total }} total</span></div>
-            <div class="kpi"><dt>Resolved</dt><dd>{{ resolved }}<small>%</small></dd><span class="kpi-note">closed share</span></div>
-          </dl>
-          <div v-if="total" class="mix" aria-hidden="true">
-            <span v-for="item in statusTotals" :key="item.status" :class="'seg-' + item.status" :style="{ flexGrow: item.count }"></span>
-          </div>
-          <section class="block" aria-labelledby="queue-counts">
-            <div class="block-head"><h2 id="queue-counts">Queue workload</h2><span>{{ queues.length }} {{ queues.length === 1 ? 'queue' : 'queues' }}</span></div>
-            <ul v-if="queues.length" class="bars">
-              <li v-for="queue in queues" :key="queue.name">
-                <span class="bar-label">{{ queue.name }}</span>
-                <span class="bar-track" aria-hidden="true"><span :style="{ width: (queue.count / largestQueue * 100) + '%' }"></span></span>
-                <strong>{{ queue.count }}</strong>
-              </li>
-            </ul>
-            <p v-else class="empty">No conversations yet. New conversations will appear here once they reach a queue.</p>
-          </section>
-        </template>
 
         <Analytics v-else-if="section === 'analytics'" :key="current.id" :tenant="current.id" @scope="(text: string) => analyticsScope = text" />
 

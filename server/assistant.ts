@@ -47,7 +47,7 @@ type Tool = DataTool;
 
 // The read-only data tools. Assistants pick from this same catalog (server/agents.ts).
 export const tools: Tool[] = [
-  { name: 'workload_overview', label: 'Overview', action: 'overview',
+  { name: 'workload_overview', label: 'Workload', action: 'overview',
     description: 'Conversation counts by status (open, pending, closed) and by queue. For agents, only their own conversations.',
     run: (db, tenant, actor) => overview(db, tenant, actor) },
   { name: 'list_conversations', label: 'Conversations', action: 'conversations',

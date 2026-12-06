@@ -20,7 +20,7 @@ Every data table has a control column at the end of each row with up to two icon
 | Prospect lists | Drawer: people (each links to their contact page) and the campaigns dialing the list | None |
 | Team performance | Drawer: channel breakdown, latest scorecards, teams, and a member profile link for admins | None |
 
-Overview and analytics legends are chart keys, not records, so they have no control column. The checkbox pickers used to build lists and add campaign contacts have none either, because opening a page there would lose the selection.
+Analytics legends are chart keys, not records, so they have no control column. The checkbox pickers used to build lists and add campaign contacts have none either, because opening a page there would lose the selection.
 
 ## Slugs
 
