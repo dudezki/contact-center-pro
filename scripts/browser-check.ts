@@ -345,13 +345,13 @@ try {
   await models.getByRole('heading', { name: 'By workspace' }).waitFor();
   await modelsContext.close();
 
-  // AI Layer: table edits use a drawer; profile fields are directly editable without switching views.
+  // Assistants: table edits use a drawer; profile fields are directly editable without switching views.
   const aiContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   const ai = await aiContext.newPage();
   ai.on('pageerror', (error) => failures.push(error.message));
   await login(ai, 'ns-admin');
   await ai.getByRole('heading', { name: 'Command Center' }).waitFor();
-  await ai.getByRole('link', { name: 'AI Layer' }).click();
+  await ai.getByRole('link', { name: 'Assistants' }).click();
   await ai.getByRole('button', { name: 'Edit QA reviewer' }).click();
   await ai.getByRole('textbox', { name: 'General instructions' }).waitFor();
   // Models come from Settings, Integrations; none are saved on a fresh database, so the agent uses the default.
@@ -597,7 +597,7 @@ try {
   const aiAgent = await aiPhone.newPage();
   await login(aiAgent, 'ns-agent');
   await aiAgent.getByRole('heading', { name: 'Command Center' }).waitFor();
-  // Old /ai links land on the AI Layer's new address.
+  // Old /ai links land on the assistants' new address.
   await aiAgent.goto(aiAgent.url().replace(/\/command$/, '/ai'));
   await aiAgent.waitForURL(/\/agents$/);
   await aiAgent.getByText('Reads for you').first().waitFor();
@@ -834,7 +834,7 @@ try {
   await trialDesk.close();
   assert.deepEqual(failures, []);
   if (process.env.CHECK_SCREENSHOT) await page.screenshot({ path: process.env.CHECK_SCREENSHOT });
-  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the AI Layer page by role, chat list and chat windows on desktop and phone, Integrations tabs, Quality drawer waveform clips, sign-out, and self-serve sign-up into a trial workspace.');
+  console.log('Chrome passed the demo account picker, desktop workspace switching, per-tab scope, keyboard focus, mobile layout, deep-link denial, stale response handling, revoked access, quick view, slug pages and quick edit, sticky table headers, contact notes, platform sidebar by grant, model providers and AI usage, contact enrichment, the Assistants page by role, chat list and chat windows on desktop and phone, Integrations tabs, Quality drawer waveform clips, sign-out, and self-serve sign-up into a trial workspace.');
 } finally {
   await browser.close();
 }

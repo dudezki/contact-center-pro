@@ -20,7 +20,7 @@ type End = { type: 'end'; reason: string };
 const base = (process.env.CC_API_URL ?? '').replace(/\/$/, '');
 const secret = process.env.VOICE_AGENT_SECRET ?? '';
 // Set when a workspace runs this worker in its own LiveKit project: VOICE_AGENT_SECRET is then the credential the
-// AI Layer generated for that workspace, and the app only lets this worker answer that workspace's calls.
+// Assistants generated for that workspace, and the app only lets this worker answer that workspace's calls.
 const workspace = process.env.CC_WORKSPACE_ID ?? '';
 
 async function post<T>(path: string, body: unknown, headers: Record<string, string> = {}, timeoutMs = 10_000): Promise<T> {
@@ -37,7 +37,7 @@ async function post<T>(path: string, body: unknown, headers: Record<string, stri
 }
 
 export const api = {
-  // Tells the app this worker is deployed and can reach it (shown in AI Layer → Voice agents).
+  // Tells the app this worker is deployed and can reach it (shown in Assistants → Voice agents).
   ping: () => post<{ ok: boolean }>('/api/voice/worker/ping', {}),
 
   start: (body: { voiceToken: string; room: string } | { dialedNumber: string; callerNumber: string; room: string }) =>

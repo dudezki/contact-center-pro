@@ -1,6 +1,6 @@
-# AI Layer
+# Assistants
 
-Every plan has an AI Layer. A workspace's admins set up agents there, and the Command Center hands tasks to
+Every plan includes Assistants. A workspace's admins set up agents there, and the Command Center hands tasks to
 them, agent to agent, on the workspace's own language model providers (BYOK, Settings, Integrations).
 
 Code: `server/agents.ts` (API and runtime), the hand-off tool in `server/assistant.ts`, `web/AiLayer.vue` (page),
@@ -14,7 +14,7 @@ conversation and session identity, plus instructions, tools, knowledge and memor
 runtime parameters and modality-specific input. Provider credentials and provider payloads do not belong in it.
 Adapters declare capabilities; resolving an execution that requires an unsupported capability fails explicitly.
 
-AI Layer agent hand-off chat now enters `server/llm.ts` through this contract and the `language-model` adapter.
+Assistant hand-off chat now enters `server/llm.ts` through this contract and the `language-model` adapter.
 The adapter receives the already-authorized connection as server-side state, maps normalized prompts, messages,
 tools and attachments to the current model client, and reports normalized usage. The Command Center's built-in
 assistant and the LiveKit/Vapi voice paths have not yet moved behind this boundary. Legacy chat executions have no
@@ -50,9 +50,12 @@ answered. An Ollama entry in the agent's own list with the same model as the bac
 Chat agents get the same context as voice agents, from the same compiler (`compileProfile` in
 `server/voice-profile.ts`, with `modality: 'chat'`, which only changes the medium lines: no phone or voicemail rules).
 
-- **Simulator**: the compiled `cc.voice-agent/v1` profile for the call direction, with the campaign's script,
-  knowledge and documents in a campaign simulation, and the opening line. The browser sends the whole transcript
-  each turn (up to 40 turns), so every model, including a fallback, sees the conversation so far.
+- **Simulator**: an assistant with a voice profile gets the compiled `cc.voice-agent/v1` profile for the call
+  direction, with the campaign's script, knowledge and documents in a campaign simulation, and the opening line. An
+  assistant without one (chat only) is simulated with `channel: 'chat'`: the chat profile, no direction, no opening
+  line, and the person writes first. The browser sends the whole transcript each turn, typed turns and call lines
+  alike, with a side's neighbouring lines joined and the latest 40 kept (`mergeTurns`), so every model, including a
+  fallback, sees the conversation so far.
 - **Hand-offs**: an agent with a voice profile gets its compiled chat profile (shared instruction, identity, tone,
   opening line) plus the campaign context of up to three campaigns it works (not archived), the same
   `campaignContext` a call gets, when the person asking may see campaigns. Agents without a voice profile keep their
@@ -79,12 +82,12 @@ monitor) and one for Beacon CX (Pipeline analyst), once, only in a workspace tha
 (`scripts/seed-ai-agents.ts`, also run on every Vercel build).
 
 The voice AI agents on the call floor (`dashboard.ai_agents`, migration 006) are a different thing: they take
-calls. AI Layer agents live in `dashboard.ai_layer_agents`.
+calls. Assistants live in `dashboard.ai_layer_agents`.
 
 ## Page and controls
 
-The AI Layer table has the usual control column. The magnifier (and the agent's name) opens the agent's profile
-at `/workspaces/:id/agents/:slug` (the AI Layer itself is `/workspaces/:id/agents`; old `/ai` and `/ai/:slug`
+The Assistants table has the usual control column. The magnifier (and the agent's name) opens the agent's profile
+at `/workspaces/:id/agents/:slug` (Assistants itself is `/workspaces/:id/agents`; old `/ai` and `/ai/:slug`
 links redirect there). The profile opens on its General tab, the canonical Agent view: identity, purpose, shared general instructions,
 authorized tools, audience, and hand-offs. Admins also see the current knowledge/memory implementation status,
 voice behavior settings, simulator, last change and usage. Activity and usage are separate from modalities.
@@ -165,7 +168,7 @@ An agent has no access of its own. It always acts as the person who asked:
 ## Limits and cost
 
 - Per question: at most 4 hand-offs in all, a 400k token budget for the run, 6 steps per agent.
-- Per workspace per day: a token cap (default 2,000,000, admins change it on the AI Layer page), counted across
+- Per workspace per day: a token cap (default 2,000,000, admins change it on the Assistants page), counted across
   the Command Center and all agents in `dashboard.ai_layer_usage`. From 90% of the cap no agents are offered; at
   the cap the Command Center answers in basic mode and says why.
 - The per-person rate limit (10 questions a minute) still applies.
@@ -200,8 +203,13 @@ Simulate opens the shared right-side drawer (`web/AgentSimulator.vue`) with one 
 send typed text or use its microphone for a live voice session. Both modalities appear in the same transcript, with the
 caller on the right and agent on the left; typed replies stream into the transcript, and voice transcript segments
 update in place. There are no chat/voice mode tabs in the simulator. The microphone uses the configured LiveKit or
-Vapi path, with call controls in the drawer; the drawer title identifies the voice provider. Live voice calls still
-start a fresh provider session; shared durable cross-channel memory is not implemented yet. An agent that takes both
+Vapi path, with call controls in the drawer; the drawer title identifies the voice provider. Chat and voice are one
+conversation: starting a call sends the transcript so far as `history` (stored on the voice session, migration 044),
+and the LiveKit worker or the Vapi assistant gets it in its instructions and greets as someone picking up
+(`continueConversation`); typing after a call sends the call's lines with the typed turns. A chat-only assistant
+(no voice profile) is not locked out: it is simulated as a text chat, titled *Chat simulation*, with no Call button
+and a link to set up voice. The conversation lives in the drawer: closing it or starting a new conversation ends it,
+and real customer conversations do not yet carry over between a chat and a call. An agent that takes both
 directions can be simulated as either a caller or the person the agent rings. Edit and Delete stay available in the
 drawer header while it is open. Unsaved settings disable simulation until saved. The same drawer is available from
 Campaign Setup for the selected agent or inbound Gatekeeper; campaign simulations use the saved campaign script and
@@ -221,7 +229,7 @@ its test and phone calls. Admins see every entry; other members see setup change
   Cara…" reaches the right agent, and the agent's own prompt says what people call it. Admins set it on the profile
   (Agent identity) or in the editor drawer; a save without the field keeps it. The migration named existing agents:
   the demo agents their usual names, a voice agent its voice name, others the next free name from a fixed list.
-- **Avatar** (migration 032, `server/agent-avatars.ts`): an optional picture, shown in the AI Layer list, on the profile,
+- **Avatar** (migration 032, `server/agent-avatars.ts`): an optional picture, shown in the Assistants list, on the profile,
   in the campaign voice agent picker, the campaign header and the simulator; `web/AgentAvatar.vue` shows initials
   without one. Admins click the profile picture to upload; the browser crops and scales it to 256×256 WebP (PNG as a
   fallback). The server accepts only PNG, JPEG or WebP by content (never SVG), up to 256 KB, and serves it with a

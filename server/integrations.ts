@@ -8,7 +8,7 @@
 // - The table is reachable only by the control role, and its row-level security policy shows a transaction only
 //   the rows of the workspace it has named (dashboard.tenant_id). The tenant role has no access at all.
 // - A workspace without its own provider uses the platform's Anthropic key (ANTHROPIC_API_KEY), if one is set.
-// - A workspace's Ollama connection can also run AI Layer agent chats (`useAs`: the default chat backend, or the
+// - A workspace's Ollama connection can also run assistant chats (`useAs`: the default chat backend, or the
 //   fallback when an agent's own provider fails). Migration 041; the choice is applied in server/chat-backends.ts.
 // Data provider credentials for contact enrichment live in their own table, owned by the enrichment module.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
@@ -114,7 +114,7 @@ export function modelName(definition: ProviderDefinition, value: unknown) {
   return value.trim();
 }
 
-// The provider that can run AI Layer agent chats as a backend (server/ollama.ts), and how a workspace uses it.
+// The provider that can run assistant chats as a backend (server/ollama.ts), and how a workspace uses it.
 export const AGENT_CHAT_PROVIDER = 'ollama';
 export const agentChatRoles = ['default', 'fallback'] as const;
 export type AgentChatRole = typeof agentChatRoles[number];
@@ -166,7 +166,7 @@ export async function integrations(db: Client, tenant: string, actor: Actor) {
         configured: Boolean(row), model: row?.model ?? null, endpoint: row?.endpoint ?? null,
         hasKey: Boolean(row?.has_key), keyHint: row?.key_hint ?? null,
         active: Boolean(row?.active), updatedAt: row?.updated_at ?? null, updatedBy: row?.updated_by ?? null,
-        // Whether this provider can run AI Layer agent chats, and how this workspace uses it there (null: not at all).
+        // Whether this provider can run assistant chats, and how this workspace uses it there (null: not at all).
         agentChat: provider === AGENT_CHAT_PROVIDER, useAs: (row?.agent_chat as AgentChatRole | null | undefined) ?? null,
       };
     }),
@@ -180,7 +180,7 @@ async function registryProvider(db: Client, provider: unknown, missing: string, 
 }
 
 // Body: { model, endpoint? (providers with a workspace endpoint), apiKey?, useAs? }. An omitted apiKey keeps the stored
-// one and '' clears it. useAs ('default' | 'fallback' | null, Ollama only) says whether the connection runs AI Layer
+// one and '' clears it. useAs ('default' | 'fallback' | null, Ollama only) says whether the connection runs Assistants
 // agent chats; omitted keeps the stored choice.
 export async function saveIntegration(db: Client, tenant: string, actor: Actor, provider: unknown, body: Record<string, unknown>, correlation: string) {
   await context(db, tenant, actor.id, 'settings');
@@ -293,9 +293,9 @@ export async function savedConfig(db: Client, tenant: string, actor: Actor, prov
   }
 }
 
-// ---- AI Layer ------------------------------------------------------------------------------------------------
+// ---- Assistants ------------------------------------------------------------------------------------------------
 
-// The providers this workspace has saved and the platform still offers, for the AI Layer's agent form. No keys.
+// The providers this workspace has saved and the platform still offers, for the assistants' agent form. No keys.
 export async function savedProviders(db: Client, tenant: string) {
   await scope(db, tenant);
   const { rows } = await db.query('SELECT provider, model FROM dashboard.tenant_integrations WHERE tenant_id=$1', [tenant]);
@@ -316,7 +316,7 @@ export async function agentProvider(db: Client, tenant: string, provider: string
   return row ? config(tenant, found, row, model || row.model) : undefined;
 }
 
-// The workspace's agent chat backend (Settings, Integrations, "Use for AI Layer chat"), ready to call: the saved
+// The workspace's agent chat backend (Settings, Integrations, "Use for assistant chat"), ready to call: the saved
 // Ollama connection with its key, and whether it is the default or the fallback. Undefined when none is set, or a
 // platform admin turned the provider off. A key that no longer decrypts counts as none (logged), so agent chat
 // keeps working on the primary provider.

@@ -4,7 +4,7 @@
 // LiveKit the SIP outbound trunk for an outbound campaign's "Call my phone" test and the guided setup for running
 // the voice agent worker in the workspace's own LiveKit project; for Vapi the assistant setup, the default outbound
 // number and the bridge that lets Vapi assistants answer in LiveKit calls. The agents themselves (Gatekeeper, voice
-// profiles, simulator) are in the AI Layer. The server checks everything (server/voice.ts); the worker credential
+// profiles, simulator) are in Assistants. The server checks everything (server/voice.ts); the worker credential
 // is shown once and only its hash is stored.
 import { computed, onMounted, ref } from 'vue';
 import Icon from './Icon.vue';
@@ -132,7 +132,7 @@ onMounted(() => { void load(); void loadVapi(); });
       <button class="ghost small" type="submit" :disabled="busy || !dirty">Save</button>
     </form>
     <ul v-if="view" class="hint voice-settings-notes">
-      <li>The agents that take calls, the Gatekeeper and their simulators are in the <a class="row-link" :href="aiPage" @click.prevent="emit('navigate', aiPage)">AI Layer</a>.</li>
+      <li>The agents that take calls, the Gatekeeper and their simulators are in the <a class="row-link" :href="aiPage" @click.prevent="emit('navigate', aiPage)">Assistants</a>.</li>
       <template v-if="!onVapi">
         <li>The SIP outbound trunk is only for an outbound campaign's "Call my phone" test.</li>
         <li v-if="!view.ready">Voice calls are not enabled on this deployment yet (VOICE_AGENT_SECRET is missing).</li>
@@ -162,9 +162,9 @@ onMounted(() => { void load(); void loadVapi(); });
             {{ vapi.webhookSeenAt ? `Last event received ${ago(vapi.webhookSeenAt)}.` : 'No event received yet.' }}</p>
         </li>
         <li :class="{ done: vapi.linkedAgents > 0 }">
-          <p class="byo-step-title">Link assistants to AI Layer agents</p>
+          <p class="byo-step-title">Link Vapi assistants to your assistants</p>
           <p class="hint">{{ vapi.linkedAgents ? `${vapi.linkedAgents} ${vapi.linkedAgents === 1 ? 'agent is' : 'agents are'} linked.` : 'On an agent’s page, Voice, pick its Vapi assistant.' }}
-            Pick those agents on campaigns and as the Gatekeeper, as usual, in the <a class="row-link" :href="aiPage" @click.prevent="emit('navigate', aiPage)">AI Layer</a>.</p>
+            Pick those agents on campaigns and as the Gatekeeper, as usual, in the <a class="row-link" :href="aiPage" @click.prevent="emit('navigate', aiPage)">Assistants</a>.</p>
         </li>
         <li :class="{ done: !!vapi.defaultNumberId }">
           <p class="byo-step-title">Default number for outbound calls</p>
@@ -221,7 +221,7 @@ onMounted(() => { void load(); void loadVapi(); });
         <li :class="{ done: !!view.worker.seenAt }">
           <p class="byo-step-title">Verify</p>
           <p class="hint" role="status">{{ view.worker.seenAt ? `Your worker checked in ${ago(view.worker.seenAt)}.` : 'Your worker has not checked in yet. It does when it starts.' }}
-            Then talk to an agent in its simulator (AI Layer).</p>
+            Then talk to an agent in its simulator (Assistants).</p>
           <button class="ghost small" type="button" :disabled="busy" @click="load">Check again</button>
         </li>
       </ol>

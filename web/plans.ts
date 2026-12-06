@@ -35,7 +35,7 @@ export const plans: PublicPlan[] = [
       'Up to 50 seats',
       'Inbound and outbound campaigns',
       'Global dialer with caller IDs and credits',
-      'AI Layer: voice agents and Gatekeepers',
+      'Assistants: voice agents and Gatekeepers',
       'CRM, lead stages and data enrichment',
       'Quality scorecards and call records',
       'Bring your own carrier and AI models'

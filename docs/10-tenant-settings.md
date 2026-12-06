@@ -22,7 +22,7 @@ sets up and chooses its own provider:
 | Microsoft Azure OpenAI | the deployment name | required (`api-key` header) | `<resource>/openai/deployments/<deployment>/chat/completions?api-version=…` |
 | Ollama | as the server names it | optional | `<server address>/v1/chat/completions` |
 
-Ollama can also run AI Layer agent chats: see "AI Layer chat backend" below.
+Ollama can also run assistant chats: see "assistant chat backend" below.
 
 This list is the platform's Model providers registry ([14-model-providers.md](14-model-providers.md)): platform
 admins can change an endpoint, add a provider or turn one off without a code change.
@@ -38,10 +38,10 @@ API (all admin-only, JSON):
 - `PUT /api/tenants/:id/integrations/assistant` `{ provider: 'platform' | provider }`.
 - `POST /api/tenants/:id/integrations/:provider/test`: one short request with the saved settings; returns `{ ok, problem }` where problem is `auth`, `model`, `rate`, `unreachable` or `failed`.
 
-## AI Layer chat backend
+## Assistant chat backend
 
 An admin can set the workspace's Ollama connection (server address, optional API key, model) as the chat backend
-for AI Layer agents: the drawer's *Use for AI Layer chat* choice, stored as `tenant_integrations.agent_chat`
+for assistants: the drawer's *Use for assistant chat* choice, stored as `tenant_integrations.agent_chat`
 (migration 041, Ollama rows only). The list shows the choice under the provider's name, and `GET` returns
 `agentChat` (whether a provider offers it) and `useAs` per provider.
 
@@ -51,7 +51,7 @@ for AI Layer agents: the drawer's *Use for AI Layer chat* choice, stored as `ten
 | Default | Ollama first. If its first request fails (unreachable, rate limited, rejected key or model), the agent's own models take over in order. |
 | Fallback | The agent's own models. Ollama runs only after every one of them has failed on its first request. |
 
-It applies to every chat an AI Layer agent answers: the simulator's typed turns and Command Center hand-offs. The
+It applies to every chat an assistant answers: the simulator's typed turns and Command Center hand-offs. The
 backend runs Ollama's native `POST <server>/api/chat` (server/ollama.ts) so the context window (`num_ctx`) is sized
 to fit the agent's compiled profile; the Command Center keeps using the OpenAI-compatible endpoint above. The same
 address rules, key encryption and redirect and size limits apply. `OLLAMA_BASE_URL` sends both kinds of Ollama

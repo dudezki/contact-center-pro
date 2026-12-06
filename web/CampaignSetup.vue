@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Campaign setup tab: the call script every agent follows, the campaign's knowledge (the client account it works:
-// company, products and pricing, policies and FAQs, rules, documents), the AI Layer agent that takes its AI calls,
+// company, products and pricing, policies and FAQs, rules, documents), the assistant that takes its AI calls,
 // and the ideal customer profile (ICP) the campaign targets. The campaign's manager and admins edit it here; everyone else who
 // works the campaign reads it as their call guide. The server checks the role, the campaign and every value again
 // on save (saveCampaignSetup in server/campaigns.ts) and refuses a save over someone else's newer version.
@@ -35,7 +35,7 @@ watch(() => props.setup.documents, (next) => { documents.value = [...next]; });
 watch(touched, (value) => emit('dirty', value));
 
 const usesAi = computed(() => props.agentMode !== 'human');
-// The AI Layer agent that speaks on this campaign, if any (as in CampaignVoice.vue). It speaks from its own voice
+// The assistant that speaks on this campaign, if any (as in CampaignVoice.vue). It speaks from its own voice
 // profile, so the campaign persona fields are not used and fold away.
 const speaking = computed(() => speakingAgent(props.voice));
 // Knowledge groups open in the shared drawer from their summary card (no fold-out sections); App.vue makes the page
@@ -194,7 +194,7 @@ function discard() { form.value = copy(props.setup); }
 
     <section class="cs-section" aria-labelledby="setup-agent">
       <header class="cs-head"><h2 id="setup-agent">AI agent</h2>
-        <p>{{ usesAi ? 'The AI Layer agent that takes this campaign’s AI calls, with the script and knowledge above as context.' : 'Not used: this campaign has human agents only.' }}</p></header>
+        <p>{{ usesAi ? 'The assistant that takes this campaign’s AI calls, with the script and knowledge above as context.' : 'Not used: this campaign has human agents only.' }}</p></header>
       <div class="cs-fields">
         <p v-if="!usesAi" class="hint cs-full">Pick an agent here when the campaign switches to AI or blended.</p>
         <CampaignVoiceAgent v-else class="cs-full" :tenant="tenant" :campaign="campaign" :campaign-name="campaignName" :direction="direction" :voice="voice" :unsaved="touched"

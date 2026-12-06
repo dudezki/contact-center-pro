@@ -359,7 +359,7 @@ export async function createTeam(db: Client, tenant: string, actor: Actor, body:
 // Campaign setup: the script agents follow, the campaign's knowledge (the client account it works: company details,
 // products and pricing, policies, FAQs, rules and documents) and its ideal customer profile. Everyone who can open
 // the campaign reads it; its manager and admins change it. The old persona fields are kept in the table but no longer
-// written or used: AI calls are always taken by an AI Layer agent (migration 031).
+// written or used: AI calls are always taken by an assistant (migration 031).
 export const tones = ['professional', 'friendly', 'consultative', 'direct', 'empathetic'] as const;
 export const companySizes = ['1-10', '11-50', '51-200', '201-1000', '1001-5000', '5000+'] as const;
 const setupLimits = {

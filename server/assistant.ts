@@ -34,7 +34,7 @@ const MAX_TURNS = 20;
 const MAX_CHARS = 4000;
 const MAX_STEPS = 6;
 const DEADLINE_MS = 50_000;
-// With AI Layer agents in play a question may take longer: the function allows 300 seconds (scripts/build-vercel.ts).
+// With assistants in play a question may take longer: the function allows 300 seconds (scripts/build-vercel.ts).
 const AGENT_DEADLINE_MS = 240_000;
 const RESULT_CHARS = 12_000;
 const LIST_ITEMS = 40;
@@ -45,7 +45,7 @@ const SAVED_THINKING = 6000;
 
 type Tool = DataTool;
 
-// The read-only data tools. AI Layer agents pick from this same catalog (server/agents.ts).
+// The read-only data tools. Assistants pick from this same catalog (server/agents.ts).
 export const tools: Tool[] = [
   { name: 'workload_overview', label: 'Overview', action: 'overview',
     description: 'Conversation counts by status (open, pending, closed) and by queue. For agents, only their own conversations.',
@@ -341,7 +341,7 @@ async function answerSteps(tenant: string, actor: Actor, turns: Turn[], correlat
   const provider = await transaction((db) => chosenConfig(db, tenant, choice));
   limit(actor.id);
   const allowed = tools.filter((tool) => workspace.permissions.includes(tool.action));
-  // The AI Layer's daily token cap: near it the Command Center answers alone, at it in basic mode.
+  // The assistants' daily token cap: near it the Command Center answers alone, at it in basic mode.
   const budget = provider ? await transaction((db) => aiBudget(db, tenant, workspace.role)) : undefined;
   if (!provider || budget?.exhausted) {
     await transaction((db) => audit(db, actor.id, tenant, 'assistant.ask_basic', correlation));

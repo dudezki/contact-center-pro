@@ -29,7 +29,7 @@ const providers = ['Twilio', 'Telnyx', 'Vonage', 'Vapi', 'LiveKit', 'Azure Commu
 
 const features = [
   { icon: 'conversations', title: 'One inbox for every channel', text: 'Voice, chat and email land in one queue with owners, notes, history and SLAs. Agents never switch tabs to help a customer.', wide: true },
-  { icon: 'agents', title: 'AI Layer', text: 'Voice agents, Gatekeepers and data agents with one shared instruction set, a simulator and tools that run with the caller\'s own permissions.' },
+  { icon: 'agents', title: 'Assistants', text: 'Voice agents, Gatekeepers and data agents with one shared instruction set, a simulator and tools that run with the caller\'s own permissions.' },
   { icon: 'campaigns', title: 'Inbound and outbound campaigns', text: 'Staff campaigns with people and AI agents, attach knowledge and documents, and watch them dial live.' },
   { icon: 'calls', title: 'Global dialer', text: 'Caller IDs, international rules and an append-only credit ledger, on whichever carrier you already pay for.' },
   { icon: 'crm', title: 'CRM and lead stages', text: 'Contacts, prospect lists and lead stages from new to won, with field-level history and one-click enrichment.' },

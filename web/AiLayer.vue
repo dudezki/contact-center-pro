@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// AI Layer: the agents the Command Center can hand tasks to (server/agents.ts, docs/13-ai-layer.md).
+// Assistants: the agents the Command Center can hand tasks to (server/agents.ts, docs/13-ai-layer.md).
 // Everyone sees the agents they may invoke and what each one can read for them. Admins create and edit agents,
 // see their instructions and usage, and set the workspace's daily token cap. The server checks all of that.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';

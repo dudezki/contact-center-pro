@@ -1,4 +1,4 @@
-// Sample AI Layer agents for the demo workspaces (docs/13-ai-layer.md), each with a nickname. Safe to run on every
+// Sample assistants for the demo workspaces (docs/13-ai-layer.md), each with a nickname. Safe to run on every
 // deploy (scripts/vercel-db.ts), and it never brings back an agent an admin deleted:
 // - The first four (round 1) go only into a workspace that has never had an agent (no agents, no agent audit entries).
 // - Later samples (round 2) go into any demo workspace once: an audit entry `ai_agent.sample:<key>` records it, so a

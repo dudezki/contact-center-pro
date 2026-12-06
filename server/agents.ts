@@ -1,4 +1,4 @@
-// AI Layer: agents a workspace sets up, which the Command Center hands tasks to (docs/13-ai-layer.md).
+// Assistants: agents a workspace sets up, which the Command Center hands tasks to (docs/13-ai-layer.md).
 //
 // Guardrails live here, on the server, never only in a prompt:
 // - An agent has no access of its own. It is offered only the tools that are both in its setup and allowed for the

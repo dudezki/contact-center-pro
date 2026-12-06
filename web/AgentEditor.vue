@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The AI Layer agent editor drawer, used by the AI Layer table for creation and list edits.
+// The assistant editor drawer, used by Assistants table for creation and list edits.
 // Admins only; the server checks `ai_manage` and the agent's version on every save.
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from './Icon.vue';
@@ -84,7 +84,7 @@ onBeforeUnmount(() => emit('drawer', false));
     <Transition name="slide" appear>
     <div class="panel-layer">
       <QuickView :title="source ? form.name || 'Agent' : 'New agent'" @close="close">
-        <template #eyebrow>AI Layer agent</template>
+        <template #eyebrow>Assistant</template>
         <form id="agent-form" class="side-form" @input="dirty = true" @change="dirty = true" @submit.prevent="save">
           <label>Name<input v-model="form.name" required maxlength="60" autocomplete="off" placeholder="Campaign analyst"></label>
           <label>Nickname <span class="muted">optional, what people call it</span><input v-model="form.nickname" maxlength="30" autocomplete="off" placeholder="Cara"></label>

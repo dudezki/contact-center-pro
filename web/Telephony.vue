@@ -154,7 +154,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
   <div v-if="!view && !problem" class="skeleton" role="status"><span class="sr-only">Loading telephony…</span><i></i><i></i></div>
 
   <template v-if="view && part === 'providers'">
-    <p class="hint section-note">Carriers are setup only for now: credentials, connection tests, numbers, routing and signed webhooks are live, and their calls in this app are still simulated. Voice agents (set up in the AI Layer) take real calls through LiveKit or Vapi; each one's voice call settings are in its row.</p>
+    <p class="hint section-note">Carriers are setup only for now: credentials, connection tests, numbers, routing and signed webhooks are live, and their calls in this app are still simulated. Voice agents (set up in Assistants) take real calls through LiveKit or Vapi; each one's voice call settings are in its row.</p>
     <div class="table-wrap bleed"><table v-cards class="inbox integrations" aria-labelledby="telephony-title">
       <thead><tr><th scope="col">Provider</th><th scope="col" class="hide-sm">Can do</th><th scope="col" class="hide-sm">Credentials</th><th scope="col">Numbers</th><th scope="col" class="status-col">Status</th><th scope="col" class="view-col"><span class="sr-only">Actions</span></th></tr></thead>
       <tbody><tr v-for="item in view.providers" :key="item.provider">

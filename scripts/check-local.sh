@@ -44,7 +44,7 @@ export MOCK_ANTHROPIC_URL=http://127.0.0.1:4181
 # Live updates publish to the same stand-in's Ably endpoints (the browser check cannot reach Ably and keeps polling).
 # Workspace providers (Settings, Integrations), Apollo enrichment and Vapi talk to the same stand-in: OpenAI and Google AI
 # through their base URLs, Ollama through a loopback address, which ALLOW_PRIVATE_LLM_ENDPOINTS permits for this check only.
-# OLLAMA_BASE_URL also sends every Ollama request there (including the AI Layer's native /api/chat backend), whatever
+# OLLAMA_BASE_URL also sends every Ollama request there (including the assistants' native /api/chat backend), whatever
 # address a test saves, so the check never calls a real Ollama server.
 # Self-serve sign-up sends its verification and reset emails to the same stand-in's Resend endpoint (GET /email-log).
 # The voice agent check acts as the worker (agent/) with a check-only secret and a placeholder LiveKit project.

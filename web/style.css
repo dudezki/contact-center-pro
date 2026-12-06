@@ -1968,7 +1968,7 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .pop-enter-from, .pop-leave-to { opacity: 0; transform: translateY(-4px); }
 @media (max-width: 900px) { .bell-panel { position: fixed; top: calc(var(--stage-head) + 4px); right: 12px; left: 12px; width: auto; } }
 
-/* AI Layer (web/AiLayer.vue) and agent hand-offs in the Command Center chat (web/Handoffs.vue) */
+/* Assistants (web/AiLayer.vue) and agent hand-offs in the Command Center chat (web/Handoffs.vue) */
 .block-head .head-action { margin-left: auto; align-self: center; display: inline-flex; align-items: center; gap: 6px; }
 .block-head .head-action .icon { width: 15px; height: 15px; }
 .ai-agents .tool-list { font-size: 13px; color: var(--ink-2); }
@@ -2046,7 +2046,7 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 }
 .agent-instructions { margin: 12px 0 0; padding: 12px 14px; max-width: 80ch; white-space: pre-wrap; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunk); font-size: 14px; line-height: 1.55; }
 
-/* AI Layer: an agent's ordered model list (editor) and its read-only order (profile). */
+/* Assistants: an agent's ordered model list (editor) and its read-only order (profile). */
 .model-list { grid-column: 1 / -1; display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; counter-reset: model; }
 .model-list li { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; counter-increment: model; }
 .model-list li::before { content: counter(model) "."; color: var(--muted); font-size: 13px; text-align: right; }
@@ -2257,7 +2257,7 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
   .pair.three { grid-template-columns: 1fr; }
 }
 
-/* Voice agents: campaign voice agent picker, Telephony voice settings, AI Layer voice profile and simulator. */
+/* Voice agents: campaign voice agent picker, Telephony voice settings, Assistants voice profile and simulator. */
 .campaign-voice { display: grid; gap: 10px; min-width: 0; }
 .campaign-voice > label { max-width: 420px; }
 .phone-test { display: grid; grid-template-columns: minmax(0, 260px) auto; align-items: end; gap: 6px 10px; }
@@ -2290,7 +2290,7 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .byo-name input { flex: 1; min-width: 0; }
 .byo-command { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunk); overflow-x: auto; font-size: 12px; white-space: pre; }
 
-/* AI Layer agent profile: the contact record layout (.contact-profile) with an agent's own details. */
+/* Assistant profile: the contact record layout (.contact-profile) with an agent's own details. */
 /* A single identity header and lighter separators keep the agent profile readable. */
 .agent-profile .record-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 24px; }
 .agent-profile .record-title { flex: 1 1 320px; border: 0; }
@@ -2400,7 +2400,7 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .evidence-tags { display: inline-flex; flex-wrap: nowrap; gap: 4px; }
 .evidence-on { color: var(--pine); background: var(--pine-soft); }
 
-/* AI Layer agent → Voice → Vapi assistant (web/AgentVapi.vue) */
+/* Assistant → Voice → Vapi assistant (web/AgentVapi.vue) */
 .agent-vapi { display: grid; gap: 10px; margin-bottom: 20px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); }
 .agent-vapi .block-head { margin: 0; }
 .agent-vapi :is(.hint, .alert) { margin: 0; }
@@ -2470,13 +2470,13 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .onboarding-steps li { padding-block: 4px; }
 .onboarding-steps .check { font-weight: 500; }
 
-/* AI Layer list (web/AiLayer.vue): voice agents are ordinary rows with a small chip; the Gatekeeper's is tinted. */
+/* the Assistants list (web/AiLayer.vue): voice agents are ordinary rows with a small chip; the Gatekeeper's is tinted. */
 .voice-chip { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: var(--sunk); color: var(--muted); font-size: 11.5px; font-weight: 600; vertical-align: 1px; white-space: nowrap; }
 .voice-chip .icon { width: 12px; height: 12px; }
 .voice-chip.gatekeeper { background: var(--violet-soft); color: var(--violet); }
 .record-related section > .ghost.small { justify-self: start; margin-top: 4px; }
 
-/* AI Layer assistant workspace */
+/* Assistants assistant workspace */
 .assistant-workspace .record { grid-template-columns: minmax(0, 1fr); grid-template-areas: "feed"; grid-template-rows: minmax(0, 1fr); }
 .assistant-workspace .record-feed { padding-inline: clamp(20px, 3vw, 44px); }
 .assistant-prompt-head h2 { font-size: 15px; margin: 0; }
@@ -2903,7 +2903,7 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 .md-tool:disabled { opacity: .35; cursor: default; }
 .md-editor-tools .md-tool:nth-child(3), .md-editor-tools .md-tool:nth-child(5) { margin-right: 6px; }
 
-/* AI Layer agent avatar (web/AgentAvatar.vue): picture or initials, round, three sizes. */
+/* Assistant avatar (web/AgentAvatar.vue): picture or initials, round, three sizes. */
 .agent-avatar { position: relative; display: inline-grid; place-items: center; flex: none; overflow: hidden; border-radius: 50%; color: #fff; font-weight: 700; letter-spacing: .02em; }
 .agent-avatar.is-sm { width: 30px; height: 30px; font-size: 11px; }
 .agent-avatar.is-md { width: 38px; height: 38px; font-size: 12.5px; }

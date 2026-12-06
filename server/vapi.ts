@@ -1,7 +1,7 @@
-// Vapi as a voice backend (docs/19-vapi.md): a workspace brings its own Vapi assistants and links them to AI Layer
-// agents. The shared AI Layer instructions replace the provider prompt on every call.
+// Vapi as a voice backend (docs/19-vapi.md): a workspace brings its own Vapi assistants and links them to Assistants
+// agents. The shared assistant instructions replace the provider prompt on every call.
 //
-// - Linking: an AI Layer agent links one assistant from the workspace's own Vapi account. Its shared instructions,
+// - Linking: an assistant links one assistant from the workspace's own Vapi account. Its shared instructions,
 //   first message and call length come from the app; tools, model and voice stay as the tenant built them.
 // - Outbound: "Call my phone" on an outbound campaign places the call with POST /call from the campaign's Vapi number
 //   (or the workspace default). Live carrier dialing for campaigns stays simulated, as with LiveKit.
@@ -23,8 +23,8 @@ import { agentEvent } from './agents.ts';
 import { publishFloor } from './callcenter.ts';
 import { providerCredentials, useCallHandler, type WebhookResponse } from './telephony.ts';
 import { vapiBase, type Credentials } from './telephony-providers.ts';
-import { compileProfile, readProfile, type CallDirection, type VoiceProfile } from './voice-profile.ts';
-import { maskNumber, phoneTestLimits, resolveAgent, settingsRow, startAgentTest, startTestCall, startPhoneTest } from './voice.ts';
+import { compileProfile, continueConversation, readProfile, type CallDirection, type HistoryTurn, type VoiceProfile } from './voice-profile.ts';
+import { maskNumber, parseHistory, phoneTestLimits, resolveAgent, settingsRow, startAgentTest, startTestCall, startPhoneTest } from './voice.ts';
 
 export type VapiAssistant = { id: string; name: string; model: string | null; transcriber: string | null; voice: string | null; updatedAt: string | null };
 type Raw = Record<string, unknown>;
@@ -77,7 +77,7 @@ async function vapiKey(db: Client, tenant: string) {
 }
 
 // ---- Per-call overrides ----------------------------------------------------------------------------------------
-// The linked assistant keeps its model, tools and voice, but always receives the AI Layer's compiled instructions.
+// The linked assistant keeps its model, tools and voice, but always receives the assistants' compiled instructions.
 export function buildOverrides(assistant: Raw, compiled: { instructions: string; greeting: string; maxCallSeconds: number }): Raw | undefined {
   const overrides: Raw = {};
   const model = record(assistant.model);
@@ -100,7 +100,8 @@ export async function linkedAgent(db: Client, tenant: string, direction: CallDir
 }
 
 // Everything the overrides need, worked out inside a transaction; the live assistant is fetched after it.
-export async function callPlan(db: Client, tenant: string, agent: Linked, direction: CallDirection, campaignId: string | null) {
+// history: the conversation a browser call continues (typed first in the simulator), if any.
+export async function callPlan(db: Client, tenant: string, agent: Linked, direction: CallDirection, campaignId: string | null, history: HistoryTurn[] = []) {
   await enterControl(db);
   const { rows: [workspace] } = await db.query('SELECT display_name FROM dashboard.tenants WHERE id = $1', [tenant]);
   await enterTenant(db, tenant);
@@ -109,7 +110,7 @@ export async function callPlan(db: Client, tenant: string, agent: Linked, direct
   const context = setup && campaign ? { name: campaign.name as string, setup } : undefined;
   return {
     assistant: agent.assistant,
-    compiled: compileProfile(agent.profile, agent.instructions, direction, workspace.display_name, context),
+    compiled: continueConversation(compileProfile(agent.profile, agent.instructions, direction, workspace.display_name, context), history),
   };
 }
 
@@ -168,7 +169,7 @@ export async function saveVapiNumber(db: Client, tenant: string, actor: Actor, b
   return vapiStatus(db, tenant, actor);
 }
 
-// ---- An AI Layer agent's linked assistant -------------------------------------------------------------------------
+// ---- An assistant's linked assistant -------------------------------------------------------------------------
 // GET: the link and the workspace's assistants to pick from (fetched from Vapi outside any transaction).
 export async function agentVapi(tenant: string, actor: Actor, id: string) {
   const prepared = await transaction(async (db) => {
@@ -221,7 +222,7 @@ export async function saveAgentVapi(tenant: string, actor: Actor, id: string, bo
 }
 
 // The parts of a template assistant a new one copies: how it hears, thinks and speaks. Its prompt is not copied
-// (the AI Layer's compiled instructions replace it on every call), nor anything tied to the template itself.
+// (the assistants' compiled instructions replace it on every call), nor anything tied to the template itself.
 export function assistantFromTemplate(template: Raw | null, agent: { name: string; greeting: string }): Raw {
   const model = record(template?.model);
   const copy = (source: Raw, keys: string[]) => Object.fromEntries(keys.filter((key) => source[key] !== undefined).map((key) => [key, source[key]]));
@@ -240,7 +241,7 @@ export function assistantFromTemplate(template: Raw | null, agent: { name: strin
 
 // POST { templateId? }: creates an assistant in the workspace's own Vapi account for this agent and links it. It
 // copies the template's model, tools, voice and transcriber (the template defaults to the workspace's default
-// assistant); without one Vapi's own defaults apply. Vapi is called outside any transaction.
+// Assistant); without one Vapi's own defaults apply. Vapi is called outside any transaction.
 export async function createAgentVapi(tenant: string, actor: Actor, id: string, body: Raw, correlation: string) {
   const templateId = body.templateId === undefined || body.templateId === null || body.templateId === '' ? undefined
     : vapiId(body.templateId) ?? reject(400, 'invalid_vapi_assistant');
@@ -278,6 +279,7 @@ export async function createAgentVapi(tenant: string, actor: Actor, id: string, 
 
 // Browser tests can use Vapi directly when the workspace selects Vapi or has no LiveKit project.
 export async function browserTest(tenant: string, actor: Actor, target: { agent: string } | { campaign: string }, body: Raw, correlation: string, origin: string) {
+  const history = parseHistory(body.history);
   const prepared = await transaction(async (db) => {
     const workspace = await context(db, tenant, actor.id, 'agent' in target ? 'ai_manage' : 'campaign_manage');
     const liveKit = await liveKitFor(db, tenant);
@@ -287,7 +289,7 @@ export async function browserTest(tenant: string, actor: Actor, target: { agent:
       await enterControl(db);
       const grant = 'agent' in target
         ? await startAgentTest(db, tenant, actor, target.agent, body, correlation, forceLiveKit)
-        : await startTestCall(db, tenant, actor, target.campaign, correlation, forceLiveKit);
+        : await startTestCall(db, tenant, actor, target.campaign, correlation, forceLiveKit, history);
       return { grant };
     };
 
@@ -317,7 +319,7 @@ export async function browserTest(tenant: string, actor: Actor, target: { agent:
     }
     const key = await vapiKey(db, tenant);
     if (!key) return reject(409, 'vapi_not_connected');
-    const plan = await callPlan(db, tenant, agent, direction, campaignId);
+    const plan = await callPlan(db, tenant, agent, direction, campaignId, history);
     await enterControl(db);
     await audit(db, actor.id, tenant, 'voice.vapi_web_test', correlation, campaignId ?? agent.id);
     return { key, plan };

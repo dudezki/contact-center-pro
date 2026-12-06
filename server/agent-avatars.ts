@@ -1,5 +1,5 @@
-// AI Layer agent avatars (docs/13-ai-layer.md, "Avatars", migration 032). An admin uploads a picture; everyone who
-// can open the AI Layer sees it. Only PNG, JPEG or WebP, recognised by their bytes (never SVG, which can carry
+// Assistant avatars (docs/13-ai-layer.md, "Avatars", migration 032). An admin uploads a picture; everyone who
+// can open Assistants sees it. Only PNG, JPEG or WebP, recognised by their bytes (never SVG, which can carry
 // script), up to 256 KB: the browser crops and scales to 256×256 first. Served with a sandbox CSP and nosniff.
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -34,7 +34,7 @@ async function readImage(req: IncomingMessage) {
 export const avatarUrl = (tenant: string, agent: string, hash: string | null) =>
   hash ? `/api/tenants/${tenant}/ai-agents/${agent}/avatar?v=${hash.slice(0, 16)}` : null;
 
-// POST /api/tenants/:id/ai-agents/:agent/avatar with the image as the raw body. AI Layer admins.
+// POST /api/tenants/:id/ai-agents/:agent/avatar with the image as the raw body. Assistants admins.
 export async function uploadAvatar(req: IncomingMessage, tenant: string, actor: Actor, agent: string, correlation: string) {
   const data = await readImage(req);
   const type = imageType(data) ?? reject(415, 'avatar_type_not_allowed');
@@ -53,7 +53,7 @@ export async function uploadAvatar(req: IncomingMessage, tenant: string, actor: 
   });
 }
 
-// DELETE /api/tenants/:id/ai-agents/:agent/avatar: back to initials. AI Layer admins.
+// DELETE /api/tenants/:id/ai-agents/:agent/avatar: back to initials. Assistants admins.
 export async function removeAvatar(db: Client, tenant: string, actor: Actor, agent: string, correlation: string) {
   await context(db, tenant, actor.id, 'ai_manage');
   await enterTenant(db, tenant);
@@ -65,7 +65,7 @@ export async function removeAvatar(db: Client, tenant: string, actor: Actor, age
   return { avatar: null };
 }
 
-// GET /api/tenants/:id/ai-agents/:agent/avatar: anyone in the workspace who can open the AI Layer.
+// GET /api/tenants/:id/ai-agents/:agent/avatar: anyone in the workspace who can open Assistants.
 export async function serveAvatar(db: Client, res: ServerResponse, tenant: string, actor: Actor, agent: string) {
   await tenantAction(db, tenant, actor.id, 'overview');
   const { rows: [row] } = await db.query(`SELECT media_type AS type, data FROM dashboard.ai_layer_agent_avatars WHERE tenant_id = $1 AND agent_id = $2`, [tenant, agent]);

@@ -50,7 +50,7 @@ export type CampaignDetail = {
   // members are names in the same order as memberIds.
   options: { managers: (PersonRef & { role: 'admin' | 'manager' })[]; agents: PersonRef[]; teams: { id: string; name: string; memberIds: string[]; members: string[] }[] };
 };
-// Which AI Layer voice agent takes a campaign's calls (server/voice.ts). agentId null: the Gatekeeper (inbound) or
+// Which voice assistant takes a campaign's calls (server/voice.ts). agentId null: the Gatekeeper (inbound) or
 // the campaign's own Setup persona.
 export type CampaignVoice = {
   agentId: string | null; gatekeeper: { id: string; name: string; slug: string } | null;
@@ -59,7 +59,7 @@ export type CampaignVoice = {
   phoneTest: boolean; trunk: boolean; backend: string;
   simulationProvider: 'livekit' | 'vapi';
 };
-// The AI Layer agent that speaks on a campaign's AI calls: the one picked on it if still active, otherwise the
+// The assistant that speaks on a campaign's AI calls: the one picked on it if still active, otherwise the
 // Gatekeeper (inbound). Null when the campaign's own Setup persona answers. Shared by the header, Setup and voice section.
 export function speakingAgent(voice: CampaignVoice) {
   const chosen = voice.options.find((item) => item.id === voice.agentId);
@@ -132,7 +132,7 @@ export type LlmIntegration = {
   provider: LlmProvider; label: string; keyRequired: boolean; customEndpoint: boolean; models: string[] | null; suggestedModel: string; available: boolean;
   configured: boolean; model: string | null; endpoint: string | null; hasKey: boolean; keyHint: string | null;
   active: boolean; updatedAt: string | null; updatedBy: string | null;
-  // agentChat: this provider can run AI Layer agent chats (Ollama). useAs: how this workspace uses it there.
+  // agentChat: this provider can run assistant chats (Ollama). useAs: how this workspace uses it there.
   agentChat: boolean; useAs: 'default' | 'fallback' | null;
 };
 export type IntegrationsView = {
@@ -161,7 +161,7 @@ export type TelephonyView = {
   secretStorage: boolean; providers: TelephonyProviderView[]; numbers: TelephonyNumber[]; events: TelephonyEvent[];
   targets: { queues: { id: string; name: string }[]; campaigns: { id: string; name: string; direction: 'inbound' | 'outbound'; status: string }[] };
 };
-// AI Layer (server/agents.ts). Instructions and usage come back only for admins.
+// Assistants (server/agents.ts). Instructions and usage come back only for admins.
 // An agent's ordered model list; a null model uses the model saved for that provider. The first that answers is used.
 export type AgentModel = { provider: LlmProvider; model: string | null };
 export type AiAgent = {
@@ -330,18 +330,18 @@ const messages: Record<string,string> = {
   vapi_assistant_not_found: 'That assistant is not in your Vapi account any more. Pick another one.',
   invalid_vapi_assistant: 'Pick an assistant from the list.',
   invalid_vapi_number: 'Pick one of your synced Vapi numbers.',
-  vapi_assistant_missing: 'This campaign’s voice agent has no linked Vapi assistant. Link one on its AI Layer page (Voice).',
+  vapi_assistant_missing: 'This campaign’s voice agent has no linked Vapi assistant. Link one on its assistant page (Voice).',
   vapi_number_missing: 'No Vapi number to call from. Assign one to this campaign, or pick a default in Telephony → Voice calls.',
   vapi_browser_unavailable: 'Browser calls through Vapi are not available yet. Use “Call my phone” on an outbound campaign to try a Vapi assistant.',
   invalid_voice_backend: 'Choose one of the listed voice backends.',
   invalid_outbound_trunk: 'Enter the SIP outbound trunk ID from LiveKit (for example ST_abc123).',
-  invalid_voice_agent: 'Choose one of this workspace’s AI Layer agents.',
-  voice_agent_wrong_direction: 'That agent does not take calls in this direction. Change its voice direction on its AI Layer page.',
+  invalid_voice_agent: 'Choose one of this workspace’s assistants.',
+  voice_agent_wrong_direction: 'That agent does not take calls in this direction. Change its voice direction on its assistant page.',
   voice_agent_in_use: 'A campaign uses this agent in that direction. Pick another agent for the campaign first.',
   gatekeeper_needs_inbound: 'This agent is the Gatekeeper, so it must answer inbound calls. Choose another Gatekeeper first.',
   gatekeeper_exists: 'This workspace already has a Gatekeeper.',
   voice_agent_unavailable: 'No voice agent can take this call. Check the agent’s voice direction and that it is on.',
-  outbound_trunk_missing: 'Add a SIP outbound trunk in AI Layer → Voice agents first.',
+  outbound_trunk_missing: 'Add a SIP outbound trunk in Assistants → Voice agents first.',
   invalid_agent_name: 'Use letters, numbers, dashes or underscores for the agent name (up to 64).',
   campaign_not_outbound: 'Phone test calls are for outbound campaigns.',
   number_do_not_call: 'That number is marked do-not-call in the CRM.',
@@ -349,6 +349,7 @@ const messages: Record<string,string> = {
   phone_not_answered: 'The phone was not answered.',
   voice_dial_failed: 'The call could not be placed. Check the SIP outbound trunk in LiveKit.',
   invalid_turns: 'The conversation could not be sent. Start the simulation again.',
+  invalid_channel: 'A campaign is simulated as a call. Open the assistant itself to try it in chat.',
   ai_budget_exhausted: 'Today’s AI token budget is used up. Try again tomorrow or raise the cap.',
   agent_changed: 'Someone saved this agent while you were editing. Reload to see their changes.',
   invalid_voice_name: 'Give the agent a name to introduce itself with.',
@@ -451,7 +452,7 @@ const messages: Record<string,string> = {
   avatar_empty: 'That picture is empty.',
   invalid_nickname: 'A nickname starts with a letter and has up to 30 letters, spaces, apostrophes, dots or hyphens.',
   nickname_taken: 'Another agent in this workspace already has that nickname.',
-  voice_agent_required: 'Pick the AI Layer agent that takes this campaign’s calls first (Setup, AI agent).',
+  voice_agent_required: 'Pick the assistant that takes this campaign’s calls first (Setup, AI agent).',
   invalid_knowledge: 'One of the knowledge fields is too long.',
   invalid_faqs: 'Each FAQ needs a question and an answer, up to 30.',
   document_too_large: 'That file is over 4 MB.',
@@ -487,7 +488,7 @@ const messages: Record<string,string> = {
   invalid_api_key: 'Paste the API key exactly as the provider shows it, without spaces.',
   invalid_model: 'Enter the model name as the provider spells it.',
   invalid_endpoint: 'Enter the server address, for example https://ollama.example.com.',
-  invalid_use_as: 'Choose how AI Layer agents use this provider.',
+  invalid_use_as: 'Choose how assistants use this provider.',
   endpoint_https_required: 'The server address must start with https://.',
   endpoint_unresolvable: 'That server address could not be found.',
   endpoint_not_public: 'The server address must be reachable on the public internet, not a private or local network.',

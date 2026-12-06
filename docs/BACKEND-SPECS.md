@@ -37,9 +37,9 @@ the same compiled result. Moving an agent from LiveKit to Vapi changes the backe
 can also link a workspace's own Vapi assistant and apply our profile as `none`, `append` or `replace`
 (migration `026_vapi.sql`).
 
-### AI Layer = agents, Telephony = capabilities
+### Assistants = agents, Telephony = capabilities
 
-- **AI Layer** (`/workspaces/<id>/agents`, `server/agents.ts`, docs/13-ai-layer.md) holds *the agents*: one list,
+- **Assistants** (`/workspaces/<id>/agents`, `server/agents.ts`, docs/13-ai-layer.md) holds *the agents*: one list,
   each with a type-specific profile, its voice profile, Gatekeeper role and simulator.
 - **Settings → Integrations → Telephony** (`web/VoiceSettings.vue`, `web/Telephony.vue`) holds *the capabilities
   they use*: carriers and numbers, the voice backend, the SIP outbound trunk, your own LiveKit.

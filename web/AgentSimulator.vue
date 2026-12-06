@@ -9,6 +9,12 @@ import Icon from './Icon.vue';
 import { api, ApiError, streamApi, type AgentVoiceView } from './api';
 import { usePhoneSheet } from './chat';
 
+// The simulator of one assistant, in the shared right-side drawer. An assistant is channel-agnostic: one with a voice
+// profile is tried as a typed rehearsal of a call and can be called live; one without (chat only) is tried as a
+// text chat, with no direction and no call. Typed turns and call lines are one conversation: a call starts with what
+// was typed so far, and typing after a call continues with what was said (server/voice.ts, simulateAgent and
+// parseHistory).
+
 const props = withDefaults(defineProps<{
   tenant: string;
   agentId: string;
@@ -67,6 +73,20 @@ const savedDirections = computed(() => {
 const simDirection = ref<'inbound' | 'outbound'>('inbound');
 watch(savedDirections, (list) => { if (list.length && !list.includes(simDirection.value as never)) simDirection.value = list[0]!; }, { immediate: true });
 const turns = ref<Turn[]>([]);
+// No voice profile: a chat-only assistant (campaigns are always calls).
+const chatOnly = computed(() => !campaignSimulation.value && Boolean(view.value) && savedDirections.value.length === 0);
+// The conversation as the server takes it: final lines only, a side's neighbouring lines joined, the latest 40.
+function history(list: Turn[]) {
+  const merged: { role: Turn['role']; content: string }[] = [];
+  for (const turn of list) {
+    const content = turn.content.trim();
+    if (turn.partial || !content) continue;
+    const last = merged.at(-1);
+    if (last?.role === turn.role) last.content = `${last.content} ${content}`.slice(0, 2000);
+    else merged.push({ role: turn.role, content: content.slice(0, 2000) });
+  }
+  return merged.slice(-40);
+}
 const pendingTurns = ref<Turn[]>([]);
 const visibleTurns = computed(() => [...turns.value, ...pendingTurns.value]);
 // The turns as chat messages for the shared bubble system (web/ChatThread.vue). A turn keeps the time it first appeared.
@@ -77,7 +97,9 @@ const threadMessages = computed<ThreadMessage[]>(() => visibleTurns.value.map((t
   partial: turn.partial, writing: thinking.value && index === visibleTurns.value.length - 1 && turn.role === 'assistant',
 })));
 // First messages to try, sent as typed: as a caller, or as the person an outbound agent rings.
-const suggestions = computed(() => simDirection.value === 'inbound'
+const suggestions = computed(() => chatOnly.value
+  ? ['Hi, what can you help me with?', 'What do you need from me to get started?', 'Can I talk to a person instead?']
+  : simDirection.value === 'inbound'
   ? ['I was charged twice this month.', 'Can I change the date my bill is due?', 'I want to speak to a person.']
   : ['Who is this, and why are you calling?', 'I’m busy, can you call back later?', 'Sure, I have a minute.']);
 function suggest(text: string) {
@@ -98,11 +120,13 @@ async function togglePrompt() {
   if (!promptView.value) return;
   prompt.value = { instructions: '', greeting: '', problem: '', copied: false };
   try {
-    const compiled = await api<{ instructions: string; greeting: string }>(`${base}/simulate`, 'POST',
-      { preview: true, direction: simDirection.value, turns: [], ...(props.campaignId ? { campaignId: props.campaignId } : {}) });
+    const compiled = await api<{ instructions: string; greeting: string }>(`${base}/simulate`, 'POST', { preview: true, turns: [], ...channelBody() });
     prompt.value = { ...prompt.value, ...compiled };
   } catch (reason) { prompt.value.problem = reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.'; }
 }
+// What the server needs to know about the channel: chat for a chat-only assistant, else the call direction.
+const channelBody = () => chatOnly.value ? { channel: 'chat' }
+  : { direction: simDirection.value, ...(props.campaignId ? { campaignId: props.campaignId } : {}) };
 async function copyPrompt() {
   try { await navigator.clipboard.writeText(prompt.value.instructions); prompt.value.copied = true; setTimeout(() => { prompt.value.copied = false; }, 1500); } catch { /* blocked: the text stays selectable */ }
 }
@@ -148,9 +172,10 @@ const talkIntro = computed(() => {
     ? `Browser audio joins ${agentName.value} through its linked Vapi assistant. Saved assistant overrides apply. ${context}`
     : `Browser audio connects to ${agentName.value} through LiveKit. ${context}`;
 });
-const title = computed(() => `${providerName.value} simulation`);
+const title = computed(() => chatOnly.value ? 'Chat simulation' : `${providerName.value} simulation`);
 const endpoint = computed(() => campaignSimulation.value ? `${campaignBase}/test-call` : `${base}/test`);
-const talkBody = computed(() => campaignSimulation.value ? {} : { direction: simDirection.value });
+// A call continues the conversation so far (read when the call starts).
+const talkBody = computed(() => ({ ...(campaignSimulation.value ? {} : { direction: simDirection.value }), history: history(turns.value) }));
 
 function replyParts(text: string) {
   const parts: string[] = [];
@@ -176,7 +201,7 @@ async function exchange(next: Turn[]) {
   let streamedReply = '';
   pendingTurns.value = [...pendingConversation, { role: 'assistant', content: '' }];
   try {
-    const body = { direction: simDirection.value, turns: next.map(({ role, content }) => ({ role, content })), ...(props.campaignId ? { campaignId: props.campaignId } : {}) };
+    const body = { turns: history(next), ...channelBody() };
     const { reply } = await streamApi<{ reply: string; tokens: number }>(`${base}/simulate`, body, controller.signal, async (event) => {
       if (event.type === 'discard') {
         streamedReply = '';
@@ -239,7 +264,7 @@ function newConversation() {
 
 async function send() {
   const text = draft.value.trim();
-  if (!text || thinking.value || dirty.value || voiceActive.value || turns.value.length >= 39) return;
+  if (!text || thinking.value || dirty.value || voiceActive.value) return;
   if (await exchange([...turns.value, { role: 'user', content: text, at: new Date().toISOString() }]) && draft.value.trim() === text) draft.value = '';
 }
 watch(simDirection, () => {
@@ -276,11 +301,13 @@ watch(simDirection, () => {
             <div v-else-if="!prompt.instructions" class="skeleton" role="status"><span class="sr-only">Compiling the prompt…</span><i></i><i></i></div>
             <template v-else>
               <div class="sim-prompt-head">
-                <p class="hint">{{ campaignName ? `${agentName} on ${campaignName}` : agentName }}, {{ simDirection }} · {{ prompt.instructions.length.toLocaleString() }} characters. Agent prompt, campaign script, knowledge and documents, compiled into one.</p>
+                <p class="hint">{{ campaignName ? `${agentName} on ${campaignName}` : agentName }}, {{ chatOnly ? 'chat' : simDirection }} · {{ prompt.instructions.length.toLocaleString() }} characters. {{ campaignName ? 'Assistant instructions, campaign script, knowledge and documents, compiled into one.' : 'Assistant instructions, compiled for this channel.' }}</p>
                 <button class="ghost small" type="button" @click="copyPrompt">{{ prompt.copied ? 'Copied' : 'Copy' }}</button>
               </div>
-              <h3 class="sim-prompt-label">Opening line</h3>
-              <p class="sim-prompt-greeting">{{ prompt.greeting }}</p>
+              <template v-if="prompt.greeting">
+                <h3 class="sim-prompt-label">Opening line</h3>
+                <p class="sim-prompt-greeting">{{ prompt.greeting }}</p>
+              </template>
               <h3 class="sim-prompt-label">Instructions</h3>
               <pre class="sim-prompt-text">{{ prompt.instructions }}</pre>
             </template>
@@ -312,15 +339,15 @@ watch(simDirection, () => {
                 </p>
                 <div v-if="!visibleTurns.length && !callRequested" class="sim-empty">
                   <span class="sim-empty-tile" aria-hidden="true"><Icon name="ai" /></span>
-                  <h3>{{ simDirection === 'inbound' ? `Test ${agentName} as a caller` : `Test ${agentName} as the person it calls` }}</h3>
-                  <p>{{ campaignSimulation ? 'Uses the saved campaign script and customer profile.' : 'Uses the agent’s AI Layer instructions, tools and model.' }}
-                    Type a message{{ voiceAvailable ? ', or start a live call' : '' }}.</p>
+                  <h3>{{ chatOnly ? `Chat with ${agentName}` : simDirection === 'inbound' ? `Test ${agentName} as a caller` : `Test ${agentName} as the person it calls` }}</h3>
+                  <p>{{ campaignSimulation ? 'Uses the saved campaign script and customer profile.' : 'Uses the assistant’s instructions, tools and model.' }}
+                    {{ voiceAvailable ? 'Type a message or start a live call: both are one conversation.' : 'Type a message.' }}</p>
                   <div class="sim-suggest" role="group" aria-label="Try a first message">
                     <button v-for="text in suggestions" :key="text" type="button" class="sim-suggest-chip" :disabled="thinking || dirty" @click="suggest(text)">{{ text }}</button>
                   </div>
                 </div>
                 <p v-if="!voiceAvailable && !campaignSimulation" class="hint sim-voice-off">
-                  Voice is off for this agent. <button class="text-button" type="button" @click="emit('setup')">Set up voice</button> to use the microphone.
+                  Chat only. <button class="text-button" type="button" @click="emit('setup')">Set up voice</button> to also take calls.
                 </p>
                 <ChatThread v-if="threadMessages.length" class="sim-thread" :messages="threadMessages" me="me" :other-name="agentName" :other-avatar="avatar ?? null"
                   :avatars="false" :receipts="false" :dividers="false" self-label="You" label="Conversation transcript" />
@@ -341,7 +368,7 @@ watch(simDirection, () => {
               <ChatInput v-model="draft" id="sim-input" class="sim-compose" label="Your reply" :aria-busy="thinking || voiceActive"
                 :placeholder="thinking ? `${agentName} is replying…` : voiceActive ? 'Keep talking. Typing returns when the call ends.' : `Message ${agentName}…`"
                 :disabled="thinking || dirty || voiceActive" :send-label="thinking ? 'Sending…' : 'Send'"
-                :show-call="!voiceActive" :call-label="!voiceAvailable ? 'Set up voice to call' : callPhase === 'ended' ? 'Call again' : `Call ${agentName}`"
+                :show-call="!voiceActive && !chatOnly" :call-label="!voiceAvailable ? 'Set up voice to call' : callPhase === 'ended' ? 'Call again' : `Call ${agentName}`"
                 :call-disabled="thinking || dirty || !voiceAvailable" @call="startVoice" @submit="send">
                 <template v-if="visibleTurns.length && !voiceActive" #before>
                   <button class="ghost cc-attach" type="button" :disabled="thinking" aria-label="New conversation" data-tip="New conversation" @click="newConversation"><Icon name="plus" /></button>

@@ -1,5 +1,5 @@
-// The Ollama adapter: runs AI Layer agent chats on a workspace's own Ollama server when an admin sets that
-// connection as the agent chat backend (Settings, Integrations, "Use for AI Layer chat"; server/chat-backends.ts).
+// The Ollama adapter: runs assistant chats on a workspace's own Ollama server when an admin sets that
+// connection as the agent chat backend (Settings, Integrations, "Use for assistant chat"; server/chat-backends.ts).
 //
 // It speaks Ollama's native chat API (POST <server>/api/chat) rather than the OpenAI-compatible endpoint the
 // Command Center uses for Ollama (server/llm.ts), for one reason: the native API takes `options.num_ctx`. Ollama
