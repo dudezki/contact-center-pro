@@ -29,6 +29,7 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [HR basics](19-hr.md) | Directory, onboarding and signing, team signing, weekly schedules, HR profile and the persons model |
 | [Vapi assistants](19-vapi.md) | Vapi assistant linking, shared assistant instructions, bridge setup and webhook security |
 | [Public home page and sign-up](22-public-site.md) | Signed-out home page at `/`, `/login`, `/signup?plan=`, public plan copy, what registration still needs |
+| [Analytics](25-analytics.md) | Live call, campaign, lead, quality and conversation figures, levelled by role on the server; filters, chart and table view |
 | [Companies](24-companies.md) | Company records linked to contacts (many per contact, one primary), the company page, moving free-text names, company enrichment |
 | [Self-serve sign-up and trials](23-self-serve-signup.md) | Email accounts, verification, 14-day trial workspaces, password reset (`SELF_SERVE=1`); sales inbox and Stripe billing still to build |
 | [System Logs](21-system-logs.md) | The unified AI and platform log: LangSmith-style traces, triggers, retention, privacy |

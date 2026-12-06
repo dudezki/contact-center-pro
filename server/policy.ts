@@ -12,10 +12,11 @@ const roles = {
   admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'settings', 'ai_manage', 'hr', 'hr_manage', 'finance', 'finance_manage'],
   manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'hr'],
   supervisor: ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality'],
-  quality: ['overview', 'conversations', 'calls', 'quality', 'evaluate'],
+  // Quality analysts and agents read Analytics at their own level: scorecards, or their own work (server/analytics.ts).
+  quality: ['overview', 'conversations', 'analytics', 'calls', 'quality', 'evaluate'],
   // HR onboards and signs agents to teams, keeps the directory and sets shift schedules.
   hr: ['overview', 'hr', 'hr_manage'],
-  agent: ['overview', 'conversations', 'update', 'calls', 'presence', 'campaigns', 'quality'],
+  agent: ['overview', 'conversations', 'update', 'analytics', 'calls', 'presence', 'campaigns', 'quality'],
   viewer: ['overview', 'conversations', 'analytics'],
   // Finance reads agents' qualifying points and prices, approves and deletes incentive quotes (server/finance.ts).
   finance: ['overview', 'finance', 'finance_manage']

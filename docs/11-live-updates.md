@@ -54,7 +54,8 @@ Events raised inside a transaction are held in `server/outbox.ts` and published 
 | Call quick view | Re-read every 5 s | Re-reads only when the floor shows that call changed |
 | Campaigns | Re-read every 5 s | Re-reads on a `campaigns` signal (campaign writes, dialing progress) |
 | Workspace access check | Every 8 s | On a `context` signal, on tab focus and on reconnect |
-| Conversations, Overview, Analytics | Not refreshed | Re-read on a `conversations` signal |
+| Conversations, Overview | Not refreshed | Re-read on a `conversations` signal |
+| Analytics | Not refreshed | Re-read every 60 s while the tab is visible (its figures span calls, leads and scorecards, which have no single signal) |
 | Reports | "Refresh to check" | The report is generated right away. The Reports page updates and a notification arrives. |
 
 After a dropped connection comes back, open pages re-read once to catch anything missed.

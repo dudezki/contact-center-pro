@@ -44,6 +44,7 @@ import { createQuotes, defaultPeriod, deleteQuote, periodSegment, points, quoteD
 import { hrRoute } from './hr.ts';
 import { displayName } from './names.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
+import { analytics } from './analytics.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
 const serverless = Boolean(process.env.VERCEL);
@@ -507,9 +508,8 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       // Demo only: one open Call dashboard per workspace calls this to keep the simulator moving (see web/realtime.ts).
       if (method === 'GET' && module === 'pulse' && !child) return { ok: !!(await context(db, tenant, actor.id, 'calls')) };
       if (method === 'GET' && module === 'assistant' && !child) return assistantStatus(db, tenant, actor);
-      if (method === 'GET' && !child && (module === 'overview' || module === 'analytics')) {
-        return overview(db, tenant, actor, module === 'analytics');
-      }
+      if (method === 'GET' && !child && module === 'overview') return overview(db, tenant, actor);
+      if (method === 'GET' && !child && module === 'analytics') return analytics(db, tenant, actor, new URL(req.url ?? '/', origin).searchParams);
       if (module === 'conversations' && !suffix) {
         if (method === 'GET') return child ? conversationDetail(db, tenant, actor, uuid(child)) : conversations(db, tenant, actor);
         if (method === 'PATCH' && child) return updateConversation(db, tenant, actor, uuid(child), body, correlation);

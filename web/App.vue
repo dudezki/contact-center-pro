@@ -62,6 +62,7 @@ import Finance from './Finance.vue';
 import { channel, connect, disconnect, isLive, listen, live, onResume, projectFloor, reauthorize, shareFloor, startPulse, stopPulse } from './realtime';
 import { follow, unfollow } from './notifications';
 import Messages from './Messages.vue';
+import Analytics from './Analytics.vue';
 import { dms, followDms, openChat, unfollowDms } from './dms';
 import ChatList from './ChatList.vue';
 import ChatWindows from './ChatWindows.vue';
@@ -163,6 +164,8 @@ let signingOut = false;
 const main = ref<HTMLElement>();
 const pending = ref<AbortController>();
 const loadingSection = ref(false);
+// Analytics names the scope it is showing ("Your teams and campaigns", …) for the page subtitle.
+const analyticsScope = ref('');
 const signIn = ref({ user: '', password: '' });
 const invitation = ref('');
 const memberForm = ref({ invitee: '', role: 'agent' });
@@ -281,7 +284,8 @@ async function loadSection(controller: AbortController) {
   try {
     // Profile pages load their own record.
     if (profile.value) return;
-    if (selected === 'overview' || selected === 'analytics') {
+    // Analytics loads its own figures (web/Analytics.vue).
+    if (selected === 'overview') {
       const data = await api<{ counts: Count[]; queues: { name: string; count: number }[] }>(target, 'GET', {}, signal);
       if (!signal.aborted) { counts.value = data.counts; queues.value = data.queues; }
     } else if (selected === 'conversations') {
@@ -1138,7 +1142,7 @@ function startLive(workspace: Context, me: Identity) {
   liveStops.push(
     listen(channel.all(), 'context', () => { void reauthorize(); void recheckAccess(); }),
     listen(channel.all(), 'campaigns', () => liveReload(['campaigns'])),
-    listen(channel.all(), 'conversations', () => liveReload(['conversations', 'overview', 'analytics'])),
+    listen(channel.all(), 'conversations', () => liveReload(['conversations', 'overview'])),
     listen(channel.user(), 'exports', () => liveReload(['exports'])),
     onResume(() => { void recheckAccess(); void reloadSection(); }),
   );
@@ -1286,16 +1290,6 @@ const recordTotals = computed(() => ({
 }));
 const share = (count: number) => total.value ? Math.round(count / total.value * 100) : 0;
 const resolved = computed(() => share(statusTotals.value.find((item) => item.status === 'closed')?.count ?? 0));
-const queueTotal = computed(() => queues.value.reduce((sum, item) => sum + item.count, 0));
-const donut = computed(() => {
-  let offset = 25;
-  return statusTotals.value.map((item) => {
-    const length = total.value ? item.count / total.value * 100 : 0;
-    const segment = { status: item.status, length, offset };
-    offset -= length;
-    return segment;
-  });
-});
 const activeSeats = computed(() => members.value.filter((member) => member.active).length);
 const monogram = (name: string) => name.split(/\s+/).filter(Boolean).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
 const tone = (id: string) => [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
@@ -1723,7 +1717,7 @@ onBeforeUnmount(() => {
             <p v-if="section === 'messages'" class="subtitle">Direct messages with the people in this workspace. Only the two of you can read them.</p>
             <p v-else-if="section === 'command'" class="subtitle">Live figures for {{ current.role === 'agent' ? 'your work' : 'the workspace' }}, and an assistant that answers from the data your role can see.</p>
             <p v-else-if="section === 'overview'" class="subtitle">{{ current.role === 'agent' ? 'Counts include only the conversations assigned to you.' : 'Current workload across every queue in this workspace.' }}</p>
-            <p v-else-if="section === 'analytics'" class="subtitle">How conversations are distributed by status and queue.</p>
+            <p v-else-if="section === 'analytics'" class="subtitle">{{ analyticsScope || 'Figures for what your role covers.' }}</p>
             <p v-else-if="section === 'conversations'" class="subtitle">{{ records.length }} {{ current.role === 'agent' ? 'assigned to you' : 'in this workspace' }}</p>
             <p v-else-if="section === 'exports'" class="subtitle">CSV snapshots of conversation totals. Only you can download the reports you request.</p>
             <p v-else-if="section === 'members'" class="subtitle">Invite people, change roles and remove access, and set who can use the dialer.</p>
@@ -1800,39 +1794,7 @@ onBeforeUnmount(() => {
           </section>
         </template>
 
-        <template v-else-if="section === 'analytics' && !error">
-          <div class="analytics">
-            <section class="block" aria-labelledby="status-share">
-              <div class="block-head"><h2 id="status-share">Status share</h2><span>{{ total }} conversations</span></div>
-              <div class="donut-row">
-                <svg class="donut" viewBox="0 0 42 42" aria-hidden="true">
-                  <circle class="donut-base" cx="21" cy="21" r="15.915" />
-                  <circle v-for="item in donut" :key="item.status" :class="'ring-' + item.status" cx="21" cy="21" r="15.915"
-                    :stroke-dasharray="item.length + ' ' + (100 - item.length)" :stroke-dashoffset="item.offset" />
-                  <text x="21" y="22.5">{{ resolved }}%</text>
-                </svg>
-                <table class="legend">
-                  <thead><tr><th scope="col">Status</th><th scope="col" class="numeric">Count</th><th scope="col" class="numeric">Share</th></tr></thead>
-                  <tbody><tr v-for="item in statusTotals" :key="item.status">
-                    <td><span class="swatch" :class="'seg-' + item.status" aria-hidden="true"></span>{{ title(item.status) }}</td>
-                    <td class="numeric">{{ item.count }}</td><td class="numeric">{{ share(item.count) }}%</td>
-                  </tr></tbody>
-                </table>
-              </div>
-            </section>
-            <section class="block" aria-labelledby="queue-share">
-              <div class="block-head"><h2 id="queue-share">Queue share</h2><span>{{ queues.length }} {{ queues.length === 1 ? 'queue' : 'queues' }}</span></div>
-              <table v-if="queues.length" class="legend">
-                <thead><tr><th scope="col">Queue</th><th scope="col" class="numeric">Conversations</th><th scope="col" class="numeric">Share</th></tr></thead>
-                <tbody><tr v-for="queue in queues" :key="queue.name">
-                  <td>{{ queue.name }}</td><td class="numeric">{{ queue.count }}</td>
-                  <td class="numeric">{{ queueTotal ? Math.round(queue.count / queueTotal * 100) : 0 }}%</td>
-                </tr></tbody>
-              </table>
-              <p v-else class="empty">No conversations are available to analyze.</p>
-            </section>
-          </div>
-        </template>
+        <Analytics v-else-if="section === 'analytics'" :key="current.id" :tenant="current.id" @scope="(text: string) => analyticsScope = text" />
 
         <template v-else-if="section === 'conversations'">
           <div v-if="records.length" class="filters" role="group" aria-label="Filter by status">

@@ -10,14 +10,14 @@ Northstar Contact Solutions is a fictional call center company on Enterprise pla
 
 ## Roles
 
-| Role | Call dashboard | Quality | Team performance | Other |
+| Role | Call dashboard | Quality | Team performance | Other (Analytics levels: docs/25-analytics.md) |
 | --- | --- | --- | --- | --- |
-| Admin | View all | View all, score | View | Members, assignment, exports |
-| Manager | View all | View all, score | View | Assignment, exports. Reads the roster but cannot change memberships. |
-| Supervisor | View all | View all | | Exports |
-| Quality analyst | View all | View all, score | | Reads every conversation. Cannot update them. |
-| Agent | Own calls only, plus agent and queue state. Sets their own status. | Own scorecards only | | Updates assigned conversations |
-| Viewer | | | | Unchanged |
+| Admin | View all | View all, score | View | Members, assignment, exports. Analytics for the whole workspace. |
+| Manager | View all | View all, score | View | Assignment, exports. Reads the roster but cannot change memberships. Analytics for their team. |
+| Supervisor | View all | View all | | Exports. Analytics for their team. |
+| Quality analyst | View all | View all, score | | Reads every conversation. Cannot update them. Analytics shows scorecards only. |
+| Agent | Own calls only, plus agent and queue state. Sets their own status. | Own scorecards only | | Updates assigned conversations. Analytics shows their own work. |
+| Viewer | | | | Analytics as workspace totals only |
 
 An agent's status is one of Available, Break, Training or Offline. On a call and Wrap-up come from the agent's live calls and are not stored. The dashboard refreshes every 5 seconds while open.
 

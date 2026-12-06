@@ -190,8 +190,8 @@ test('call center modules, roles and isolation', async () => {
 
   assert.deepEqual((await call(N + '/context', manager)).data.modules,
     ['overview','conversations','analytics','exports','crm','calls','campaigns','quality','performance']);
-  assert.deepEqual((await call(N + '/context', quality)).data.modules, ['overview','conversations','calls','quality']);
-  assert.deepEqual((await call(N + '/context', agent)).data.modules, ['overview','conversations','calls','campaigns','quality']);
+  assert.deepEqual((await call(N + '/context', quality)).data.modules, ['overview','conversations','analytics','calls','quality']);
+  assert.deepEqual((await call(N + '/context', agent)).data.modules, ['overview','conversations','analytics','calls','campaigns','quality']);
   // Plans without the call center modules deny them even to a role that holds the permission.
   const atlas = (await call('/me/tenants', atlasOnly)).data.find((item: { displayName: string }) => item.displayName === 'Atlas Support');
   assert.ok(!(await call('/tenants/' + atlas.id + '/context', atlasOnly)).data.planModules.includes('calls'));
@@ -708,6 +708,106 @@ test('call center modules, roles and isolation', async () => {
   const qualityId = (await call('/me', quality)).data.id;
   assert.equal((await call(N + '/members/' + qualityId, manager, 'PATCH', { role: 'quality', active: true })).status, 403);
   assert.equal((await call(N + '/members/' + qualityId, admin, 'PATCH', { role: 'quality', active: true })).status, 200);
+});
+
+test('analytics is levelled by role, scoped on the server, from live call, campaign, lead and quality rows', async () => {
+  const admin = await signIn('ns-admin');
+  const manager = await signIn('ns-manager');
+  const quality = await signIn('ns-quality');
+  const agent = await signIn('ns-agent');
+  const jordan = await signIn('jordan');
+  const atlasOnly = await signIn('atlas-agent');
+  const [northstar] = (await call('/me/tenants', manager)).data;
+  const N = '/tenants/' + northstar.id;
+  const beacon = (await call('/me/tenants', jordan)).data.find((item: { displayName: string }) => item.displayName === 'Beacon CX');
+  type Totals = { calls: number; answered: number; answeredByAi: number };
+  type View = { level: string; calls: { totals: Totals; series: { inbound: number; outbound: number }[] } | null;
+    leads: { created: number } | null; quality: { scorecards: number } | null; conversations: { open: number; pending: number; closed: number } | null;
+    campaigns: { slug: string; name: string; calls: number }[] | null; people: { slug: string; name: string; handled?: number; scorecards: number }[] | null;
+    options: { campaigns: { slug: string }[]; agents: { slug: string; name: string }[] }; scope: { campaigns: number | null; people: number | null } };
+  const view = async (cookie: string, query = '') => {
+    const result = await call(N + '/analytics' + query, cookie);
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    return result.data as View;
+  };
+
+  // Agents and quality analysts now open Analytics; the plan module still decides (Atlas has none).
+  assert.ok((await call(N + '/context', agent)).data.modules.includes('analytics'));
+  assert.ok((await call(N + '/context', quality)).data.modules.includes('analytics'));
+  assert.equal((await call(N + '/analytics', atlasOnly)).status, 404);
+  assert.equal((await call(N + '/analytics?range=1y', admin)).status, 400);
+
+  // Admin: the whole workspace, from the calls table (not the seeded conversation snapshot).
+  const all = await view(admin, '?range=30d');
+  assert.equal(all.level, 'workspace');
+  assert.ok(all.calls && all.calls.totals.calls > 0 && all.calls.totals.answered <= all.calls.totals.calls);
+  assert.equal(all.calls.series.reduce((sum, day) => sum + day.inbound + day.outbound, 0), all.calls.totals.calls, 'the series adds up to the total');
+  assert.ok(all.campaigns && all.people && all.leads && all.quality && all.conversations);
+  assert.ok(all.campaigns.some((row) => row.slug === 'plan-renewal-reminders'), 'admins see every campaign');
+
+  // Manager: only the campaigns they manage and the agents on their line or staffing them.
+  const team = await view(manager, '?range=30d');
+  assert.equal(team.level, 'team');
+  assert.ok(team.calls!.totals.calls <= all.calls.totals.calls);
+  assert.ok(team.campaigns!.every((row) => row.slug !== 'plan-renewal-reminders'), 'a campaign another manager runs stays out');
+  assert.ok(team.people!.every((row) => team.options.agents.some((option) => option.slug === row.slug)));
+  assert.equal((await call(N + '/analytics?campaign=plan-renewal-reminders', manager)).status, 404);
+  assert.equal((await call(N + '/analytics?campaign=plan-renewal-reminders', admin)).status, 200);
+  assert.equal((await call(N + '/analytics?agent=ns-quality', manager)).status, 404, 'only agents in scope can be drilled into');
+  const drilled = await view(manager, '?range=30d&campaign=' + team.campaigns![0].slug);
+  assert.deepEqual(drilled.campaigns!.map((row) => row.slug), [team.campaigns![0].slug]);
+  assert.ok(drilled.calls!.totals.calls <= team.calls!.totals.calls);
+
+  // Quality analyst: scorecards only, across the workspace.
+  const scores = await view(quality, '?range=90d');
+  assert.equal(scores.level, 'quality');
+  assert.equal(scores.calls, null);
+  assert.equal(scores.leads, null);
+  assert.equal(scores.campaigns, null);
+  assert.equal(scores.conversations, null);
+  assert.ok(scores.quality && scores.people);
+  assert.ok(scores.people.every((row) => !('handled' in row)), 'no call figures for the quality level');
+  assert.equal((await call(N + '/analytics?campaign=billing-hotline', quality)).status, 404);
+
+  // Agent: only their own calls, scorecards and campaigns; nobody else can be named.
+  const self = await view(agent, '?range=30d');
+  assert.equal(self.level, 'self');
+  assert.equal(self.people, null);
+  assert.equal(self.calls!.totals.answeredByAi, 0, 'an agent sees only calls they handled');
+  assert.ok(self.calls!.totals.calls < all.calls.totals.calls);
+  assert.deepEqual(self.options.agents, []);
+  const ownScores = (await call(N + '/quality', agent)).data.evaluations.length;
+  assert.ok(self.quality!.scorecards <= ownScores);
+  assert.equal((await call(N + '/analytics?agent=maya-reyes', agent)).status, 404);
+  for (const campaign of ['plan-renewal-reminders', 'billing-hotline']) {
+    const works = self.options.campaigns.some((row) => row.slug === campaign);
+    assert.equal((await call(N + '/analytics?campaign=' + campaign, agent)).status, works ? 200 : 404, campaign);
+  }
+
+  // Viewer: workspace totals with no per-person or per-campaign breakdown and no drill-downs.
+  const qualityId = (await call('/me', quality)).data.id;
+  assert.equal((await call(N + '/members/' + qualityId, admin, 'PATCH', { role: 'viewer', active: true })).status, 200);
+  try {
+    const summary = await view(quality, '?range=30d');
+    assert.equal(summary.level, 'summary');
+    assert.equal(summary.people, null);
+    assert.equal(summary.campaigns, null);
+    assert.deepEqual(summary.options, { campaigns: [], agents: [] });
+    assert.ok(summary.calls && summary.quality);
+    assert.equal((await call(N + '/analytics?agent=maya-reyes', quality)).status, 404);
+  } finally {
+    assert.equal((await call(N + '/members/' + qualityId, admin, 'PATCH', { role: 'quality', active: true })).status, 200);
+  }
+
+  // A supervisor with nobody reporting to them and no managed campaigns has an empty team: whatever sections the plan
+  // includes, they hold nothing from the rest of the workspace.
+  const supervised = (await call('/tenants/' + beacon.id + '/analytics', jordan)).data as View;
+  assert.equal(supervised.level, 'team');
+  assert.deepEqual(supervised.scope, { campaigns: 0, people: 0 });
+  assert.ok(supervised.calls === null || supervised.calls.totals.calls === 0);
+  assert.ok(supervised.quality === null || supervised.quality.scorecards === 0);
+  assert.ok(supervised.campaigns === null || supervised.campaigns.length === 0);
+  assert.ok(supervised.people === null || supervised.people.length === 0);
 });
 
 test('command center chats are saved per person and workspace', async () => {
