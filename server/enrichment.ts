@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { audit, enterControl, enterTenant, reject, transaction, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
 import { open, seal, secretStorage } from './secrets.ts';
+import { ensureIndustry, industryName } from './industries.ts';
 
 export const fields = ['email', 'company', 'title', 'location', 'industry', 'company_size', 'linkedin_url', 'website'] as const;
 type Field = (typeof fields)[number];
@@ -308,9 +309,11 @@ export async function apply(db: Client, tenant: string, actor: Actor, id: string
   for (const item of proposals) {
     let decision: 'applied' | 'kept' | 'stale' = 'kept';
     if (accepted.has(item.person + '|' + item.field)) {
+      // An industry is stored in the workspace list's spelling, adding it to the list when the list lacks it.
+      const proposed = item.field === 'industry' ? await ensureIndustry(db, tenant, industryName(item.proposed) ?? item.proposed, actor.id) : item.proposed;
       // The column name comes from the fixed field list, never from the request.
       const { rowCount } = await db.query(`UPDATE dashboard.people SET ${item.field} = $3, enriched_at = now(), updated_at = now()
-        WHERE tenant_id = $1 AND id = $2 AND ${item.field} IS NOT DISTINCT FROM $4`, [tenant, item.person, item.proposed, item.current]);
+        WHERE tenant_id = $1 AND id = $2 AND ${item.field} IS NOT DISTINCT FROM $4`, [tenant, item.person, proposed, item.current]);
       decision = rowCount ? 'applied' : 'stale';
       if (rowCount) changed.add(item.person);
     }

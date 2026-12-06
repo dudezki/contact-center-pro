@@ -46,7 +46,8 @@ A slug is not an access check. Every detail endpoint authorizes the caller first
 | `GET calls/:id` | `calls` | Agents see only their own calls. The transcript stays in the barge panel |
 | `GET prospecting/:id` | `crm` | |
 | `GET performance/:userId` | `performance` | Active agents only |
-| `PATCH contacts/:id` | `crm_manage` | Optional `name`, `phone`, `email`, `company`, `title`, `segment` and `doNotCall`. Each is validated like a new contact. A phone number that belongs to another contact returns 409 |
+| `PATCH contacts/:id` | `crm_manage` | Optional `name`, `phone`, `email`, `company`, `title`, `segment`, `doNotCall`, `location`, `industry`, `companySize`, `linkedinUrl` and `website`. Each is validated like a new contact. `industry` must be on the workspace's list (400 `unknown_industry`; see Industry below). A phone number that belongs to another contact returns 409 |
+| `POST industries` | `crm_manage` | `name`, 1 to 80 characters after trimming and collapsing spaces. Adds it to the workspace's industries, or finds the one already there in another case. Answers `{ name, created }` with the list's spelling. 409 `industry_limit` past 200. Audited as `industry.create` |
 | `POST contacts/:id/notes` | `crm` | Plain-text `body`, 1 to 2,000 characters. Notes are never edited or deleted. Each one is audited as `person.note` |
 | `PATCH leads/:id` | `crm_manage` | Optional `status` and `ownerId`. The owner must be an active admin, manager or supervisor. Closed leads return 409 |
 
@@ -89,6 +90,25 @@ The contact page is a three-column record:
 There is no Edit button or edit drawer on the page: managers change one field at a time in its popover
 (`web/ContactField.vue`). The Contacts table keeps its row Quick edit. At 900 px and below the rail drops under the
 activity as a plain section; on phones everything stacks.
+
+### Industry
+
+A contact's Industry is picked from a list, so the same industry is spelled one way across the workspace and reports
+and filters can group by it. Each workspace has its own list (`dashboard.industries`, migration 042, row-level
+security like every tenant table): another workspace never sees or changes it.
+
+- **Starting list.** Every workspace starts with a standard list of 24 industries (`dashboard.standard_industries()`),
+  added by a trigger when the workspace is created. Migration 042 gave existing workspaces the same list plus every
+  value their contacts already used, in its most used spelling, and rewrote contacts whose value differed from that
+  spelling only in case or spacing.
+- **Picking.** In the field's edit popover, people who can edit the contact (`crm_manage`: admins and managers) choose
+  from the list. The contact profile sends the list (`industries`) only to them. The server accepts an industry only
+  if it is on the workspace's list, matching any case and spacing, and stores the list's spelling.
+- **Adding.** "Add industry" under the list swaps it for a name box. Save adds the name (`POST industries`) and sets
+  the contact to it. Spacing is tidied and the first letter capitalised, like the standard list. A name already on the list in another spelling is simply chosen. Entries are not renamed or
+  removed from the app, so a stored value never loses its entry.
+- **Enrichment.** Applying an enriched industry stores it in the list's spelling and adds it to the list when the
+  list lacks it, so every stored industry is on its workspace's list.
 
 `db/migrations/010_contact_activity.sql` adds `contact_notes` and a nullable `person_id` on `calls` and `conversations`. The migration fills in `calls.person_id` for campaign calls that already name their contact, and the dialer now sets it on new calls. Each kind of activity appears only for roles that can read it on its own page.
 

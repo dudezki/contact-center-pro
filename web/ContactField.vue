@@ -28,6 +28,9 @@ export type FieldDef = {
   mono?: boolean;
   // How a stored value reads in the history (labels for segments, the calling preference and so on).
   format?: (value: string) => string;
+  // A select whose list people may add to (a contact's industry): "Add <noun>" swaps the list for a name box, and
+  // Save adds the name through add(), which answers the list's spelling, then sets the field to it.
+  create?: { noun: string; max: number; add: (name: string) => Promise<string> };
 };
 
 const props = defineProps<{ def: FieldDef; canEdit: boolean; tenant: string; personId: string; patchUrl?: string; historyUrl?: string }>();
@@ -45,6 +48,8 @@ const value = ref('');
 const busy = ref(false);
 const problem = ref('');
 const history = ref<ContactFieldChange[]>();
+// Naming a new entry for a select's list instead of choosing one (def.create).
+const adding = ref(false);
 const historyProblem = ref('');
 const root = ref<HTMLElement>();
 const pop = ref<HTMLElement>();
@@ -77,6 +82,7 @@ function openPop(next: Mode) {
   problem.value = '';
   if (next === 'history') { history.value = undefined; void loadHistory(); }
   value.value = props.def.raw ?? '';
+  adding.value = false;
   mode.value = next;
   reposition(); listen(true);
   void nextTick(() => {
@@ -124,7 +130,34 @@ async function send(next: unknown) {
     problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Nothing was changed.';
   } finally { busy.value = false; }
 }
+function startAdding(on: boolean) {
+  adding.value = on; problem.value = '';
+  value.value = on ? '' : props.def.raw ?? '';
+  void nextTick(() => {
+    reposition();
+    if (on) input.value?.focus(); else pop.value?.querySelector<HTMLElement>('.ui-select')?.focus();
+  });
+}
+// A name already on the list (in any case or spacing) is simply chosen; a new one is added first.
+async function addAndSave() {
+  const name = value.value.trim().replace(/\s+/g, ' ');
+  if (!name) { problem.value = `Enter the ${props.def.create!.noun} to add.`; return; }
+  const listed = props.def.options?.find((option) => option.value.toLowerCase() === name.toLowerCase());
+  if (listed) { if (listed.value === props.def.raw) closePop(); else void send(listed.value); return; }
+  if (busy.value) return;
+  busy.value = true; problem.value = '';
+  let saved: string;
+  try { saved = await props.def.create!.add(name); }
+  catch (reason) {
+    problem.value = reason instanceof ApiError ? reason.message : 'Connection interrupted. Nothing was changed.';
+    busy.value = false;
+    return;
+  }
+  busy.value = false;
+  if (saved === props.def.raw) closePop(); else void send(saved);
+}
 function save() {
+  if (adding.value) { void addAndSave(); return; }
   const next = value.value.trim();
   if (next === (props.def.raw ?? '')) { closePop(); return; }
   // The browser's own check for email, URL and date boxes, so obvious typos never reach the server.
@@ -171,11 +204,17 @@ async function loadHistory() {
         <div ref="pop" class="field-pop" :style="place" role="dialog" aria-modal="true" :aria-labelledby="uid + '-title'" @keydown="trap">
           <form v-if="mode === 'edit'" novalidate @submit.prevent="save">
             <p :id="uid + '-title'" class="field-pop-title">{{ def.label }}</p>
-            <UiSelect v-if="def.input === 'select'" v-model="value" :options="def.options ?? []" :label="def.label" />
+            <UiSelect v-if="def.input === 'select' && !adding" v-model="value" :options="def.options ?? []" :label="def.label" />
+            <input v-else-if="adding" ref="input" v-model="value" class="field-pop-input" :class="{ invalid: problem }" type="text" :maxlength="def.create!.max"
+              :placeholder="'New ' + def.create!.noun" :aria-label="'New ' + def.create!.noun" :aria-invalid="!!problem" :aria-describedby="uid + '-msg'"
+              autocomplete="off" @input="problem = ''" />
             <input v-else ref="input" v-model="value" class="field-pop-input" :class="{ invalid: problem }" :type="def.input ?? 'text'" :maxlength="def.max"
               :placeholder="def.placeholder ?? (def.clearable ? 'Empty' : '')" :aria-label="def.label" :aria-invalid="!!problem" :aria-describedby="uid + '-msg'"
               :inputmode="def.input === 'tel' ? 'tel' : undefined" autocomplete="off" @input="problem = ''" />
-            <p :id="uid + '-msg'" class="field-pop-msg" :class="{ error: problem }" aria-live="polite">{{ problem || (def.input === 'select' ? '' : 'Enter to save · Esc to cancel') }}</p>
+            <button v-if="def.create" class="link-button field-pop-switch" type="button" :disabled="busy" @click="startAdding(!adding)">
+              <template v-if="adding">Choose from the list</template><template v-else><Icon name="plus" />Add {{ def.create.noun }}</template></button>
+            <p :id="uid + '-msg'" class="field-pop-msg" :class="{ error: problem }" aria-live="polite">{{ problem
+              || (adding ? `Adds it to this workspace’s ${def.create!.noun} list` : def.input === 'select' ? '' : 'Enter to save · Esc to cancel') }}</p>
             <div class="field-pop-actions">
               <button class="ghost small" type="button" :disabled="busy" @click="closePop">Cancel</button>
               <button class="primary small" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>

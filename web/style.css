@@ -1557,6 +1557,10 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .field-pop-msg.error { color: var(--signal); }
 .field-pop-msg:empty { min-height: 0; }
 .field-pop-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.field-pop-switch { display: inline-flex; align-items: center; gap: 4px; justify-self: start; min-height: 28px; font-size: 13px; text-decoration: none; }
+.field-pop-switch:hover { text-decoration: underline; }
+.field-pop-switch svg { width: 14px; height: 14px; }
+@media (pointer: coarse) { .field-pop-switch { min-height: 36px; } }
 .field-pop-enter-active { transition: opacity .14s ease-out; }
 .field-pop-enter-active .field-pop { transition: opacity .14s ease-out, transform .14s cubic-bezier(.2,.8,.3,1); }
 .field-pop-leave-active { transition: opacity .1s ease-in; }

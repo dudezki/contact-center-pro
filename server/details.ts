@@ -7,6 +7,7 @@ import { crmRoles, maskSql } from './crm.ts';
 import { context } from './policy.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
 import { displayName } from './names.ts';
+import { industryNames } from './industries.ts';
 
 const openLead = "('new', 'contacted', 'mql', 'qualified')";
 const scoreSql = '(e.greeting + e.accuracy + e.compliance + e.empathy + e.resolution) * 4';
@@ -44,11 +45,14 @@ export async function contactProfile(db: Client, tenant: string, actor: Actor, s
     JOIN dashboard.prospect_lists l ON (l.tenant_id, l.id) = (m.tenant_id, m.list_id)
     WHERE m.tenant_id = $1 AND m.person_id = $2 ORDER BY l.created_at DESC`, [tenant, person.id]);
   const enrichment = await enrichmentHistory(db, tenant, person.id);
+  // People who can edit the contact pick its industry from the workspace's list.
+  const industries = workspace.permissions.includes('crm_manage') ? await industryNames(db, tenant) : [];
   const { ownerId, ...rest } = person;
   const can = (permission: string) => workspace.permissions.includes(permission as never);
   return {
     canManage: can('crm_manage'),
     canNote: true,
+    industries,
     person: { ...rest, owner: nameOf(members, ownerId) },
     enrichment: enrichment.map(({ byId, ...row }) => ({ ...row, by: nameOf(members, byId) })),
     leads: leads.map(({ ownerId: owner, ...row }) => ({ ...row, owner: nameOf(members, owner) })),
