@@ -45,6 +45,8 @@ const blank = () => ({
   historyOpen: false,
   // The floating chat on pages other than the Command Center: a round icon, or an open panel.
   dock: 'icon' as 'icon' | 'open',
+  // Opened from the header's Assistant button: the floating chat shows even before the first question.
+  summoned: false,
 });
 
 export const assistant = reactive(blank());
@@ -107,6 +109,26 @@ async function stream(response: Response, live: Live): Promise<Done> {
   throw new ApiError(502, 'assistant_failed');
 }
 
+// The header's Assistant button: the Command Center chat over the page the person is on.
+export function openAssistant() {
+  assistant.summoned = true;
+  assistant.dock = 'open';
+  if (!assistant.status) void loadStatus();
+}
+
+// What the person is looking at, sent with each question so "this page" means something (server/assistant.ts,
+// pageContext): the address, the page's heading and its visible text, an open drawer's first. Not on the Command
+// Center itself, where the page is the chat. The server removes emails and phone numbers and caps the size.
+function currentPage() {
+  const path = location.pathname;
+  if (!(path === `/workspaces/${assistant.tenant}` || path.startsWith(`/workspaces/${assistant.tenant}/`)) || /\/command\/?$/.test(path)) return undefined;
+  const main = document.querySelector<HTMLElement>('main');
+  const drawer = document.querySelector<HTMLElement>('.panel-layer .side-panel');
+  const heading = drawer?.querySelector('h2')?.textContent ?? main?.querySelector('h1')?.textContent ?? document.title;
+  const text = [drawer ? `Open panel:\n${drawer.innerText}` : '', main?.innerText ?? ''].filter(Boolean).join('\n\n');
+  return { path, title: heading.trim().slice(0, 200), text: text.slice(0, 6000) };
+}
+
 export async function send(text = assistant.draft) {
   const ready = assistant.attachments.filter((item) => item.status === 'ready').map((item) => item.file!);
   const question = text.trim() || (ready.length ? (ready.length === 1 ? 'What does this file show?' : 'What do these files show?') : '');
@@ -114,6 +136,8 @@ export async function send(text = assistant.draft) {
   const tenant = assistant.tenant;
   const signal = controller.signal;
   const pending = assistant.attachments;
+  // Read before the question goes into the chat, so the snapshot is the page, not the reply that follows.
+  const page = currentPage();
   assistant.problem = '';
   assistant.turns.push({ role: 'user', content: question, ...(ready.length ? { files: ready } : {}) });
   assistant.draft = '';
@@ -131,6 +155,7 @@ export async function send(text = assistant.draft) {
       body: JSON.stringify({
         chatId: assistant.chatId,
         ...(chosenModel() ? { model: chosenModel() } : {}),
+        ...(page ? { page } : {}),
         messages: history.map(({ role, content, files }) => ({ role, content: content.slice(0, 4000), ...(role === 'user' && files?.length ? { files: files.map((file) => file.id) } : {}) })),
       }),
     });

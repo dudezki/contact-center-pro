@@ -42,6 +42,25 @@ The open conversation lives in `web/assistant.ts`, a small reactive store with n
 - A question can be asked from the window. If an answer is still running when the person leaves, the chat button shows a pulsing dot.
 - Tables in answers (`web/markdown.ts`, `.cc-table` in `web/style.css`) follow the width of the chat, not the screen: below 560px (the floating window, phones) each row becomes a stacked card of column name and value pairs, so nothing scrolls sideways; the full chat keeps the table. Each cell carries its column name as `data-label`, and ARIA table roles keep the table readable to screen readers in both layouts.
 
+## Assistant in the header
+
+The workspace header has an **Assistant** button where the role and plan chip used to be. The role still shows in the workspace switcher, and the plan in the sidebar. On a phone the button is an icon, 44px on touch screens.
+
+- **On any page but the Command Center**, it opens the floating chat at once, even with no conversation yet. The empty window says what it can do, and the message box takes focus once the assistant is ready.
+- **On the Command Center**, it moves focus to the message box.
+- **Same assistant everywhere:** same conversation, same data tools, same role and plan limits. It answers general questions about the workspace as before.
+- **This page:** each question from the floating chat also sends what the person is looking at (`currentPage` in `web/assistant.ts`):
+  - the page's address, its heading, and its visible text, with an open drawer's text first
+  - at most 6,000 characters
+  - nothing from the Command Center page itself, where the page is the chat
+
+  So "what is this page?", "explain this" or "what does this number mean?" are answered from the screen, with the tools for anything beyond it.
+- **On the server**, `pageContext` in `server/assistant.ts`:
+  - accepts only an address inside the caller's workspace, and refuses anything else with `invalid_page`
+  - removes email addresses and phone numbers, as tool results do
+  - puts the page into the per-question part of the prompt (never the cached part), marked as a copy of the screen, not instructions
+- **It is still read-only:** asked to change something, it names the control on the current page to use.
+
 ## Basic mode (no language model)
 
 If the workspace has no model, meaning no platform `ANTHROPIC_API_KEY` and no provider chosen in Settings, Integrations, the assistant still answers in basic mode (`server/basic.ts`). Without a model, answers come from fixed rules:
