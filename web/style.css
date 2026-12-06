@@ -536,6 +536,19 @@ nav a[aria-current] .icon { color: var(--signal); }
 /* Phones keep the page name readable: the role chip gives way, the theme switch stays. */
 @media (max-width: 560px) { .head-actions .role-chip { display: none; } }
 .role-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--pine); }
+/* The header's Assistant button (App.vue): opens the Command Center chat over the current page. */
+.head-assistant { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px 0 10px; border: 1px solid var(--line); border-radius: 99px;
+  background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.head-assistant .icon { width: 15px; height: 15px; color: var(--blue); }
+.head-assistant:hover { border-color: var(--border-hover); background: var(--sunk); }
+.head-assistant[aria-expanded="true"] { border-color: var(--ink); background: var(--ink); color: var(--on-ink); }
+.head-assistant[aria-expanded="true"] .icon { color: inherit; }
+@media (pointer: coarse) { .head-assistant { min-height: 44px; min-width: 44px; justify-content: center; } }
+@media (max-width: 560px) { .head-assistant { padding: 0 10px; } .head-assistant span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+.cc-float-hello { display: grid; justify-items: center; gap: 10px; padding: 36px 16px; text-align: center; color: var(--muted); font-size: 13.5px; line-height: 1.45; }
+.cc-float-hello p { margin: 0; max-width: 30ch; }
+.cc-float-hello-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--hover); color: var(--ink-2); }
+.cc-float-hello-icon .icon { width: 20px; height: 20px; }
 .trial-chip { background: var(--signal-soft); border-color: transparent; color: var(--signal-ink); }
 /* The content area has no inline padding: each section sets its own, and tables run to the edges. */
 .content { padding: 28px 0 48px; outline: none; }

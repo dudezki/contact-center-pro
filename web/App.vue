@@ -14,7 +14,7 @@ import Toasts from './Toasts.vue';
 import ConfirmDialog from './ConfirmDialog.vue';
 import { clearToasts, toast } from './toasts';
 import { confirmAction, confirmDiscard } from './confirm';
-import { assistant, resetAssistant } from './assistant';
+import { assistant, openAssistant, resetAssistant } from './assistant';
 import BargePanel from './BargePanel.vue';
 import QuickDetails, { type QuickTarget } from './QuickDetails.vue';
 import QualityReview from './QualityReview.vue';
@@ -1477,7 +1477,13 @@ async function openOwnProfile() {
 watch(() => current.value?.id, (id) => { if (id && id !== assistant.tenant) resetAssistant(id); });
 // Other pages show the active conversation as a floating chat.
 const showDock = computed(() => view.value === 'workspace' && !!current.value && section.value !== 'command'
-  && assistant.tenant === current.value.id && (assistant.turns.length > 0 || assistant.thinking));
+  && assistant.tenant === current.value.id && (assistant.turns.length > 0 || assistant.thinking || assistant.summoned));
+// The header's Assistant button: on the Command Center it goes to the message box, elsewhere it opens the floating chat
+// over the page, which the assistant can then explain.
+function summonAssistant() {
+  if (section.value === 'command') { document.getElementById('assistant-input')?.focus(); return; }
+  openAssistant();
+}
 async function openDrawer() {
   drawerOpen.value = true;
   document.documentElement.classList.add('drawer-lock');
@@ -1699,7 +1705,7 @@ onBeforeUnmount(() => {
         <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="campaignView"><span aria-hidden="true">/</span><span>{{ label('campaigns/' + campaignView) }}</span></template><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
         <CommandSearch :key="'search-' + current.id" :tenant="current.id" :sections="sections" :pages="searchPages" :url="pageUrl" @navigate="navigate" />
-        <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ roleLabel(current.role) }} · {{ title(current.plan) }}</p><p v-if="trialDays !== null" class="role-chip trial-chip" :title="'Trial ends ' + new Date(current.trialEndsAt!).toLocaleDateString()">Trial · {{ trialDays === 1 ? '1 day' : trialDays + ' days' }} left</p><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
+        <div class="head-actions"><button type="button" class="head-assistant" :aria-expanded="section === 'command' ? undefined : showDock && assistant.dock === 'open'" data-tip="Ask about anything, or about this page" @click="summonAssistant"><Icon name="ai" /><span>Assistant</span></button><p v-if="trialDays !== null" class="role-chip trial-chip" :title="'Trial ends ' + new Date(current.trialEndsAt!).toLocaleDateString()">Trial · {{ trialDays === 1 ? '1 day' : trialDays + ' days' }} left</p><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
         </template>
       </header>
 

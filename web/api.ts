@@ -349,6 +349,7 @@ const messages: Record<string,string> = {
   phone_not_answered: 'The phone was not answered.',
   voice_dial_failed: 'The call could not be placed. Check the SIP outbound trunk in LiveKit.',
   invalid_turns: 'The conversation could not be sent. Start the simulation again.',
+  invalid_page: 'The page could not be read. Reload it and ask again.',
   invalid_channel: 'A campaign is simulated as a call. Open the assistant itself to try it in chat.',
   ai_budget_exhausted: 'Today’s AI token budget is used up. Try again tomorrow or raise the cap.',
   agent_changed: 'Someone saved this agent while you were editing. Reload to see their changes.',

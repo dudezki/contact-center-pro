@@ -783,12 +783,26 @@ test('command center assistant follows the caller’s role, plan and workspace',
   const lastLog = await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json();
   assert.match(JSON.stringify(lastLog.at(-1).system), /role \\"agent\\"/);
 
+  // The header's Assistant button sends the page being viewed: it reaches the model in the per-question part of the
+  // prompt, as data, with emails and phone numbers removed.
+  const viewing = await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'What does this page show?' }],
+    page: { path: `/workspaces/${northstar.id}/campaigns/billing-hotline`, title: 'Billing hotline',
+      text: 'Inbound · Billing line\nManaged by Nate Mercer\nCallback: +1 (555) 010-2400, nate@example.com' } });
+  assert.equal(viewing.status, 200, JSON.stringify(viewing.data));
+  const pageSystem = JSON.stringify((await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()).at(-1).system);
+  assert.match(pageSystem, /looking at this page of the dashboard while they ask: \\"Billing hotline\\" \(\/campaigns\/billing-hotline\)/);
+  assert.match(pageSystem, /Managed by Nate Mercer/);
+  assert.ok(!pageSystem.includes('nate@example.com') && !pageSystem.includes('010-2400'), 'contact details are removed');
+  assert.match(pageSystem, /\[email\]/);
+
   // Other workspaces, bad histories and signed-out callers are refused before Claude is called.
   const before = (await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()).length;
   assert.equal((await ask(jordan, [{ role: 'user', content: 'Hi' }])).status, 404);
   assert.equal((await call(N + '/assistant', '', 'POST', { messages: [{ role: 'user', content: 'Hi' }] })).status, 401);
   assert.equal((await ask(manager, [{ role: 'assistant', content: 'Hi' }])).status, 400);
   assert.equal((await ask(manager, [{ role: 'user', content: 'x'.repeat(4001) }])).status, 400);
+  // A page outside this workspace is refused.
+  assert.equal((await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Hi' }], page: { path: '/workspaces/other/overview' } })).status, 400);
   assert.equal((await ask(manager, Array.from({ length: 21 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: 'Hi' })))).status, 400);
   assert.equal((await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Hi' }] }, false)).status, 403);
   assert.equal((await (await fetch(process.env.MOCK_ANTHROPIC_URL + '/log')).json()).length, before);
