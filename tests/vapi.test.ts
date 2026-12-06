@@ -17,7 +17,7 @@ test('vapi: assistants are summarised without their prompt', () => {
   assert.equal(summarize({ id: 'bad id/../x' }), null);
 });
 
-test('vapi: the shared AI Layer instruction replaces the provider prompt and keeps its model and tools', () => {
+test('vapi: the shared assistant instruction replaces the provider prompt and keeps its model and tools', () => {
   const overrides = buildOverrides(assistant, compiled) as { model: Record<string, any>; firstMessage: string; maxDurationSeconds: number };
   assert.equal(overrides.model.provider, 'openai');
   assert.deepEqual(overrides.model.toolIds, ['tool_1']);

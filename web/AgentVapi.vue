@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// An AI Layer agent's linked Vapi assistant (admins, workspaces on the Vapi backend). The assistant is selected from
-// the tenant's Vapi account; its model, tools and voice remain there, while AI Layer instructions control behavior.
+// An assistant's linked Vapi assistant (admins, workspaces on the Vapi backend). The assistant is selected from
+// the tenant's Vapi account; its model, tools and voice remain there, while assistant instructions control behavior.
 // The server checks the assistant exists in the workspace's own Vapi account (server/vapi.ts, docs/19-vapi.md).
 // "Create in Vapi" makes a new assistant for this agent in that account instead, copying the model, tools, voice and
 // transcriber of a template assistant (the workspace default unless another is picked), and links it.
@@ -92,7 +92,7 @@ onMounted(load);
       </form>
       <form v-if="creating" class="agent-vapi-form agent-vapi-create" aria-label="Create a Vapi assistant" @submit.prevent="create">
         <label>Copy model, tools and voice from<UiSelect v-model="templateId" label="Template assistant" :options="templateOptions" :disabled="busy" /></label>
-        <p class="hint">A new assistant named after this agent is created in your Vapi account and linked here. Its prompt comes from the AI Layer on every call.</p>
+        <p class="hint">A new assistant named after this agent is created in your Vapi account and linked here. Its prompt comes from Assistants on every call.</p>
         <div class="agent-vapi-actions">
           <button class="primary small" type="submit" :disabled="busy">{{ busy ? 'Creating…' : 'Create and link' }}</button>
           <button class="ghost small" type="button" :disabled="busy" @click="creating = false">Cancel</button>
@@ -103,7 +103,7 @@ onMounted(load);
         <div><dt>Model</dt><dd>{{ selected.model ?? '–' }}</dd></div>
         <div><dt>Voice</dt><dd>{{ selected.voice ?? '–' }}</dd></div>
       </dl>
-      <p class="hint">AI Layer instructions and greeting control the assistant's behavior. Its model, tools and voice are kept from <a class="row-link" href="https://dashboard.vapi.ai" target="_blank" rel="noopener">your Vapi dashboard</a>.</p>
+      <p class="hint">Assistant instructions and greeting control the assistant's behavior. Its model, tools and voice are kept from <a class="row-link" href="https://dashboard.vapi.ai" target="_blank" rel="noopener">your Vapi dashboard</a>.</p>
     </template>
   </section>
 </template>

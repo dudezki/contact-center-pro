@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // A campaign profile's header: what the campaign is at a glance (direction, status, queue, who answers or dials,
-// manager) on the left; on the right, when an AI Layer agent speaks on its calls, that agent's card (with Simulate for
+// manager) on the left; on the right, when an assistant speaks on its calls, that agent's card (with Simulate for
 // people who may simulate) tucked over the stack of who else works it (web/StaffStack.vue), whose "Manage team" opens
 // the Team tab. The simulator uses the saved setup (AgentSimulator.vue warns about unsaved edits); the server checks
 // who may simulate.

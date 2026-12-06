@@ -176,7 +176,7 @@ export async function agentRuns(db: Client, tenant: string, actor: Actor, agent:
   return named(db, tenant, runs);
 }
 
-// GET /api/tenants/:id/logs/:trace — every run in one trace, for the tree. Workspace admins and AI Layer admins see any
+// GET /api/tenants/:id/logs/:trace — every run in one trace, for the tree. Workspace admins and Assistants admins see any
 // trace; anyone else only a trace they started (their own question).
 export async function traceDetail(db: Client, tenant: string, actor: Actor, trace: string) {
   const workspace = await context(db, tenant, actor.id);

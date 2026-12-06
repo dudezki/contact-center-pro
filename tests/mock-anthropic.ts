@@ -2,12 +2,12 @@
 // First request of a chat: ask for every tool it was offered. Next request: answer with what the tools returned.
 // POST /v1/chat/completions does the same in the OpenAI-compatible format used for OpenAI, Google AI and Ollama;
 // it accepts the key test-key or no key at all (as a keyless Ollama server would).
-// POST /api/chat is Ollama's native chat API (server/ollama.ts, the AI Layer's agent chat backend), with the same
+// POST /api/chat is Ollama's native chat API (server/ollama.ts, the assistants' agent chat backend), with the same
 // keys; the model 'missing-model' answers 404 and 'failing-model' 500, so checks can make a backend fail.
 // GET /log returns the requests it received, so tests can check which tools each role was offered.
 import { createServer } from 'node:http';
 
-// The AI Layer's hand-off tool takes input: the mock hands every task to the first agent it is offered.
+// The assistants' hand-off tool takes input: the mock hands every task to the first agent it is offered.
 type Schema = { properties?: Record<string, { enum?: string[] }> };
 const mockInput = (schema?: Schema) => schema?.properties?.agent?.enum
   ? { agent: schema.properties.agent.enum[0], task: 'Mock task: summarize what you can see.' } : {};

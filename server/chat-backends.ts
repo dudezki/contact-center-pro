@@ -1,4 +1,4 @@
-// Which model runs an AI Layer agent's chat, and how a failed model hands over to the next one
+// Which model runs an assistant's chat, and how a failed model hands over to the next one
 // (docs/13-ai-layer.md, "Chat backends"; docs/14-model-providers.md).
 //
 // An agent's primary models are its own ordered model list, or the Command Center's provider when it has none.

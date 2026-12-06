@@ -52,8 +52,8 @@ async function signIn(user: string) {
   return result.cookie;
 }
 
-// AI Layer agents change which tools the model is offered and add requests to the mock's log. Tests that check
-// those turn the workspace's agents off first; the AI Layer test turns on the ones it needs.
+// Assistants change which tools the model is offered and add requests to the mock's log. Tests that check
+// those turn the workspace's agents off first; Assistants test turns on the ones it needs.
 async function setAgents(tenant: string, admin: string, active: (slug: string) => boolean) {
   const view = (await call(`/tenants/${tenant}/ai-agents`, admin)).data;
   for (const agent of view.agents) {
@@ -1204,7 +1204,7 @@ test('command center attachments stay with their owner and reach the model; answ
   assert.equal((await call(N + '/assistant/files/' + spare.data.id, quality, 'DELETE')).status, 200);
 });
 
-test('AI Layer agents act only as the person who asked, within their role, plan and workspace', async () => {
+test('assistants act only as the person who asked, within their role, plan and workspace', async () => {
   const admin = await signIn('ns-admin');
   const manager = await signIn('ns-manager');
   const agent = await signIn('ns-agent');
@@ -1291,7 +1291,7 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.equal((await call(N + '/ai-agents', admin)).data.agents.find((item: { id: string }) => item.id === created.data.id).avatar, null);
   assert.equal((await postAvatar(admin, '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')).status, 415, 'no SVG');
   assert.equal((await postAvatar(admin, Buffer.alloc(300 * 1024, 1))).status, 413);
-  assert.equal((await postAvatar(manager, png)).status, 403, 'only AI Layer admins');
+  assert.equal((await postAvatar(manager, png)).status, 403, 'only Assistants admins');
   const uploaded = await postAvatar(admin, png);
   assert.equal(uploaded.status, 200, await uploaded.clone().text());
   const avatarUrl = (await uploaded.json()).avatar as string;
@@ -1393,7 +1393,7 @@ test('AI Layer agents act only as the person who asked, within their role, plan 
   assert.equal((await call(N + '/ai-agents', agent)).data.usage, null);
   assert.equal((await call(N + '/ai-agents/' + analyst.id, admin, 'PATCH', { ...analyst, version: fallback.data.version, models: [] })).status, 200);
 
-  // The workspace's Ollama connection as the AI Layer's chat backend (Settings, Integrations). Admins only; the key
+  // The workspace's Ollama connection as the assistants' chat backend (Settings, Integrations). Admins only; the key
   // never comes back. As the default, hand-offs run on Ollama's native API first, with the conversation so far.
   const ollamaAt = (useAs: unknown, model = 'llama-test', who = admin, extra = {}) =>
     call(N + '/integrations/ollama', who, 'PUT', { model, endpoint: process.env.MOCK_ANTHROPIC_URL, useAs, ...extra });
@@ -1695,7 +1695,7 @@ test('voice agent: managers start browser test calls; the worker reads setups an
     return { status: res.status, data: await res.json() };
   };
 
-  // Campaigns have no persona: without an AI Layer agent (picked, or the Gatekeeper inbound) the test call is refused.
+  // Campaigns have no persona: without an assistant (picked, or the Gatekeeper inbound) the test call is refused.
   const settingsBefore = (await call(N + '/voice/settings', manager)).data;
   if (!settingsBefore.inboundAgentId) {
     assert.equal((await call(N + `/campaigns/${hotline.id}/test-call`, manager, 'POST')).data.code, 'voice_agent_required');
@@ -1934,7 +1934,7 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
   assert.equal((await call(N + '/voice/settings', admin, 'PUT', { backend: 'nope' })).data.code, 'invalid_voice_backend');
   assert.equal((await call(N + '/voice/settings', admin, 'PUT', { backend: 'livekit', outboundTrunk: 'not a trunk!' })).status, 400);
 
-  // One click makes the Gatekeeper: an AI Layer agent with an inbound profile, set as the default inbound agent.
+  // One click makes the Gatekeeper: an assistant with an inbound profile, set as the default inbound agent.
   let gatekeeper = settings.inboundAgentId;
   if (!gatekeeper) {
     const made = await call(N + '/voice/gatekeeper', admin, 'POST');
@@ -1947,11 +1947,11 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
   assert.equal(voice.direction, 'inbound');
   assert.equal(voice.gatekeeper, true);
   assert.equal(voice.profile.schema, 'cc.voice-agent/v1');
-  // The AI Layer list shows voice agents as ordinary rows, marking the Gatekeeper.
+  // the Assistants list shows voice agents as ordinary rows, marking the Gatekeeper.
   const layer = (await call(N + '/ai-agents', admin)).data;
   assert.equal(layer.hasGatekeeper, true);
   const gatekeeperAgent = layer.agents.find((agent: { id: string }) => agent.id === gatekeeper);
-  assert.ok(gatekeeperAgent, 'the Gatekeeper appears in the AI Layer list');
+  assert.ok(gatekeeperAgent, 'the Gatekeeper appears in the Assistants list');
   assert.deepEqual(gatekeeperAgent.voice, { direction: 'inbound', gatekeeper: true, vapiAssistantName: null });
   assert.ok(layer.agents.filter((agent: { voice: { gatekeeper: boolean } }) => agent.voice.gatekeeper).length === 1);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, manager)).status, 403);
@@ -2018,6 +2018,25 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
   assert.equal((await ollamaRequests()).length, ollamaCount, 'the fallback is not called while the primary answers');
   if (ollamaBefore?.configured) assert.equal((await call(N + '/integrations/ollama', admin, 'PUT', { model: ollamaBefore.model, endpoint: ollamaBefore.endpoint, useAs: ollamaBefore.useAs })).status, 200);
   else assert.equal((await call(N + '/integrations/ollama', admin, 'DELETE', {})).status, 200);
+
+  // Assistants are channel-agnostic: one without a voice profile is simulated as a text chat (no direction, no
+  // opening line, the person writes first), not refused as a call in the wrong direction.
+  const chatOnly = (await call(N + '/ai-agents', admin)).data.agents.find((item: { voice: { direction: string | null } }) => !item.voice.direction);
+  assert.ok(chatOnly, 'the seed has a chat-only assistant');
+  const chatAt = N + `/ai-agents/${chatOnly.id}/voice/simulate`;
+  assert.equal((await call(chatAt, admin, 'POST', { direction: 'inbound', turns: [{ role: 'user', content: 'Hello?' }] })).status, 409,
+    'as a call it still needs a voice profile');
+  const chatPrompt = await call(chatAt, admin, 'POST', { channel: 'chat', preview: true, turns: [] });
+  assert.equal(chatPrompt.status, 200, JSON.stringify(chatPrompt.data));
+  assert.equal(chatPrompt.data.greeting, '');
+  assert.match(chatPrompt.data.instructions, /working in a text chat/);
+  // Call lines and typed turns are one conversation: a side's neighbouring lines join up before the model sees them.
+  const chatReply = await call(chatAt, admin, 'POST', { channel: 'chat', turns: [
+    { role: 'user', content: 'Hi.' }, { role: 'user', content: 'What can you do?' }, { role: 'assistant', content: 'Plenty.' }, { role: 'user', content: 'Show me.' }] });
+  assert.equal(chatReply.status, 200, JSON.stringify(chatReply.data));
+  assert.ok(chatReply.data.reply);
+  assert.equal((await call(chatAt, admin, 'POST', { channel: 'chat', turns: [] })).status, 400, 'in a chat the person writes first');
+  assert.equal((await call(chatAt, admin, 'POST', { channel: 'fax', turns: [] })).status, 400);
 
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, admin, 'POST', { direction: 'sideways', turns: [] })).status, 400);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice/simulate`, manager, 'POST', { direction: 'inbound', turns: [] })).status, 403);
@@ -2205,7 +2224,7 @@ test('vapi: a workspace links its own Vapi assistants; numbers, webhooks and pho
   assert.equal((await call(N + '/voice/vapi', admin, 'PUT', { numberId: '00000000-0000-4000-8000-000000000000' })).data.code, 'invalid_vapi_number');
   assert.equal((await call(N + '/voice/vapi', admin, 'PUT', { numberId: line.id })).data.defaultNumberId, line.id);
 
-  // An AI Layer agent links an assistant from the workspace's own Vapi account.
+  // An assistant links an assistant from the workspace's own Vapi account.
   const gatekeeper = (await call(N + '/voice/settings', admin)).data.inboundAgentId as string;
   assert.ok(gatekeeper, 'the voice agents test made a Gatekeeper');
   const listed = await call(N + `/ai-agents/${gatekeeper}/voice/vapi`, admin);
@@ -2240,7 +2259,7 @@ test('vapi: a workspace links its own Vapi assistants; numbers, webhooks and pho
   assert.equal((await call(createPath, admin, 'PUT', { assistantId: 'asst_check_1' })).data.assistantId, 'asst_check_1');
 
   // Inbound: the number (routed to a queue) has no assistant in Vapi, so Vapi asks; the Gatekeeper's assistant
-  // receives the shared AI Layer instructions, replacing its own prompt while keeping its tools.
+  // receives the shared assistant instructions, replacing its own prompt while keeping its tools.
   const queueId = (await call(N + '/telephony', admin)).data.targets.queues[0].id as string;
   assert.equal((await call(`${N}/telephony/numbers/${line.id}`, admin, 'PUT', { queueId })).status, 200);
   const inboundCall = { id: 'call_check_in_1', type: 'inboundPhoneCall', phoneNumberId: 'pn_check_1', customer: { number: '+15550109876' } };

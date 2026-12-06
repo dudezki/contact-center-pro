@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// An AI Layer agent's profile at /workspaces/:workspace/agents/:slug. Editors change canonical settings directly
+// An assistant's profile at /workspaces/:workspace/agents/:slug. Editors change canonical settings directly
 // in this view; other members see the same profile read-only. The server decides access and validates every save.
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import AgentSimulator from './AgentSimulator.vue';
@@ -272,7 +272,7 @@ onBeforeUnmount(() => controller.abort());
   <div class="contact-profile agent-profile assistant-workspace">
     <header class="record-head">
       <div class="record-title">
-        <p class="back"><a :href="page()" @click.prevent="emit('navigate', page())">← AI Layer</a></p>
+        <p class="back"><a :href="page()" @click.prevent="emit('navigate', page())">← Assistants</a></p>
         <div class="record-name">
           <!-- The agent's picture: admins click it to upload a new one (cropped and scaled in the browser). -->
           <template v-if="data">
@@ -309,7 +309,7 @@ onBeforeUnmount(() => controller.abort());
     </header>
 
 
-    <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page()" back-label="Back to the AI Layer" @retry="load" @navigate="(url) => emit('navigate', url)" />
+    <ProfileState :problem="problem" :missing="missing" :loading="!data" :back="page()" back-label="Back to Assistants" @retry="load" @navigate="(url) => emit('navigate', url)" />
     <p v-if="savingAgent" class="agent-save-status hint" role="status">Saving agent changes…</p>
     <p v-else-if="agentDirty" class="agent-save-status hint" role="status">Unsaved changes</p>
 
@@ -369,7 +369,7 @@ onBeforeUnmount(() => controller.abort());
 
           <section v-if="data.canManage" aria-labelledby="agent-knowledge-title">
             <h2 id="agent-knowledge-title" class="record-label">Knowledge and memory</h2>
-            <p class="related-empty"><strong>Knowledge bases</strong> are not implemented for AI Layer agents yet. This agent currently has no stored knowledge sources; dashboard data is available only through its authorized tools.</p>
+            <p class="related-empty"><strong>Knowledge bases</strong> are not implemented for assistants yet. This agent currently has no stored knowledge sources; dashboard data is available only through its authorized tools.</p>
             <p class="related-empty"><strong>Shared memory</strong> is not implemented yet. Conversations do not currently share persistent memory across sessions or modalities.</p>
           </section>
 

@@ -67,9 +67,9 @@ The setup carries a `version`. A save sends the version it was edited from; if s
 
 ## Simulating the linked voice agent
 
-When an active AI Layer voice agent is selected (or the inbound campaign uses the workspace Gatekeeper), its manager can open **Simulate in campaign** from the AI persona section. The shared drawer offers:
+When an active voice assistant is selected (or the inbound campaign uses the workspace Gatekeeper), its manager can open **Simulate in campaign** from the AI persona section. The shared drawer offers:
 
-- **Type**, which runs the agent's AI Layer model with the campaign's saved script, qualifying questions, objections, closing, guardrails, hand-off rules and ideal customer profile.
+- **Type**, which runs the agent's own model with the campaign's saved script, qualifying questions, objections, closing, guardrails, hand-off rules and ideal customer profile.
 - **Talk**, which starts a browser voice call through the agent's configured LiveKit or Vapi path and uses the same saved campaign context.
 
 The drawer labels the provider used for Talk. Unsaved Setup changes block both modes until saved; the agent-profile simulator likewise blocks on unsaved voice-profile changes. The server checks campaign ownership, AI mode, direction and that the agent is the one actually selected for the campaign (including the inbound Gatekeeper fallback).

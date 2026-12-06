@@ -1,5 +1,5 @@
-// The voice-specific controls for an AI Layer agent, stored as `cc.voice-agent/v1`. Behavioral instructions live on
-// the AI Layer agent itself and are compiled with this profile, so every voice backend uses the same source.
+// The voice-specific controls for an assistant, stored as `cc.voice-agent/v1`. Behavioral instructions live on
+// the assistant itself and are compiled with this profile, so every voice backend uses the same source.
 import { reject } from './db.ts';
 import type { CampaignSetup } from './campaigns.ts';
 
@@ -124,7 +124,7 @@ function knowledgeContext(setup: CampaignSetup) {
 }
 
 // The campaign's Setup tab as context the agent works within: the script, the client's knowledge and the customer
-// profile. The AI Layer agent's own profile decides who is speaking (campaigns have no persona of their own).
+// profile. The assistant's own profile decides who is speaking (campaigns have no persona of their own).
 export function campaignContext(setup: CampaignSetup, campaign: string, subject: 'call' | 'conversation' = 'call') {
   const icp = [
     setup.industries.length && `Industries: ${setup.industries.join(', ')}`,
@@ -155,8 +155,40 @@ export type CompiledAgent = {
 };
 
 // The profile as one set of instructions and an opening line for a call in one direction. `chat` compiles the same
-// profile, shared instruction, campaign context and opening line for a text chat (AI Layer chat agents,
+// profile, shared instruction, campaign context and opening line for a text chat (assistant chat agents,
 // server/agents.ts), so voice and chat never keep two copies of the prompt logic: only the medium lines differ.
+// A conversation that already started, typed or spoken (oldest first). Chat and voice are one conversation: the
+// simulator sends what was said so far when a call starts, and typed turns after a call include its lines.
+export type HistoryTurn = { role: 'user' | 'assistant'; content: string };
+export const HISTORY_TURNS = 40;
+
+// Joins neighbouring lines from the same side (a caller's several spoken lines become one turn), so the history
+// alternates as model providers expect, and keeps the most recent turns.
+export function mergeTurns(turns: HistoryTurn[], limit = HISTORY_TURNS): HistoryTurn[] {
+  const merged: HistoryTurn[] = [];
+  for (const turn of turns) {
+    const content = turn.content.trim();
+    if (!content) continue;
+    const last = merged.at(-1);
+    if (last?.role === turn.role) last.content = `${last.content} ${content}`.slice(0, 2000);
+    else merged.push({ role: turn.role, content: content.slice(0, 2000) });
+  }
+  return merged.slice(-limit);
+}
+
+// The compiled agent for a call that continues an earlier conversation: the conversation so far goes into its
+// instructions (the latest 8,000 characters), and it greets as someone picking up, not starting over.
+export function continueConversation(compiled: CompiledAgent, history: HistoryTurn[]): CompiledAgent {
+  if (!history.length) return compiled;
+  let transcript = history.map((turn) => `${turn.role === 'assistant' ? 'You' : 'Them'}: ${turn.content}`).join('\n');
+  if (transcript.length > 8000) transcript = '…' + transcript.slice(-8000);
+  return {
+    ...compiled,
+    instructions: `${compiled.instructions}\n\nThis conversation already started, in writing or on an earlier call. Continue it: do not introduce yourself again or ask for what they already told you.\nThe conversation so far:\n${transcript}`,
+    greeting: `It's ${compiled.name} again. Let's pick up where we left off.`,
+  };
+}
+
 export function compileProfile(profile: VoiceProfile, instructions: string, direction: CallDirection, workspace: string,
   campaign?: { name: string; setup: CampaignSetup }, modality: 'voice' | 'chat' = 'voice'): CompiledAgent {
   const { name, role } = profile.identity;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The avatar of an AI Layer agent, a person or a team (docs/UI-STANDARDS.md, "Shared components"): its picture, or
+// The avatar of an assistant, a person or a team (docs/UI-STANDARDS.md, "Shared components"): its picture, or
 // its initials on a tone derived from the name when it has none or the picture fails to load. Words split on spaces
 // and hyphens ("Billing desk" BD, "ns-agent" NA, "leo.tan" L). Decorative: the name is always next to it or in the
 // control's label, so it has no text of its own for screen readers. Inside a stack (.staff-dot, .avatar-row) it gets a

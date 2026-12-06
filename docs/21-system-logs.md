@@ -13,7 +13,7 @@ LangSmith, Langfuse or an OpenTelemetry collector without reshaping it.
 | `chain` | One Command Center question (the root of its trace) | `server/assistant.ts` via `server/traces.ts` |
 | `llm` | One model request: provider, model, input/output tokens, what came back (answer, tool calls, refusal) | same |
 | `tool` | One data tool read, as the person who asked | same, and `server/agents.ts` for agents' reads |
-| `agent` | A hand-off to an AI Layer agent, with its own `llm` and `tool` steps and nested hand-offs under it | `server/agents.ts` |
+| `agent` | A hand-off to an assistant, with its own `llm` and `tool` steps and nested hand-offs under it | `server/agents.ts` |
 | `voice` | A test or phone call (LiveKit or Vapi): running while up, then success or error | trigger on `voice_sessions` |
 | `event` | A platform or setup action | triggers on `audit` and `ai_layer_agent_events` |
 
@@ -45,7 +45,7 @@ workspace (platform-level denials) stay only in `dashboard.audit`.
   status and search names and previews.
 - **An agent's Logs tab** (`web/AgentPage.vue`, the profile's `logs`): its hand-offs, setup events and calls. Admins
   see everything; other members see setup events and their own hand-offs.
-- **A trace** (`GET /api/tenants/:id/logs/:trace`): workspace and AI Layer admins any trace; anyone else only a trace
+- **A trace** (`GET /api/tenants/:id/logs/:trace`): workspace and Assistants admins any trace; anyone else only a trace
   that is entirely theirs; otherwise 404.
 
 Both views use `web/RunLog.vue`: a row per run that opens into its run tree, each step showing type, status, model,

@@ -181,7 +181,7 @@ const sectionOrder = ['command', 'agents', 'messages', 'overview', 'conversation
 const trialDays = computed(() => current.value?.trialEndsAt
   ? Math.max(1, Math.ceil((Date.parse(current.value.trialEndsAt) - Date.now()) / 86_400_000)) : null);
 const sections = computed(() => [
-  // The AI Layer is on every plan: everyone sees the agents they may use, and admins set them up.
+  // Assistants are on every plan: everyone sees the agents they may use, and admins set them up.
   ...(current.value?.modules.includes('overview') ? ['command', 'agents'] : []),
   // Every member can message the people in their workspace.
   ...(current.value ? ['messages'] : []),
@@ -370,7 +370,7 @@ async function route(moveFocus = false) {
     return;
   }
   trialEnded.value = false;
-  // The AI Layer moved from /ai to /agents (agent profiles at /agents/:slug); old links land on the new address.
+  // Assistants moved from /ai to /agents (agent profiles at /agents/:slug); old links land on the new address.
   const moved = /^(\/workspaces\/[a-f\d-]{36})\/ai(\/[a-z\d-]{1,100})?$/i.exec(location.pathname);
   if (moved) history.replaceState(history.state, '', `${moved[1]}/agents${moved[2] ?? ''}${location.search}`);
   // /login is the sign-in form for visitors; with a session it behaves like the bare address and opens the app.
@@ -1185,7 +1185,7 @@ async function recheckAccess() {
 const filter = ref<'all'|'open'|'pending'|'closed'>('all');
 const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'performance'];
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
-const sectionLabels: Record<string, string> = { command: 'Command Center', agents: 'AI Layer', calls: 'Call dashboard', 'call-records': 'Call records', performance: 'Team performance', crm: 'CRM',
+const sectionLabels: Record<string, string> = { command: 'Command Center', agents: 'Assistants', calls: 'Call dashboard', 'call-records': 'Call records', performance: 'Team performance', crm: 'CRM',
   points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules', 'system-logs': 'System Logs',
   'campaigns/inbound': 'Inbound', 'campaigns/outbound': 'Outbound' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
@@ -1613,7 +1613,7 @@ onBeforeUnmount(() => {
                   <fieldset class="switch-group">
                     <legend>{{ campaignForm.direction === 'inbound' ? 'Who answers' : 'Who dials' }}</legend>
                     <UiSwitch v-model="formUsesAi" :label="campaignForm.direction === 'inbound' ? 'AI agents answer' : 'AI agents dial'"
-                      :detail="campaignForm.direction === 'inbound' ? 'An AI Layer voice agent takes the call.' : 'An AI Layer agent places the calls.'"
+                      :detail="campaignForm.direction === 'inbound' ? 'A voice assistant takes the call.' : 'An assistant places the calls.'"
                       :disabled="formUsesAi && !formUsesHumans" :title="formUsesAi && !formUsesHumans ? 'Turn on human agents first: one of the two must stay on.' : undefined" />
                     <UiSwitch v-model="formUsesHumans" :label="campaignForm.direction === 'inbound' ? 'Human agents answer' : 'Human agents dial'"
                       :detail="campaignForm.direction === 'inbound' ? 'Agents on the queue take calls.' : 'Agents on the campaign team call people.'"

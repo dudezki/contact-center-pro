@@ -15,7 +15,7 @@ import { endpointUrl, type AssistantConfig } from './integrations.ts';
 import { pathNumber } from './providers.ts';
 import type { AgentAdapter, AgentCapability, AgentToolResult } from './agent-contract.ts';
 
-// `parameters` is a JSON schema for tools that take input (the AI Layer's delegate tool). Data tools take none.
+// `parameters` is a JSON schema for tools that take input (the assistants' delegate tool). Data tools take none.
 export type ToolSpec = { name: string; description: string; parameters?: Record<string, unknown> };
 // `files` are the attachments of a question; `missing` names attachments no longer stored.
 export type Turn = { role: 'user' | 'assistant'; content: string; files?: StoredFile[]; missing?: string[] };

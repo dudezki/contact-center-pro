@@ -1,6 +1,6 @@
 // The Command Center's activity log: what the assistant is doing while it answers, shown in the conversation
 // the way chat and coding agents show their steps ("Reading Call dashboard", "Reading screenshot.png").
-// Shared by the assistant loop (server/assistant.ts) and agent hand-offs from the AI Layer: an agent's own
+// Shared by the assistant loop (server/assistant.ts) and agent hand-offs from Assistants: an agent's own
 // steps carry `parent` (the id of the step that called the agent) and `agent` (its display name), so the
 // conversation nests them as that agent's sub-thread.
 //

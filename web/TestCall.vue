@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Test call: talk to a voice agent from the browser, with a live transcript. Used by a campaign's Setup tab and by
-// an AI Layer agent's simulator. The server checks who may test, then returns a LiveKit room token that also
+// an assistant's simulator. The server checks who may test, then returns a LiveKit room token that also
 // dispatches the voice agent worker (server/voice.ts, agent/). Audio goes browser ↔ LiveKit ↔ agent; nothing passes
 // through our API. The agent reads the saved setup when it picks up, so unsaved edits are not part of the call.
 import { computed, onBeforeUnmount, ref, watch } from 'vue';

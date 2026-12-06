@@ -14,7 +14,7 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Command Center chat](11-command-center-chat.md) | Chat layout, saved chat sessions per person, history drawer and floating chat |
 | [Command Center attachments and activity log](13-command-center-files.md) | Attach or paste files for the assistant, storage and safety, streamed steps and reasoning |
 | [Light and dark mode](12-dark-mode.md) | Theme switch, stored choice, colour tokens and the pinned chat input |
-| [AI Layer](13-ai-layer.md) | Workspace agents the Command Center hands tasks to, permission model, limits and timeouts |
+| [Assistants](13-ai-layer.md) | Workspace agents the Command Center hands tasks to, permission model, limits and timeouts |
 | [Model providers](14-model-providers.md) | The platform's registry of language model platforms: JSON definitions, versions, rollback, tests, usage |
 | [Voice agent (LiveKit)](15-voice-agent.md) | Real calls to a campaign's AI agent: browser test calls and phone numbers, the worker, tokens, setup steps |
 | [Telephony providers](16-telephony.md) | Per-workspace carriers and voice agents (Twilio, Vapi, Telnyx, Vonage, Azure, LiveKit, Sandbox): adapters, credentials, numbers, signed webhooks, isolation |
@@ -23,11 +23,11 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Contact enrichment](10-enrichment.md) | Enrich selected contacts from Data Hub or Apollo, field-level review, history, key storage and isolation |
 | [Live updates, notifications and messages](11-live-updates.md) | Ably channels, scoped tokens, what pushes instead of polling, the notification bell, direct messages |
 | [Chat windows](16-chat-windows.md) | The header's contact list, docked chat windows, online presence, phone layout, and the full-page fallback |
-| [UI standards](UI-STANDARDS.md) | Lucky's conventions for tables, mobile cards, navigation, profile pages, drawers, popovers, floating windows and the AI Layer |
+| [UI standards](UI-STANDARDS.md) | Lucky's conventions for tables, mobile cards, navigation, profile pages, drawers, popovers, floating windows and Assistants |
 | [Backend specs](BACKEND-SPECS.md) | Provider-agnostic architecture and adapter registries, RBAC, migrations, people model, field audit, realtime, adding a provider |
 | [Finance incentives](19-finance-incentives.md) | Agent qualifying points, incentive quotes and point rules |
 | [HR basics](19-hr.md) | Directory, onboarding and signing, team signing, weekly schedules, HR profile and the persons model |
-| [Vapi assistants](19-vapi.md) | Vapi assistant linking, shared AI Layer instructions, bridge setup and webhook security |
+| [Vapi assistants](19-vapi.md) | Vapi assistant linking, shared assistant instructions, bridge setup and webhook security |
 | [Public home page and sign-up](22-public-site.md) | Signed-out home page at `/`, `/login`, `/signup?plan=`, public plan copy, what registration still needs |
 | [Companies](24-companies.md) | Company records linked to contacts (many per contact, one primary), the company page, moving free-text names, company enrichment |
 | [Self-serve sign-up and trials](23-self-serve-signup.md) | Email accounts, verification, 14-day trial workspaces, password reset (`SELF_SERVE=1`); sales inbox and Stripe billing still to build |

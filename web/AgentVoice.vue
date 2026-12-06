@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// An AI Layer agent's Voice section (admins): its standard voice profile (cc.voice-agent/v1) and which directions it
+// An assistant's Voice section (admins): its standard voice profile (cc.voice-agent/v1) and which directions it
 // takes calls in. The simulator that tries the saved profile is pinned in the profile's header (AgentSimulator.vue).
 // The server validates the profile and checks the version on save (server/voice.ts, server/voice-profile.ts).
 import { computed, onMounted, ref, watch } from 'vue';

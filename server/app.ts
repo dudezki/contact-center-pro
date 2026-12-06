@@ -298,7 +298,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     });
   }
 
-  // An AI Layer agent's linked Vapi assistant: listing and checking assistants calls Vapi, so no transaction waits on it.
+  // An assistant's linked Vapi assistant: listing and checking assistants calls Vapi, so no transaction waits on it.
   const agentVapiPath = /^\/api\/tenants\/([^/]+)\/ai-agents\/([^/]+)\/voice\/vapi$/.exec(path);
   if (agentVapiPath && (method === 'GET' || method === 'PUT' || method === 'POST')) {
     const actor = await transaction((db) => authenticate(db, session));

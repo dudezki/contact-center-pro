@@ -25,6 +25,7 @@ import { providerCredentials, providerWebhookUrl, type WebhookResponse } from '.
 import { vapiBase, type Credentials } from './telephony-providers.ts';
 import { liveKitApi, liveKitFor, type LiveKitAccess } from './voice-backends.ts';
 import { settingsRow, signToken, useBridgeDialer, verifyToken, type BridgeCall } from './voice.ts';
+import { mergeTurns, type HistoryTurn } from './voice-profile.ts';
 import { callPlan, finish, json, linkedAgent, overridesFor, record, str, useBridgeMessages, vapi, vapiId, type Session } from './vapi.ts';
 
 type Raw = Record<string, unknown>;
@@ -167,7 +168,7 @@ export function findBridgeToken(value: unknown, depth = 0, seen = { nodes: 0 }):
   return undefined;
 }
 
-type Bridged = Session & { room: string; bridge_state: string | null };
+type Bridged = Session & { room: string; bridge_state: string | null; history?: HistoryTurn[] };
 
 async function bridgedByCall(db: Client, tenant: string, callId: string | null): Promise<Bridged | undefined> {
   if (!callId) return undefined;
@@ -183,7 +184,7 @@ async function dialingSession(db: Client, tenant: string, message: Raw): Promise
   let claims;
   try { claims = verifyToken(token, 'bridge'); } catch { return undefined; }
   if (claims.tenant !== tenant) return undefined;
-  const { rows: [row] } = await db.query(`SELECT id, status, call_id, campaign_id, agent_id, direction, caller, room, bridge_state
+  const { rows: [row] } = await db.query(`SELECT id, status, call_id, campaign_id, agent_id, direction, caller, room, bridge_state, history
     FROM dashboard.voice_sessions WHERE tenant_id = $1 AND id = $2 AND brain = 'vapi' AND status = 'active' FOR UPDATE`,
     [tenant, claims.session]);
   return row ? { ...row, queue: null } : undefined;
@@ -200,7 +201,7 @@ async function bridgeAssistant(tenant: string, message: Raw, call: Raw, creds: C
     if (!agent) return undefined;
     await db.query(`UPDATE dashboard.voice_sessions SET bridge_state = 'answered', provider_call_id = $3 WHERE tenant_id = $1 AND id = $2`,
       [tenant, session.id, vapiId(call.id)]);
-    return callPlan(db, tenant, agent, session.direction, session.campaign_id);
+    return callPlan(db, tenant, agent, session.direction, session.campaign_id, mergeTurns(session.history ?? []));
   });
   if (!plan) return json({ error: 'This call is not expected.' });
   const overrides = await overridesFor(creds.apiKey, plan, 3000);

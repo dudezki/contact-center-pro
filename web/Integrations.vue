@@ -166,13 +166,13 @@ async function remove() {
 
 const modelOptions = computed<SelectOption[]>(() => drawer.value?.kind === 'llm'
   ? (drawer.value.item.models ?? []).map((value) => ({ value, label: value })) : []);
-// How AI Layer agents use a provider that can run their chats (server/chat-backends.ts).
+// How assistants use a provider that can run their chats (server/chat-backends.ts).
 const useAsOptions: SelectOption[] = [
   { value: '', label: 'Not used', detail: 'agents run on their own models' },
   { value: 'default', label: 'Default', detail: 'answers first; agents’ own models are the fallback' },
   { value: 'fallback', label: 'Fallback', detail: 'answers only when an agent’s own model fails' },
 ];
-const useAsLabel = (value: LlmIntegration['useAs']) => value === 'default' ? 'Default for AI Layer chat' : value === 'fallback' ? 'Fallback for AI Layer chat' : '';
+const useAsLabel = (value: LlmIntegration['useAs']) => value === 'default' ? 'Default for assistant chat' : value === 'fallback' ? 'Fallback for assistant chat' : '';
 // The server address field's example and hint. Local development servers (localEndpoints) also accept http:// and
 // loopback addresses, such as Ollama on this machine; everywhere else the server needs public HTTPS.
 const endpointPlaceholder = (provider: string) => provider === 'azure-openai' ? 'https://your-resource.openai.azure.com'
@@ -281,7 +281,7 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
                   :placeholder="drawer.item.hasKey ? `Saved, ends in ${drawer.item.keyHint}` : 'Paste the key'">
                 <span class="hint">{{ drawer.item.hasKey ? 'Leave empty to keep the saved key.' : 'Stored encrypted. It is never shown again.' }}</span></label>
               <label v-if="drawer.item.hasKey && !drawer.item.keyRequired" class="check"><input v-model="drawer.clearKey" type="checkbox" :disabled="!!drawer.apiKey"> Remove the saved key</label>
-              <label v-if="drawer.item.agentChat">Use for AI Layer chat<UiSelect v-model="drawer.useAs" label="Use for AI Layer chat" :options="useAsOptions" @change="dirty = true" />
+              <label v-if="drawer.item.agentChat">Use for assistant chat<UiSelect v-model="drawer.useAs" label="Use for assistant chat" :options="useAsOptions" @change="dirty = true" />
                 <span class="hint">Agent chats (the simulator and Command Center hand-offs) with the agent’s profile and campaign context.</span></label>
               <label v-if="!drawer.item.active" class="check"><input v-model="drawer.use" type="checkbox"> Use for the Command Center assistant</label>
               <p v-else class="hint">The Command Center assistant uses this provider.</p>
