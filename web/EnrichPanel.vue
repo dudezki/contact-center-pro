@@ -5,6 +5,7 @@
 // Only ticked fields are applied, and the server skips any field that changed since the preview.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import QuickView from './QuickView.vue';
+import Icon from './Icon.vue';
 import { api, ApiError, type EnrichmentField, type EnrichmentRun, type EnrichmentSources } from './api';
 import { enrichmentLabels } from './labels';
 import { toast } from './toasts';
@@ -93,7 +94,8 @@ onBeforeUnmount(() => controller.abort());
       <fieldset class="source-list">
         <legend>Data provider</legend>
         <label v-for="source in catalog.sources" :key="source.provider" class="source-option" :class="{ unavailable: !usable(source) }">
-          <input v-model="provider" type="radio" name="provider" :value="source.provider" :disabled="!usable(source)">
+          <input v-model="provider" class="sr-only" type="radio" name="provider" :value="source.provider" :disabled="!usable(source)">
+          <span class="source-check" aria-hidden="true"><Icon name="check" /></span>
           <span class="source-text">
             <span class="source-name">{{ source.label }}
               <span class="queue-tag">{{ source.kind === 'native' ? 'Built in' : source.mode === 'live' ? 'Live' : source.enabled ? 'Sandbox' : 'Off' }}</span></span>
