@@ -24,7 +24,7 @@ This document resolves implementation choices for the first synthetic demo build
 | Assign, suspend or restore a subscription | Subscription Administrator | Platform route. Require the expected subscription revision on changes. |
 | Manage platform grants | Platform Administrator | Platform route. Additional platform actions require explicit grants. |
 | View plan and manage tenant settings or memberships | Tenant Administrator | Active tenant and subscription. Apply seat and final-admin rules to membership changes. |
-| Read overview | Tenant Administrator, Supervisor, Agent, Viewer | Overview module. Agent aggregates use only conversations visible to the Agent. |
+| Read overview | Every tenant role | Overview module: the base workspace access behind the Command Center and its figures (there is no Overview page). Agent aggregates use only conversations visible to the Agent. |
 | Read conversations | Tenant Administrator, Supervisor, Agent, Viewer | Conversations module. Agents can read only their assigned conversations. |
 | Update conversations | Tenant Administrator, Agent | Conversations module. Agents can update status on their assigned conversations. Tenant Administrators may also change assignment within the tenant. |
 | Read analytics | Every tenant role except HR and Finance | Analytics module. Aggregate only data inside the requested tenant, levelled by role in SQL: admin the workspace, manager and supervisor their team, quality scorecards, agent their own work, viewer totals (docs/25-analytics.md). An out-of-scope campaign or agent filter is a 404. |

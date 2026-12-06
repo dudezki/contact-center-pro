@@ -613,9 +613,6 @@ nav a[aria-current] .icon { color: var(--signal); }
 .block { margin-top: 32px; }
 .block-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .block-head span { font-size: 12.5px; color: var(--muted); }
-.bars li { display: grid; grid-template-columns: minmax(120px, 220px) minmax(0,1fr) 3ch; align-items: center; gap: 16px; min-height: 46px; border-bottom: 1px solid var(--line); }
-.bars strong { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
-.bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar-track { display: block; height: 8px; border-radius: 99px; background: var(--hover); overflow: hidden; }
 .bar-track span { display: block; height: 100%; background: var(--ink); border-radius: inherit; }
 .empty { padding: 28px 0; color: var(--muted); border-bottom: 1px solid var(--line); }
@@ -894,7 +891,6 @@ table td.cell-select::after { content: ""; position: absolute; right: 13px; top:
   .queue-stats th:nth-child(3), .queue-stats td:nth-child(3), .queue-stats th:nth-child(6), .queue-stats td:nth-child(6) { display: none; }
   .agent-cell { white-space: normal; flex-wrap: wrap; gap: 4px; }
   .kpi dd { font-size: 28px; }
-  .bars li { grid-template-columns: minmax(0,1fr) 72px 3ch; gap: 10px; }
   .hide-sm { display: none; }
   .show-sm { display: inline; }
   .show-sm::before { content: "·"; margin-right: 8px; }

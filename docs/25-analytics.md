@@ -8,6 +8,10 @@ Code: `server/analytics.ts` (endpoint), `web/Analytics.vue` (page), `web/Analyti
 
 Before December 2026 the page read the Overview endpoint. It counted only the seeded conversations by status and queue, so it ignored the calls, campaigns, lead stages and scorecards that the simulator, dialer, voice worker and people write all day. Its numbers did not move. It was also open to every role with the module, including roles that should only see their own work.
 
+## Overview page retired
+
+Analytics replaced the separate Overview page. Its open, pending and closed counts and queue workload are the "Conversations now" section here, and the Command Center shows the same live counts to every role, including plans and roles without Analytics. The sidebar no longer lists Overview, and `/workspaces/<id>/overview` redirects to Analytics, or to the Command Center when the role or plan has no Analytics (`retiredPage()` in `web/App.vue`). The `overview` permission and endpoint stay (docs/10-navigation-by-role.md).
+
 ## Endpoint
 
 `GET /api/tenants/:tenant/analytics?range=&campaign=&agent=`

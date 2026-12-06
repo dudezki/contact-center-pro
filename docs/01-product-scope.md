@@ -11,7 +11,7 @@
 
 | Plan | Modules | Active member limit | Concurrent voice sessions |
 | --- | --- | ---: | ---: |
-| Starter | Overview, Conversations | 5 | 0 |
+| Starter | Command Center, Conversations | 5 | 0 |
 | Professional | Starter modules plus Analytics and Voice Sandbox | 20 | 2 |
 | Enterprise | Professional modules plus Exports | 50 | 5 |
 

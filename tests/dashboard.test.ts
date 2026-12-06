@@ -863,7 +863,7 @@ test('command center assistant follows the caller’s role, plan and workspace',
 
   const status = (await call(N + '/assistant', manager)).data;
   assert.equal(status.available, true);
-  assert.deepEqual((await call(N + '/assistant', agent)).data.sources, ['Overview', 'Conversations', 'Call dashboard', 'Campaigns', 'Quality']);
+  assert.deepEqual((await call(N + '/assistant', agent)).data.sources, ['Workload', 'Conversations', 'Call dashboard', 'Campaigns', 'Quality']);
 
   const answer = await ask(manager, [{ role: 'user', content: 'Give me a briefing.' }]);
   assert.equal(answer.status, 200, JSON.stringify(answer.data));

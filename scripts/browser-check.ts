@@ -81,10 +81,15 @@ try {
   await page.getByText('Account support').first().waitFor();
   assert.equal(await page.getByText('Priority care').count(), 0);
   assert.equal(await page.locator('main').evaluate((element) => document.activeElement === element), true);
-  await page.getByRole('link', { name: 'Overview' }).click();
-  await page.getByRole('heading', { name: 'Overview' }).waitFor();
+  await page.getByRole('link', { name: 'Analytics' }).click();
+  await page.getByRole('heading', { name: 'Analytics' }).waitFor();
   await page.goBack();
   await page.getByRole('heading', { name: 'Conversations' }).waitFor();
+  // The retired Overview page: the sidebar no longer lists it, and its old address lands on Analytics.
+  assert.equal(await page.getByRole('link', { name: 'Overview' }).count(), 0);
+  await page.goto(page.url().replace(/\/conversations$/, '/overview'));
+  await page.waitForURL(/\/analytics(\?.*)?$/);
+  await page.getByRole('heading', { name: 'Analytics' }).waitFor();
   // Scrollbars stay hidden until the area scrolls, then hide again once it is idle.
   const scrollFlag = () => page.evaluate(() => document.querySelector('.stage')!.classList.contains('cc-scroll-active'));
   await page.setViewportSize({ width: 1440, height: 360 });
@@ -114,11 +119,11 @@ try {
   await small.getByRole('heading', { name: 'Command Center' }).waitFor();
   await small.getByRole('button', { name: 'Give me a quick briefing on the workspace.' }).click();
   await small.getByText('Checked 2 sources.').waitFor();
-  await small.getByText('From Overview, Conversations').waitFor();
+  await small.getByText('From Workload, Conversations').waitFor();
   assert.equal(await small.getByLabel('Ask the assistant').evaluate((element) => document.activeElement === element), true);
   // The answer folds its activity log into one line; opening it shows the reasoning and the steps it took.
   await small.locator('.cc-activity summary').last().click();
-  await small.getByText('Reading Overview').waitFor();
+  await small.getByText('Reading Workload').waitFor();
   await small.getByText('read each source first').waitFor();
   // A screenshot can be pasted or a file attached; both upload at once and show in the composer.
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
