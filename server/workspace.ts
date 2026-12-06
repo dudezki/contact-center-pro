@@ -5,8 +5,8 @@ import { notify } from './notifications.ts';
 import { emit } from './outbox.ts';
 import { channels } from './realtime.ts';
 
-export async function overview(db: Client, tenant: string, actor: Actor, analytics = false) {
-  const workspace = await tenantAction(db, tenant, actor.id, analytics ? 'analytics' : 'overview');
+export async function overview(db: Client, tenant: string, actor: Actor) {
+  const workspace = await tenantAction(db, tenant, actor.id, 'overview');
   const { rows } = await db.query(`SELECT status, count(*)::int AS count FROM dashboard.conversations
     WHERE tenant_id=$1 AND ($2::uuid IS NULL OR assigned_user_id=$2) GROUP BY status ORDER BY status`,
     [tenant, workspace.role === 'agent' ? actor.id : null]);

@@ -27,7 +27,7 @@ This document resolves implementation choices for the first synthetic demo build
 | Read overview | Tenant Administrator, Supervisor, Agent, Viewer | Overview module. Agent aggregates use only conversations visible to the Agent. |
 | Read conversations | Tenant Administrator, Supervisor, Agent, Viewer | Conversations module. Agents can read only their assigned conversations. |
 | Update conversations | Tenant Administrator, Agent | Conversations module. Agents can update status on their assigned conversations. Tenant Administrators may also change assignment within the tenant. |
-| Read analytics | Tenant Administrator, Supervisor, Viewer | Analytics module. Aggregate only data inside the requested tenant. |
+| Read analytics | Every tenant role except HR and Finance | Analytics module. Aggregate only data inside the requested tenant, levelled by role in SQL: admin the workspace, manager and supervisor their team, quality scorecards, agent their own work, viewer totals (docs/25-analytics.md). An out-of-scope campaign or agent filter is a 404. |
 | Request or download an export | Tenant Administrator, Supervisor | Exports and Analytics modules. Downloads are limited to the requester with current access. |
 
 Tenant role rows require an active membership. Return 404 when the tenant or object is outside the caller's accessible scope, including an unassigned conversation requested by an Agent. Return 403 when the caller has access to the tenant but lacks the action permission or entitlement.

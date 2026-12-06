@@ -8,9 +8,9 @@
 | Platform | Subscription Administrator | Read minimum tenant catalog metadata, assign plan, suspend or restore subscription |
 | Platform | Platform Administrator | Manage platform grants and authorized platform console actions |
 | Tenant | Tenant Administrator | Manage memberships and tenant settings, view subscription, operate entitled modules |
-| Tenant | Supervisor | View tenant conversations and analytics, start sandbox sessions, request exports where entitled |
-| Tenant | Agent | View overview, view and update assigned conversations, start sandbox sessions where entitled |
-| Tenant | Viewer | View overview and permitted read-only conversations and analytics |
+| Tenant | Supervisor | View tenant conversations and their team's analytics, start sandbox sessions, request exports where entitled |
+| Tenant | Agent | View overview, their own analytics, view and update assigned conversations, start sandbox sessions where entitled |
+| Tenant | Viewer | View overview, permitted read-only conversations, and analytics as workspace totals only |
 
 A platform grant never satisfies a tenant permission. A tenant membership never satisfies a platform permission. Use explicit permission keys and one role per membership in v1. Tenant admins may grant supported tenant roles in their own tenant. Keep at least one active tenant admin on an operational tenant. Prevent a provisioner from directly granting themselves tenant access or routing the bootstrap invitation to their own account. Bind an expiring, single-use invitation to the tenant, intended verified identity and initial role. Creation, retry, acceptance and cancellation must be audited.
 
