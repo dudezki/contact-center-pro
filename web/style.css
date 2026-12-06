@@ -30,6 +30,9 @@
   /* Call buttons: a clear phone green to dial, red to hang up (white icons, both themes). */
   --call: #1f9d55;
   --call-hover: #188a49;
+  /* Selected state in choice cards and lists: a green check (white tick on it, both themes). */
+  --check: #1f9d55;
+  --on-check: #ffffff;
   --hangup: #d93b30;
   --hangup-hover: #bf3128;
   --pine-soft: #e1eee7;
@@ -916,14 +919,6 @@ table td.cell-select::after { content: ""; position: absolute; right: 13px; top:
 .create-form legend { padding: 0; margin-bottom: 4px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .create-form .filters { margin: 0; }
 .create-form .form-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
-.create-form .direction-pick label { font-weight: 400; }
-@media (max-width: 520px) { .create-form .direction-pick { grid-template-columns: 1fr; } }
-.direction-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.direction-pick legend { grid-column: 1 / -1; }
-.direction-pick label { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 8px; cursor: pointer; font-weight: 400; }
-.direction-pick label:hover { border-color: var(--border-hover); }
-.direction-pick label.chosen { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
-.direction-pick label:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .direction-title { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; color: var(--ink); }
 .direction-title .icon { width: 16px; height: 16px; }
 .direction-note { font-size: 12.5px; color: var(--muted); }
@@ -997,7 +992,7 @@ span.status.camp-completed { color: var(--steel); background: var(--steel-soft);
 }
 @media (prefers-reduced-motion: reduce) { .staff-avatars .avatar-row::after { transition: none; } }
 @media (max-width: 900px) {
-  .direction-pick, .form-grid { grid-template-columns: 1fr; }
+  .form-grid { grid-template-columns: 1fr; }
   .campaign-form { padding: 14px; }
   .status-col { width: 150px; }
 }
@@ -1092,14 +1087,14 @@ legend.crew-head { float: left; width: 100%; }
   background: var(--surface); color: var(--ink); font-weight: 400; text-align: left; white-space: normal; cursor: pointer; }
 .pick-card.agent { align-items: center; }
 label.pick-card:hover, button.pick-card:hover { border-color: var(--border-hover); }
-.pick-card.on { border-color: var(--ink); box-shadow: inset 0 0 0 .5px var(--ink); background: var(--sunk); } /* 1.5px in all */
+.pick-card.on { border-color: var(--check); box-shadow: inset 0 0 0 .5px var(--check); background: var(--sunk); } /* 1.5px in all */
 .pick-card:has(.pick-input:focus-visible), button.pick-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pick-card.static { cursor: default; }
 .pick-input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; padding: 0; opacity: 0; pointer-events: none; }
 .pick-box { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border: 1.5px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: transparent; }
 .pick-card:not(.agent) .pick-box { margin-top: 1px; }
 .pick-box .icon { width: 13px; height: 13px; stroke-width: 2.4; }
-.pick-card.on .pick-box { border-color: var(--ink); background: var(--ink); color: var(--on-ink); }
+.pick-card.on .pick-box { border-color: var(--check); background: var(--check); color: var(--on-check); }
 @media (prefers-reduced-motion: no-preference) {
   .pick-card { transition: border-color .12s ease, background-color .12s ease; }
   .pick-box { transition: background-color .12s ease, border-color .12s ease; }
@@ -1196,7 +1191,7 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .ui-option-label, .ui-option-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-option-detail { font-size: 12px; color: var(--muted); }
 .ui-select-list .ui-option-dot { flex: none; width: 8px; height: 8px; margin-inline: 3px 1px; border-radius: 50%; background: currentColor; }
-.ui-option-check { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--ink); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ui-option-check { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--check); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .pop-enter-active { transition: opacity .12s ease-out, transform .12s ease-out; }
 .pop-leave-active { transition: opacity .08s ease-in; }
 .pop-enter-from { opacity: 0; transform: translateY(-4px) scale(.98); }
@@ -1935,10 +1930,24 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .side-panel.side-panel-wide { width: min(600px, 100vw); }
 .source-list { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .source-list legend { padding: 0; margin-bottom: 8px; font-size: 13px; font-weight: 650; }
-.side-form .source-option { display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 10px; padding: 12px; border: 1px solid var(--line-strong); border-radius: 8px; cursor: pointer; font-weight: 500; }
-.source-option:has(input:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.side-form label.source-option:not(.check):not(.ui-switch) { position: relative; display: grid; grid-template-columns: 1fr auto; align-items: start; gap: 12px; padding: 14px 14px 14px 16px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); cursor: pointer; font-weight: 500; }
+/* The native radio stays in the tab order (sr-only) so arrow keys still move the choice; the circle beside it is drawn. */
+.side-form .source-option input.sr-only { width: 1px; min-height: 0; padding: 0; border: 0; }
+.source-option .source-check { order: 2; display: grid; place-items: center; width: 20px; height: 20px; margin-top: 1px; border: 1.5px solid var(--line-strong); border-radius: 50%; color: var(--on-check); background: var(--surface); }
+.source-option .source-check .icon { width: 13px; height: 13px; stroke-width: 2.6; opacity: 0; transform: scale(.6); }
+.source-option:hover:not(.unavailable) { border-color: var(--ink-2); background: var(--hover); }
+.source-option:hover:not(.unavailable) .source-check { border-color: var(--ink-2); }
+.source-option:has(input:checked) { border-color: var(--check); box-shadow: inset 0 0 0 1px var(--check); background: var(--surface); }
+.source-option:has(input:checked) .source-check { border-color: var(--check); background: var(--check); }
+.source-option:has(input:checked) .source-check .icon { opacity: 1; transform: none; }
+.source-option:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .source-option.unavailable { cursor: not-allowed; background: var(--sunk); border-style: dashed; }
-.source-option input { width: 16px; height: 16px; min-height: 0; margin: 2px 0 0; accent-color: var(--ink); }
+.source-option.unavailable .source-check { opacity: .5; }
+@media (prefers-reduced-motion: no-preference) {
+  .source-option { transition: border-color .15s, background-color .15s, box-shadow .15s; }
+  .source-option .source-check { transition: border-color .15s, background-color .15s; }
+  .source-option .source-check .icon { transition: opacity .18s ease-out, transform .22s cubic-bezier(.2, .9, .3, 1.3); }
+}
 .source-text { display: grid; gap: 3px; min-width: 0; }
 .source-name { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 14px; color: var(--ink); }
 .source-text .hint { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
