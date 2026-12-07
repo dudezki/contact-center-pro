@@ -5,7 +5,8 @@
 //   demo, fills in their shared password, as before;
 // - demo (the public site): the list and the shared password are gone and the seeded accounts no longer sign in.
 //   A visitor asks for a demo instead. They get a private copy of Northstar ("Demo Company") with a login for
-//   every Northstar role, emailed to them, that works for two hours; then the copy and its logins are removed.
+//   every Northstar role, shown to them at once (and emailed when email is set up), that works for two hours;
+//   then the copy and its logins are removed.
 //
 // The copy and the clean-up are database functions (migration 047), because they read one tenant and write
 // another. The request is rate limited per address and per IP, and only a few demos run at once, because each
@@ -42,7 +43,7 @@ export async function requestDemo(body: Input, ip: string, origin: string) {
   const hashed = await passwordHash(password, salt);
   await endExpiredDemos();
 
-  const created = await transaction(async (db) => {
+  const request = await transaction(async (db) => {
     await limit(db, 'demo_ip', ip, 5, 24 * 60);
     await limit(db, 'demo_email', address, 2, 24 * 60);
     // Requests for the capacity check take turns, so two at once cannot both take the last place.
@@ -50,25 +51,32 @@ export async function requestDemo(body: Input, ip: string, origin: string) {
     const { rows: [{ live }] } = await db.query(`SELECT count(*)::int AS live FROM dashboard.demo_requests
       WHERE status IN ('pending','active') AND expires_at > now()`);
     if (live >= maxActive()) reject(503, 'demo_capacity');
-    const { rows: [request] } = await db.query(`INSERT INTO dashboard.demo_requests (full_name, email, reason, suffix, expires_at)
+    const { rows: [row] } = await db.query(`INSERT INTO dashboard.demo_requests (full_name, email, reason, suffix, expires_at)
       VALUES ($1,$2,$3,$4, now() + make_interval(hours => $5)) RETURNING id, expires_at`, [name, address, reason, suffix(), DEMO_HOURS]);
+    return { id: row.id as string, expires: new Date(row.expires_at) };
+  });
+  // The copy reads Northstar while its call simulator keeps writing, so it runs on one snapshot: otherwise a call
+  // made between copying calls and copying campaign contacts leaves a contact pointing at a call that is not there.
+  // The pending request already holds its place; if the copy fails, the request is ended.
+  const created = await transaction(async (db) => {
     const { rows: [{ copy }] } = await db.query('SELECT dashboard.create_demo_tenant($1,$2,$3) AS copy', [request.id, salt, hashed]);
-    return { id: request.id as string, expires: new Date(request.expires_at), logins: (copy.logins ?? []) as Login[] };
+    return { ...request, logins: (copy.logins ?? []) as Login[] };
+  }, { snapshot: true }).catch(async (error) => {
+    await transaction((db) => db.query('SELECT dashboard.end_demo($1)', [request.id])).catch(() => console.error('demo_cleanup_failed'));
+    throw error;
   });
 
-  const logins = created.logins.sort((a, b) => (roles[a.role]?.[0] ?? 9) - (roles[b.role]?.[0] ?? 9));
+  const logins = created.logins.sort((a, b) => (roles[a.role]?.[0] ?? 9) - (roles[b.role]?.[0] ?? 9))
+    .map((login) => ({ user: login.user, role: roles[login.role]?.[1] ?? login.role }));
+  // The requester sees the logins at once (self-serve), and a copy goes to their address when email is set up.
+  // A copy that cannot be sent does not undo the demo: the logins are already on their screen.
   const link = `${origin}/login`;
-  try {
-    await sendEmail({ to: address, subject: 'Your Contact Center Pro demo logins', link, ...layout(`Your demo is ready, ${name.split(/\s+/)[0]}`,
-      `Here is a private copy of the Northstar demo workspace, with a sign-in for each role. Every login uses the same password and works until ${when(created.expires)} (${DEMO_HOURS} hours); then the workspace and its data are deleted. All data is synthetic.`,
-      'Sign in', link,
-      [...logins.map((login): [string, string] => [roles[login.role]?.[1] ?? login.role, login.user]), ['Password', password]]) });
-  } catch (error) {
-    // Logins nobody received are of no use, and they hold one of the few places: remove the copy now.
-    await transaction((db) => db.query('SELECT dashboard.end_demo($1)', [created.id])).catch(() => console.error('demo_cleanup_failed'));
-    throw error;
-  }
-  return { sent: true, expiresAt: created.expires.toISOString() };
+  const emailed = await sendEmail({ to: address, subject: 'Your Contact Center Pro demo logins', link, ...layout(`Your demo is ready, ${name.split(/\s+/)[0]}`,
+    `Here is a private copy of the Northstar demo workspace, with a sign-in for each role. Every login uses the same password and works until ${when(created.expires)} (${DEMO_HOURS} hours); then the workspace and its data are deleted. All data is synthetic.`,
+    'Sign in', link,
+    [...logins.map((login): [string, string] => [login.role, login.user]), ['Password', password]]) })
+    .then(() => Boolean(process.env.RESEND_API_KEY), () => false);
+  return { expiresAt: created.expires.toISOString(), logins, password, emailed };
 }
 
 // Removes demos whose time is up, a few at a time so a request never waits long on it. Called before each new

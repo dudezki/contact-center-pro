@@ -361,6 +361,10 @@ label { display: grid; gap: 5px; font-size: 12.5px; font-weight: 600; color: var
 .field-group input { flex: 1; border: 0; outline: none; border-radius: var(--radius) 0 0 var(--radius); }
 .field-group.single input { border-radius: var(--radius); }
 .demo-request-lede { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--ink-2); max-width: 60ch; }
+.demo-login-list { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; align-items: center; margin: 0; }
+.demo-login-list dt { font-size: 13px; color: var(--ink-2); }
+.demo-login-list dd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; min-width: 0; }
+.demo-login-list code { font-size: 13.5px; overflow-wrap: anywhere; user-select: all; }
 .dots { width: 42px; padding: 0; border: 0; border-left: 1px solid var(--line); border-radius: 0 var(--radius) var(--radius) 0; background: var(--sunk); }
 .dots:hover, .dots[aria-expanded="true"] { background: var(--hover); }
 .dots:focus-visible { outline-offset: -2px; }

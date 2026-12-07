@@ -70,6 +70,6 @@ Migrations are forward-only SQL files in `db/migrations/`, applied in lexical or
 
 ## Conventions
 - Demo sign-in (`DEMO_AUTH=1`) is allowed only on a loopback host and origin unless `DEMO_AUTH_PUBLIC=1`. The server throws at startup otherwise.
-- `DEMO_SITE_MODE=demo` (the public Vercel site) hides the seeded accounts: visitors request a demo and get emailed logins to a private two-hour copy of Northstar (`server/demo.ts`, docs/26). `dev` (default, localhost) keeps the account picker.
+- `DEMO_SITE_MODE=demo` (the public Vercel site) hides the seeded accounts: visitors request a demo and get logins on screen (emailed too when Resend is set) to a private two-hour copy of Northstar (`server/demo.ts`, docs/26). `dev` (default, localhost) keeps the account picker.
 - Self-serve accounts (`SELF_SERVE=1`, `server/accounts.ts`, docs/23) are real email-and-password sign-ins that create a workspace on a 14-day trial. They live beside demo sign-in: an email signs in through `password_credentials`, a demo user name through `demo_credentials`.
 - Code comments explain *why* (security reasons, ordering, Vercel differences). Keep that style, and keep modules focused per feature.
