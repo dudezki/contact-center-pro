@@ -117,7 +117,8 @@ const when = (value: string) => {
 onMounted(async () => {
   // The floating chat stays hidden here; the page is the full chat.
   assistant.dock = 'icon';
-  if (!assistant.status) void loadStatus();
+  // Read again on every visit: an admin may have added a model in Settings since (the message box's model list).
+  void loadStatus();
   try { await loadFigures(); } catch { /* the figures are optional; the chat still works */ }
   if (chatting.value) void scrollDown();
   else if (matchMedia('(pointer: fine)').matches) field.value?.focus({ preventScroll: true });

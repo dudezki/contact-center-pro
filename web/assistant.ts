@@ -15,7 +15,10 @@ export type Step = { id: string; kind: 'read' | 'file' | 'agent' | 'note' | 'err
 // The system's plan for one answer (server/planner.ts): a checklist the activity ticks off as it happens.
 export type PlanItem = { id: string; kind: 'think' | 'file' | 'page' | 'read' | 'agent' | 'answer'; label: string;
   status: 'pending' | 'running' | 'done' | 'skipped' | 'error'; step?: string; added?: boolean; agent?: string; via?: string };
-export type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[]; files?: FileMeta[]; activity?: Step[]; thinking?: string; handoffs?: Handoff[]; plan?: PlanItem[]; seconds?: number };
+export type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[]; files?: FileMeta[]; activity?: Step[]; thinking?: string; handoffs?: Handoff[]; plan?: PlanItem[]; seconds?: number;
+  model?: string; usage?: AnswerUsage; at?: string };
+// Tokens an answer used: the assistant's own, and those of agents it handed work to (server/assistant.ts).
+export type AnswerUsage = { input: number; output: number; agents: number };
 export type Attachment = { key: number; name: string; size: number; status: 'uploading' | 'ready' | 'failed'; file?: FileMeta; problem?: string };
 export type Live = { steps: Step[]; plan: PlanItem[]; thinking: string; text: string; startedAt: number };
 
@@ -77,7 +80,8 @@ export async function loadStatus() {
   }
 }
 
-type Done = { reply: string; sources: string[]; chatId: string | null; activity?: Step[]; thinking?: string; handoffs?: Handoff[]; plan?: PlanItem[]; seconds?: number };
+type Done = { reply: string; sources: string[]; chatId: string | null; activity?: Step[]; thinking?: string; handoffs?: Handoff[]; plan?: PlanItem[]; seconds?: number;
+  model?: string; usage?: AnswerUsage; at?: string };
 type Event = { type: 'step'; step: Step } | { type: 'plan'; plan: PlanItem[] } | { type: 'thinking' | 'text'; text: string } | { type: 'discard' }
   | ({ type: 'done' } & Done) | { type: 'error'; code: string };
 
@@ -117,7 +121,7 @@ async function stream(response: Response, live: Live): Promise<Done> {
 export function openAssistant() {
   assistant.summoned = true;
   assistant.dock = 'open';
-  if (!assistant.status) void loadStatus();
+  void loadStatus();
 }
 
 // What the person is looking at, sent with each question so "this page" means something (server/assistant.ts,
@@ -171,7 +175,8 @@ export async function send(text = assistant.draft) {
     if (signal.aborted || tenant !== assistant.tenant) return false;
     assistant.turns.push({ role: 'assistant', content: answer.reply, sources: answer.sources,
       ...(answer.activity?.length ? { activity: answer.activity } : {}), ...(answer.thinking ? { thinking: answer.thinking } : {}),
-      ...(answer.handoffs?.length ? { handoffs: answer.handoffs } : {}), ...(answer.plan?.length ? { plan: answer.plan } : {}), ...(answer.seconds != null ? { seconds: answer.seconds } : {}) });
+      ...(answer.handoffs?.length ? { handoffs: answer.handoffs } : {}), ...(answer.plan?.length ? { plan: answer.plan } : {}), ...(answer.seconds != null ? { seconds: answer.seconds } : {}),
+      ...(answer.model ? { model: answer.model } : {}), ...(answer.usage ? { usage: answer.usage } : {}), ...(answer.at ? { at: answer.at } : {}) });
     if (answer.chatId) assistant.chatId = answer.chatId;
     if (assistant.chatsLoaded) void loadChats();
     return true;

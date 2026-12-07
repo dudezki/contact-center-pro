@@ -88,6 +88,12 @@ dots still. The activity starts folded, while the answer is written and afterwar
 progress and a progress ring (done items over the plan, "3/5"), and the checklist, reasoning summary and full step
 log open on demand.
 
+Under each answer a small gray line gives the execution details: the model that answered (or "Basic mode"), the
+tokens used, the time it took and when it finished ("gpt-oss:120b · 2,140 tokens · 6s · 3:42 PM"). Hovering it
+shows the breakdown: input and output tokens, tokens used by assigned agents, and start and finish times. The
+answer returns `model`, `usage: { input, output, agents }` and `at` (ISO finish time), and the chat turn saves them,
+so a reopened chat shows the same line. Turns saved before this have no line.
+
 ## Basic mode (no language model)
 
 If the workspace has no model, meaning no platform `ANTHROPIC_API_KEY` and no provider chosen in Settings, Integrations, the assistant still answers in basic mode (`server/basic.ts`). Without a model, answers come from fixed rules:
@@ -105,7 +111,9 @@ attach and the model picker on the left and the microphone and Send on the right
 
 - **Model picker.** `GET /assistant` returns `models`: each model of every provider the workspace connected in
   Settings, Integrations (the provider's fixed list, or its saved model). Anyone who may use the Command Center can
-  pick one; "Default model" uses the workspace's active provider. The pick is sent as `model: { provider, model }`
+  pick one; "Default model" uses the workspace's active provider. The list is fetched again each time the assistant
+  opens and after an admin saves a provider in Settings, Integrations, so a newly added model appears without a
+  reload (a connection holds up to 100 extra models). The pick is sent as `model: { provider, model }`
   and checked on the server against the workspace's connected providers on every question
   (`model_not_available`, `invalid_model_choice`); it is never trusted from the browser. The daily token cap applies
   to every model. The trace (System Logs) records which provider and model answered.

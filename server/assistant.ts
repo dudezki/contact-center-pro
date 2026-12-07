@@ -223,8 +223,13 @@ ${page.text || '(no visible text)'}
 const MAX_CHATS = 50;
 const MAX_SAVED = 400;
 type SavedTurn = { role: 'user' | 'assistant'; content: string; sources?: string[]; files?: FileMeta[];
-  activity?: Step[]; thinking?: string; handoffs?: Handoff[]; plan?: PlanItem[]; seconds?: number };
-type Answer = { reply: string; sources: string[]; mode?: 'basic'; activity: Step[]; thinking: string; handoffs?: Handoff[] };
+  activity?: Step[]; thinking?: string; handoffs?: Handoff[]; plan?: PlanItem[]; seconds?: number;
+  model?: string; usage?: AnswerUsage; at?: string };
+// Execution details shown under an answer: the model that wrote it and the tokens it used (the assistant's own, and
+// those of the agents it handed work to). Basic mode uses no model and no tokens.
+type AnswerUsage = { input: number; output: number; agents: number };
+type Answer = { reply: string; sources: string[]; mode?: 'basic'; activity: Step[]; thinking: string; handoffs?: Handoff[];
+  model?: string; usage?: AnswerUsage };
 
 export async function listChats(db: Client, tenant: string, actor: Actor) {
   await tenantAction(db, tenant, actor.id, 'overview');
@@ -280,17 +285,19 @@ export async function ask(tenant: string, actor: Actor, body: Record<string, unk
   const plan = activity.finishPlan(true);
   // The whole answer, model time included; the steps alone would leave out the time spent thinking.
   const seconds = Math.round((Date.now() - began) / 1000);
+  const at = new Date().toISOString();
   const question: SavedTurn = { role: 'user', content: asked.at(-1)!.content,
     ...(latest.length ? { files: latest.map(({ id, name, type, size }) => ({ id, name, type, size })) } : {}) };
   const reply: SavedTurn = { role: 'assistant', content: result.reply, sources: result.sources,
     ...(result.activity.length ? { activity: result.activity } : {}),
     ...(result.thinking ? { thinking: result.thinking.slice(0, SAVED_THINKING) } : {}),
     ...(result.handoffs?.length ? { handoffs: result.handoffs } : {}),
-    ...(plan.length ? { plan } : {}), seconds };
+    ...(plan.length ? { plan } : {}), seconds, at,
+    ...(result.model ? { model: result.model } : {}), ...(result.usage ? { usage: result.usage } : {}) };
   // The answer is still returned when saving fails; the chat then just isn't in the history drawer.
   const saved = await saveTurns(tenant, actor, chatId, [question, reply])
     .catch((error) => { console.error('assistant_chat_save_failed', correlation, error instanceof HttpError ? error.code : 'internal'); return null; });
-  return { ...result, ...(plan.length ? { plan } : {}), seconds, chatId: saved };
+  return { ...result, ...(plan.length ? { plan } : {}), seconds, at, chatId: saved };
 }
 
 // Basic mode: no model, fixed rules. The question picks topics, each topic runs its tool as the caller, and
@@ -414,7 +421,8 @@ async function answerSteps(tenant: string, actor: Actor, turns: Turn[], correlat
   const used = new Set<string>();
   const done = (reply: string): Answer => {
     for (const handoff of run.handoffs) for (const source of handoff.sources) used.add(source);
-    return { reply, sources: [...used], handoffs: run.handoffs, activity: activity.steps, thinking: activity.thought };
+    return { reply, sources: [...used], handoffs: run.handoffs, activity: activity.steps, thinking: activity.thought, model: provider.model,
+      usage: { input: chat.usage.input, output: chat.usage.output, agents: run.handoffs.reduce((sum, handoff) => sum + (handoff.tokens || 0), 0) } };
   };
 
   try {

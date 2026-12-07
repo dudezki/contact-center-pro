@@ -1274,6 +1274,8 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .cc-turn-file { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunk); font-size: 12.5px; font-weight: 600; }
 .cc-turn-file .icon { width: 15px; height: 15px; color: var(--muted); }
 /* The assistant's activity log: reasoning and steps, folded into one line once the answer is in. */
+/* An answer's execution details (web/ChatLog.vue): model, tokens, time taken, finish time. Quiet by design. */
+.cc-exec { margin-top: 4px; font-size: 11.5px; line-height: 1.4; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .cc-activity { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
 .cc-activity summary { display: inline-flex; align-items: center; gap: 7px; padding: 3px 8px 3px 4px; border-radius: 8px; cursor: pointer; list-style: none; user-select: none; }
 .cc-activity summary::-webkit-details-marker { display: none; }
