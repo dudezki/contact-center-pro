@@ -20,20 +20,20 @@ Code:
   workspace's industry list, docs/09-quick-view.md, Industry), `company_size` (`1-10` to `1001+`), `website`,
   `linkedin_url` (a LinkedIn company page, `/company/…`), `facebook_url`, `instagram_url`, `youtube_url` (`@handle`,
   `channel/…` or `c/…`), `x_url` (x.com or twitter.com, a 1 to 15 character handle; migration 045), `location`, an
-  optional photo (its logo, `photo_hash`; migration 046), and a `slug` for its page
+  optional photo (its logo, `photo_hash`; migration 047), and a `slug` for its page
   (`/workspaces/:id/companies/:slug`). Renaming keeps the slug, so links keep working.
 - **Links.** `company_contacts` links contacts and companies many to many. Each contact has at most one **primary**
   company (a partial unique index). The primary company is what the Contacts list, prospecting, leads, campaigns and
   list drawers show as the contact's company (`primaryCompanySql()` in `server/companies.ts`).
 - **History.** Each change to a company's details is a `company_field_changes` row (old value, new value, who,
   correlation id), like a contact's field history. Enrichment writes there too.
-- **Photos.** A company's logo and a contact's photo live in `company_photos` and `person_photos` (migration 046),
+- **Photos.** A company's logo and a contact's photo live in `company_photos` and `person_photos` (migration 047),
   one per record, deleted with it. As for assistant avatars, the browser crops the picture to a centred square and
   scales it to 256×256, and the server takes only PNG, JPEG or WebP recognised by their bytes (never SVG), up to
   256 KB, and serves it with a sandbox CSP and `nosniff`. The record keeps the picture's SHA-256 (`photo_hash`), so a
   list names the picture without reading it and its URL (`…/photo?v=<hash>`) changes with it.
 - **A contact's web pages.** A contact has the same `facebook_url`, `instagram_url`, `youtube_url` and `x_url` as a
-  company, in the same shapes, beside its LinkedIn profile (migration 046); the contact field history accepts them.
+  company, in the same shapes, beside its LinkedIn profile (migration 047); the contact field history accepts them.
 - **Related records.** Leads, calls, conversations, notes, campaigns and prospect lists belong to contacts; a company
   reaches them through its linked contacts. Nothing is copied onto the company.
 - **Isolation.** All three tables have `tenant_id`, row-level security on `dashboard.tenant_id`, grants for

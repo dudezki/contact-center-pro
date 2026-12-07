@@ -24,6 +24,8 @@ export function runtimePassword(ownerPassword: string) {
 // DATABASE_URL so the build (scripts/vercel-db.ts) and the function agree without another secret.
 export function demoPassword(env: NodeJS.ProcessEnv = process.env) {
   if (env.DEMO_AUTH !== '1' || env.DEMO_AUTH_PUBLIC !== '1') return undefined;
+  // The public demo site hands out its own logins per request (server/demo.ts): no shared password there.
+  if (env.DEMO_SITE_MODE === 'demo') return undefined;
   if (env.DEMO_PASSWORD) return env.DEMO_PASSWORD;
   const url = env.DATABASE_URL ?? env.POSTGRES_URL;
   if (!url) return undefined;

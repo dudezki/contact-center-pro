@@ -1,4 +1,4 @@
-// Company and contact photos (docs/24-companies.md, "Editing a profile", migration 046). CRM managers upload a picture
+// Company and contact photos (docs/24-companies.md, "Editing a profile", migration 047). CRM managers upload a picture
 // from the record's Edit profile drawer; everyone with CRM access sees it. The same rules as assistant avatars
 // (server/agent-avatars.ts): PNG, JPEG or WebP recognised by their bytes (never SVG), up to 256 KB, cropped and scaled
 // to 256×256 in the browser first, served with a sandbox CSP and nosniff.

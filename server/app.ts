@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { authenticate, hash, signIn } from './auth.ts';
 import { checkSignIn, forgotPassword, recordSignInFailure, requestSignup, resetPassword, selfServe, verifySignup } from './accounts.ts';
+import { demoSite, endExpiredDemos, requestDemo } from './demo.ts';
 import { accept, cancelBootstrap, invite, membership, platformGrants, provision, subscribe, updateSettings, type Input } from './control.ts';
 import { audit, demoPassword, HttpError, reject, transaction, verifyRuntime } from './db.ts';
 import { context, platform, slug, uuid } from './policy.ts';
@@ -163,6 +164,10 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     startSession((await resetPassword(body, correlation)).session);
     return { reset: true };
   }
+
+  // A requested demo (DEMO_SITE_MODE=demo): no session yet. The answer comes after the copy is made and the
+  // logins are emailed, so a failure is reported to the person who asked.
+  if (method === 'POST' && path === '/api/demo-requests') return requestDemo(body, ip, origin);
 
   if (assistantPath && method === 'POST') {
     // The assistant holds no transaction while Claude works: each tool call opens its own, as the caller.
@@ -719,6 +724,7 @@ const staticTypes: Record<string, string> = {
 let verified: Promise<void> | undefined;
 let lastExports = 0;
 let lastSimulation = 0;
+let lastDemoCleanup = 0;
 let running: Promise<void> | undefined;
 
 // Serverless functions cannot keep timers alive between requests, so on Vercel the export worker and the
@@ -731,11 +737,14 @@ async function catchUp() {
   const now = Date.now();
   const exportsDue = now - lastExports >= 1000;
   const simulationDue = process.env.DEMO_SIMULATION === '1' && now - lastSimulation >= 4000;
-  if (!exportsDue && !simulationDue) return;
+  const demosDue = demoSite() && now - lastDemoCleanup >= 60_000;
+  if (!exportsDue && !simulationDue && !demosDue) return;
   if (exportsDue) lastExports = now;
   if (simulationDue) lastSimulation = now;
+  if (demosDue) lastDemoCleanup = now;
   running ??= (async () => {
     if (exportsDue) await processExports().catch((error) => console.error('export_worker_failed', error?.code ?? 'internal'));
+    if (demosDue) await endExpiredDemos().catch((error) => console.error('demo_cleanup_failed', error?.code ?? 'internal'));
     if (simulationDue) await simulateCalls().catch((error) => console.error('call_simulator_failed', error?.code ?? 'internal'));
   })().finally(() => { running = undefined; });
   await running;
@@ -768,8 +777,9 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
       return;
     }
     if (path === '/api/config' && req.method === 'GET') {
-      // Public: tells the sign-up and sign-in pages whether self-serve accounts are open on this server.
-      json(res, 200, { selfServe: selfServe() });
+      // Public: tells the sign-up and sign-in pages whether self-serve accounts are open on this server, and
+      // whether this is the public demo site, where visitors request their own demo (server/demo.ts).
+      json(res, 200, { selfServe: selfServe(), demoSite: demoSite() });
       return;
     }
     if (path === '/api/health' && req.method === 'GET') {

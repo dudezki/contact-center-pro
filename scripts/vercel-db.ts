@@ -60,7 +60,9 @@ if (shared) {
   const owner = new pg.Client({ connectionString: admin });
   await owner.connect();
   try {
-    const { rows } = await owner.query('SELECT user_id FROM dashboard.demo_credentials');
+    // Logins of requested demos (server/demo.ts) keep the password their requester was sent.
+    const { rows } = await owner.query(`SELECT user_id FROM dashboard.demo_credentials
+      WHERE user_id NOT IN (SELECT user_id FROM dashboard.demo_accounts)`);
     for (const { user_id } of rows) {
       const salt = randomBytes(16).toString('hex');
       await owner.query('UPDATE dashboard.demo_credentials SET salt=$2, password_hash=$3 WHERE user_id=$1', [user_id, salt, await passwordHash(shared, salt)]);

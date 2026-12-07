@@ -33,7 +33,7 @@ const mail = async (to: string) => ((await (await fetch(mock + '/email-log')).js
 const linkIn = (item: Sent | undefined, path: string) => new RegExp(`${path}#token=([\\w-]{43})`).exec(item?.text ?? '')?.[1];
 
 test('self-serve: sign up, verify, trial workspace, sign in, reset password, trial end', async () => {
-  assert.deepEqual((await call('/config')).data, { selfServe: true });
+  assert.deepEqual((await call('/config')).data, { selfServe: true, demoSite: false });
 
   const email = `owner.${Date.now()}@example.test`;
   const form = { plan: 'pro', name: 'Robin Okafor', email, company: 'Harbor Support Co', size: '11–50', password: 'correct horse battery', terms: true };

@@ -8,8 +8,10 @@ export PORT="${CHECK_PORT:-4173}"
 export CHECK_URL="http://127.0.0.1:$PORT"
 app=''
 mock=''
+demo_app=''
 cleanup() {
   if [[ -n "$mock" ]]; then kill "$mock" 2>/dev/null || true; fi
+  if [[ -n "$demo_app" ]]; then kill "$demo_app" 2>/dev/null || true; wait "$demo_app" 2>/dev/null || true; fi
   if [[ -n "$app" ]]; then
     kill "$app" 2>/dev/null || true
     wait "$app" 2>/dev/null || true
@@ -37,6 +39,7 @@ psql -X -d contact_center -f db/tests/industries_isolation.sql
 psql -X -d contact_center -f db/tests/companies_isolation.sql
 psql -X -d contact_center -f db/tests/icp_isolation.sql
 psql -X -d contact_center -f db/tests/photos_isolation.sql
+psql -X -d contact_center -f db/tests/demo_isolation.sql
 PGDATABASE=contact_center node scripts/seed.ts > "$root/credentials.json"
 export TEST_CREDENTIALS="$root/credentials.json"
 # The assistant talks to a local stand-in for the Claude API, never the real one.
@@ -57,10 +60,17 @@ PGUSER=dashboard_runtime PGDATABASE=contact_center DEMO_AUTH=1 LIVEKIT_API_KEY=A
   ABLY_API_KEY=appid.keyid:check-secret ABLY_REST_URL=$MOCK_ANTHROPIC_URL/ably \
   SELF_SERVE=1 RESEND_API_KEY=test-key RESEND_BASE_URL=$MOCK_ANTHROPIC_URL EMAIL_FROM='Lume <noreply@check.example>' node server/index.ts > "$root/app.log" 2>&1 &
 app=$!
+# A second server on the same database as the public demo site (DEMO_SITE_MODE=demo, tests/demo.test.ts): visitors
+# request demo logins, which go to the same Resend stand-in, and the seeded accounts do not sign in.
+export DEMO_CHECK_PORT=$((PORT + 20)) DEMO_CHECK_URL="http://127.0.0.1:$((PORT + 20))"
+PORT=$DEMO_CHECK_PORT PGUSER=dashboard_runtime PGDATABASE=contact_center DEMO_AUTH=1 DEMO_SITE_MODE=demo INTEGRATIONS_SECRET=check-only-integrations-secret \
+  RESEND_API_KEY=test-key RESEND_BASE_URL=$MOCK_ANTHROPIC_URL EMAIL_FROM='Lume <noreply@check.example>' node server/index.ts > "$root/demo.log" 2>&1 &
+demo_app=$!
 for (( attempt=0; attempt<70; attempt++ )); do
-  if curl -fsS "$CHECK_URL/" >/dev/null 2>&1; then break; fi
+  if curl -fsS "$CHECK_URL/" >/dev/null 2>&1 && curl -fsS "$DEMO_CHECK_URL/" >/dev/null 2>&1; then break; fi
   if ! kill -0 "$app" 2>/dev/null; then cat "$root/app.log"; exit 1; fi
+  if ! kill -0 "$demo_app" 2>/dev/null; then cat "$root/demo.log"; exit 1; fi
   sleep 0.1
 done
 if [[ "${CHECK_BROWSER:-}" == 1 ]]; then node scripts/browser-check.ts; fi
-npm test || { cat "$root/app.log"; exit 1; }
+npm test || { cat "$root/app.log"; tail -20 "$root/demo.log"; exit 1; }

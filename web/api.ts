@@ -398,6 +398,7 @@ const messages: Record<string,string> = {
   workspace_unavailable: 'This workspace is pending or suspended. Contact your administrator for access.',
   forbidden: 'Your role or plan does not allow this action.',
   too_many_attempts: 'Too many attempts. Wait a few minutes and try again.',
+  demo_capacity: 'All demo places are in use right now. Try again in an hour, when the oldest demo ends.',
   stale_revision: 'The subscription changed. Refresh the catalog and try again.',
   final_admin: 'Keep at least one active administrator.',
   seat_limit: 'The workspace has reached its seat limit.',
