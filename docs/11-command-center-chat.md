@@ -77,14 +77,16 @@ The plan is a forecast, ticked off by what really happens (`server/activity.ts` 
 - when the answer is finished, items that never ran are marked Skipped, never done.
 
 The plan streams as `{ type: 'plan' }` events and is saved on the chat turn with the answer's real duration
-(`seconds`), so a reopened chat shows "Worked for 12s · 4 of 5 steps · 2 agents". Chats saved before the planner
+(`seconds`), so a reopened chat shows "Worked for 12s · 2 agents" with the ring at 4/5. Chats saved before the planner
 show the step log as before. Labels hold tool, file and agent names only, never workspace data.
 
 While it works, the summary shows a 3×3 dot mark (`web/ThinkingGlyph.vue`) whose rhythm follows the phase, with a
 rotating verb: random twinkle for thinking ("Pondering", "Planning"), a diagonal sweep for reads ("Fetching",
 "Executing"), an orbit for agent hand-offs ("Delegating"), and a row scan for writing ("Composing"). The verbs
 describe only what the assistant can do: it is read-only, so there is no "Deploying". Reduced motion holds the
-dots still. The reasoning summary and the full step log stay one click away under the plan.
+dots still. The activity starts folded, while the answer is written and afterwards: its header carries the phase, the step in
+progress and a progress ring (done items over the plan, "3/5"), and the checklist, reasoning summary and full step
+log open on demand.
 
 ## Basic mode (no language model)
 
