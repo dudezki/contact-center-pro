@@ -2,15 +2,16 @@
 // What the assistant did for one answer. The system's plan (server/planner.ts) is the checklist: what it will
 // do, ticked off as it happens, with skipped items left visible. Agents it handed work to are listed as
 // assignments, only when a hand-off really ran. Below it, the reasoning summary and the full step log.
-// While the answer is being written the log is open and the summary names the phase ("Fetching… Reading Call
-// dashboard"); afterwards it folds into one line ("Worked for 6s · 3 of 4 steps · 1 agent").
+// The log starts folded, live or not: the header names the phase ("Fetching… Reading Call dashboard") and a
+// progress ring shows how much of the plan is done; the checklist opens on demand. Afterwards the header reads
+// "Worked for 6s · 1 agent" beside the ring's "3/4".
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import ThinkingGlyph, { type GlyphPhase } from './ThinkingGlyph.vue';
 import type { PlanItem, Step } from './assistant';
 
 const props = defineProps<{ steps: Step[]; plan?: PlanItem[]; thinking: string; live?: boolean; writing?: boolean; startedAt?: number; took?: number }>();
-const open = ref(!!props.live);
+const open = ref(false);
 const details = ref(false);
 const now = ref(Date.now());
 const timer = props.live ? setInterval(() => { now.value = Date.now(); }, 1000) : undefined;
@@ -46,12 +47,16 @@ const verb = computed(() => {
 });
 
 const done = computed(() => plan.value.filter((item) => item.status === 'done').length);
+// Progress for the header ring: done items over the plan, leaving out what was skipped once the answer is in.
+const total = computed(() => plan.value.filter((item) => item.status !== 'skipped').length);
+const RING = 2 * Math.PI * 6;
+const filled = computed(() => total.value ? Math.min(1, done.value / total.value) : 0);
+const failed = computed(() => plan.value.some((item) => item.status === 'error'));
 const summary = computed(() => {
   if (props.live) return verb.value + '…';
   const parts = [seconds.value ? `Worked for ${seconds.value}s` : 'Worked on it'];
-  const counted = plan.value.filter((item) => item.status !== 'skipped').length;
-  if (plan.value.length) parts.push(`${done.value} of ${counted} ${counted === 1 ? 'step' : 'steps'}`);
-  else if (props.steps.length) parts.push(`${props.steps.length} ${props.steps.length === 1 ? 'step' : 'steps'}`);
+  // With a plan the progress ring carries the count.
+  if (!plan.value.length && props.steps.length) parts.push(`${props.steps.length} ${props.steps.length === 1 ? 'step' : 'steps'}`);
   if (agents.value.length) parts.push(`${agents.value.length} ${agents.value.length === 1 ? 'agent' : 'agents'}`);
   if (props.steps.some((step) => step.status === 'error') || plan.value.some((item) => item.status === 'error')) parts.push('some steps failed');
   return parts.join(' · ');
@@ -68,6 +73,13 @@ const stepOf = (item: PlanItem) => props.steps.find((step) => step.id === item.s
       <ThinkingGlyph v-if="live" :phase="phase" /><Icon v-else name="command" />
       <span class="cc-activity-summary">{{ summary }}</span>
       <span v-if="doing" class="cc-activity-doing">{{ doing }}</span>
+      <span v-if="plan.length" class="cc-progress" :class="{ 'cc-progress-error': failed, 'cc-progress-done': !live && filled === 1 }">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+          <circle class="cc-progress-track" cx="8" cy="8" r="6" />
+          <circle class="cc-progress-fill" cx="8" cy="8" r="6" :stroke-dasharray="`${(filled * RING).toFixed(2)} ${RING.toFixed(2)}`" />
+        </svg>
+        <span aria-hidden="true">{{ done }}/{{ total }}</span><span class="sr-only">{{ done }} of {{ total }} steps done</span>
+      </span>
       <span v-if="live && seconds" class="cc-activity-time">{{ seconds }}s</span>
     </summary>
     <div class="cc-activity-body">

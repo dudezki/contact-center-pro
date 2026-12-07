@@ -1326,6 +1326,15 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .cc-trace summary { display: inline-flex; padding: 2px 0; color: var(--muted); font-size: 12px; cursor: pointer; }
 .cc-trace summary:hover { color: var(--ink-2); }
 .cc-trace[open] { display: grid; gap: 8px; }
+/* The header's progress ring: done plan items over the plan, filled clockwise from the top. */
+.cc-progress { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.cc-progress svg { width: 15px; height: 15px; transform: rotate(-90deg); }
+.cc-progress-track, .cc-progress-fill { fill: none; stroke-width: 2; }
+.cc-progress-track { stroke: var(--line); }
+.cc-progress-fill { stroke: var(--signal); stroke-linecap: round; transition: stroke-dasharray .4s cubic-bezier(.16, 1, .3, 1); }
+.cc-progress-done .cc-progress-fill { stroke: var(--pine-ink); }
+.cc-progress-error .cc-progress-fill { stroke: var(--signal-ink); }
+@media (prefers-reduced-motion: reduce) { .cc-progress-fill { transition: none; } }
 /* The working mark (web/ThinkingGlyph.vue): nine dots, timings drawn by the component. */
 .tg { flex: none; width: 16px; height: 16px; overflow: visible; }
 .tg-dot { fill: var(--signal); opacity: .22; transform-box: fill-box; transform-origin: center; animation: tg-blink 1.2s ease-in-out infinite; }
