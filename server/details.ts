@@ -10,6 +10,7 @@ import { history as enrichmentHistory } from './enrichment.ts';
 import { displayName } from './names.ts';
 import { industryNames } from './industries.ts';
 import { primaryCompanySql } from './companies.ts';
+import { photoUrl } from './record-photos.ts';
 
 const openLead = "('new', 'contacted', 'mql', 'qualified')";
 const scoreSql = '(e.greeting + e.accuracy + e.compliance + e.empathy + e.resolution) * 4';
@@ -31,7 +32,8 @@ export async function contactProfile(db: Client, tenant: string, actor: Actor, s
   await enterTenant(db, tenant);
   const { rows: [person] } = await db.query(`SELECT p.id, p.slug, p.full_name AS name, p.phone, p.email, ${primaryCompanySql('p')} AS company,
       p.title, p.segment, p.do_not_call AS "doNotCall", p.source, p.owner_id AS "ownerId", p.created_at AS "createdAt",
-      p.updated_at AS "updatedAt", p.location, p.linkedin_url AS "linkedinUrl", p.enriched_at AS "enrichedAt"
+      p.updated_at AS "updatedAt", p.location, p.linkedin_url AS "linkedinUrl", p.enriched_at AS "enrichedAt",
+      p.facebook_url AS "facebookUrl", p.instagram_url AS "instagramUrl", p.youtube_url AS "youtubeUrl", p.x_url AS "xUrl", p.photo_hash AS "photoHash"
     FROM dashboard.people p WHERE p.tenant_id = $1 AND p.slug = $2`, [tenant, slug]);
   if (!person) reject(404, 'person_not_found');
   const { rows: leads } = await db.query(`SELECT l.id, l.slug, l.status, l.source, c.name AS campaign, l.owner_id AS "ownerId",
@@ -54,14 +56,14 @@ export async function contactProfile(db: Client, tenant: string, actor: Actor, s
     WHERE k.tenant_id = $1 AND k.person_id = $2 ORDER BY k.is_primary DESC, lower(c.name)`, [tenant, person.id]);
   const companyNames = workspace.permissions.includes('crm_manage') ? (await db.query<{ id: string; name: string }>(
     'SELECT id, name FROM dashboard.companies WHERE tenant_id = $1 ORDER BY lower(name) LIMIT 1000', [tenant])).rows : [];
-  const { ownerId, ...rest } = person;
+  const { ownerId, photoHash, ...rest } = person;
   const can = (permission: string) => workspace.permissions.includes(permission as never);
   return {
     canManage: can('crm_manage'),
     canNote: true,
     companies,
     companyOptions: companyNames,
-    person: { ...rest, owner: nameOf(members, ownerId) },
+    person: { ...rest, owner: nameOf(members, ownerId), photo: photoUrl(tenant, 'contacts', person.id, photoHash) },
     // How to talk to them: from the campaign they are in, or the workspace profile their company fits (server/icp.ts).
     talk: await talkingPoints(db, tenant, person),
     enrichment: enrichment.map(({ byId, ...row }) => ({ ...row, by: nameOf(members, byId) })),
@@ -86,7 +88,7 @@ export async function companyProfile(db: Client, tenant: string, actor: Actor, s
   await enterTenant(db, tenant);
   const { rows: [company] } = await db.query(`SELECT id, slug, name, industry, company_size AS "companySize", website, linkedin_url AS "linkedinUrl",
       facebook_url AS "facebookUrl", instagram_url AS "instagramUrl", youtube_url AS "youtubeUrl", x_url AS "xUrl",
-      location, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"
+      location, photo_hash AS "photoHash", created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"
     FROM dashboard.companies WHERE tenant_id = $1 AND slug = $2`, [tenant, slug]);
   if (!company) reject(404, 'company_not_found');
   const { rows: contacts } = await db.query<{ id: string; slug: string; name: string; title: string | null; email: string | null;
@@ -113,12 +115,12 @@ export async function companyProfile(db: Client, tenant: string, actor: Actor, s
   const manage = can('crm_manage');
   const people = manage ? (await db.query(`SELECT p.id, p.full_name AS name, ${primaryCompanySql('p')} AS company
     FROM dashboard.people p WHERE p.tenant_id = $1 ORDER BY lower(p.full_name) LIMIT 1000`, [tenant])).rows : [];
-  const { createdBy, ...rest } = company;
+  const { createdBy, photoHash, ...rest } = company;
   return {
     canManage: manage,
     canCampaign: can('campaign_manage'),
     industries: manage ? await industryNames(db, tenant) : [],
-    company: { ...rest, createdBy: nameOf(members, createdBy) },
+    company: { ...rest, createdBy: nameOf(members, createdBy), photo: photoUrl(tenant, 'companies', company.id, photoHash) },
     // How well the company fits each workspace profile and live campaign's ideal customer profile, best first.
     fits: await companyFits(db, tenant, company.id),
     contacts,

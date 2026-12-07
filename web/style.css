@@ -1852,8 +1852,6 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
 /* Company page (web/CompanyPage.vue): a company is square-cornered beside round people, row actions sit in a pair,
    and a picker footer gives the select the room and the button its own size. */
 .record-avatar.company-avatar { border-radius: var(--radius); }
-/* Web and LinkedIn: the label column fits "LinkedIn" on one line. */
-.has-rail .record-basics.company-basics { grid-template-columns: 64px minmax(0, 1fr); }
 .record-rail .rail-actions { display: flex; flex: none; gap: 2px; }
 /* Contact page: associating a company opens a small form in the Companies card, above its footer. */
 .record-rail .rail-associate { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--sunk); }
@@ -1907,6 +1905,28 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
 /* Company page fit card and head: the best profile's factors as a checklist (green tick, grey cross, dashed dash for
    unknown); the company's web pages sit under its name and subtitle. */
 .record-name .company-links { display: flex; margin: 6px 0 0 -6px; }
+/* Company and contact heads (web/ProfileEditor.vue): an uploaded photo fills its circle or square; for managers the
+   photo is a button, and a pencil appears beside the name on hover or keyboard focus (always on touch screens). Both
+   open the Edit profile drawer. */
+img.record-avatar, img.row-avatar { object-fit: cover; }
+.record-avatar-edit { display: inline-grid; flex: none; width: auto; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; }
+.record-avatar-edit:has(.company-avatar) { border-radius: var(--radius); }
+.record-avatar-edit:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.record-avatar-edit:hover .record-avatar { filter: brightness(.94); }
+.record-heading { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.record-heading > span { min-width: 0; overflow-wrap: anywhere; }
+.name-edit { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; min-height: 0; padding: 0; border: 0; border-radius: 8px;
+  background: none; color: var(--muted); opacity: 0; transition: opacity .15s ease-out, background-color .15s ease-out; }
+.name-edit .icon { width: 15px; height: 15px; }
+.record-name:hover .name-edit, .name-edit:focus-visible { opacity: 1; }
+.name-edit:hover { background: var(--hover); color: var(--ink); }
+.name-edit:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+@media (hover: none) { .name-edit { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .name-edit { transition: none; } }
+.profile-photo { display: flex; align-items: center; gap: 16px; }
+.profile-photo .record-avatar { width: 64px; height: 64px; font-size: 20px; }
+.profile-photo .hint { margin: 2px 0 8px; }
+.profile-photo-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .fit-best { display: grid; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--line); }
 .fit-best-head { display: flex; align-items: center; gap: 10px; margin: 0; }
 .fit-target { display: grid; min-width: 0; font-size: 13px; font-weight: 600; }

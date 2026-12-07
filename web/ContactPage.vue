@@ -8,11 +8,14 @@
 // Leads, Enrich in the enrichment cards); the rail has no buttons of its own. The notes area runs edge to edge. Everything stacks on narrow screens.
 // The timeline's filter tabs sit in a full-width row at the top of the middle header column, above the note box;
 // tabs that do not fit move into a "…" menu. Basic details are edited in place (ContactField) by managers, one
-// field at a time in its popover, so the page has no Edit button or edit drawer.
+// field at a time in its popover. The photo, name and web pages are edited together in the Edit profile drawer,
+// opened from the pencil beside the name or the photo (web/ProfileEditor.vue), and show as icon links under the name.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import ProfileState from './ProfileState.vue';
+import ProfileEditor, { type ProfileLink } from './ProfileEditor.vue';
+import CompanyLinks from './CompanyLinks.vue';
 import OverflowTabs from './OverflowTabs.vue';
 import ContactField, { type FieldDef } from './ContactField.vue';
 import type { QuickTarget } from './QuickDetails.vue';
@@ -22,7 +25,7 @@ import { bandLabel } from './fit';
 import { toast } from './toasts';
 
 const props = defineProps<{ tenant: string; slug: string }>();
-const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; enrich: [people: { id: string; name: string }[]]; title: [name: string] }>();
+const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; enrich: [people: { id: string; name: string }[]]; title: [name: string]; drawer: [open: boolean] }>();
 
 const data = ref<ContactProfile>();
 const problem = ref('');
@@ -78,13 +81,26 @@ const aboutFields = computed<FieldDef[]>(() => {
       input: 'select', options: callingOptions, format: (value) => value === 'true' ? 'Do not call' : 'Callable' },
   ];
   // Enriched fields show when they hold a value, or always for managers so they can fill them in. Industry, size and
-  // website belong to the company now, on its own page. Companies are associated in the rail, not edited here.
+  // website belong to the company now, on its own page. Companies are associated in the rail, not edited here. The
+  // LinkedIn page is with the other web pages, in the Edit profile drawer.
   if (manage || person.location) fields.push(textField('location', 'location', 'Location', person.location));
-  if (manage || person.linkedinUrl) fields.push(textField('linkedin_url', 'linkedinUrl', 'LinkedIn', person.linkedinUrl, { input: 'url', max: 200,
-    placeholder: 'https://www.linkedin.com/in/name', href: person.linkedinUrl ?? undefined,
-    display: person.linkedinUrl?.replace(/^https:\/\/(www\.)?linkedin\.com/, '') ?? empty.value }));
   return fields;
 });
+const editing = ref(false);
+watch(editing, (open) => emit('drawer', open));
+const profileLinks = computed<ProfileLink[]>(() => {
+  const person = data.value?.person;
+  if (!person) return [];
+  return [
+    { key: 'linkedinUrl', label: 'LinkedIn', icon: 'linkedin', value: person.linkedinUrl, placeholder: 'https://www.linkedin.com/in/name' },
+    { key: 'facebookUrl', label: 'Facebook', icon: 'facebook', value: person.facebookUrl, placeholder: 'https://www.facebook.com/name' },
+    { key: 'instagramUrl', label: 'Instagram', icon: 'instagram', value: person.instagramUrl, placeholder: 'https://www.instagram.com/name' },
+    { key: 'youtubeUrl', label: 'YouTube', icon: 'youtube', value: person.youtubeUrl, placeholder: 'https://www.youtube.com/@name' },
+    { key: 'xUrl', label: 'X', icon: 'x', value: person.xUrl, placeholder: 'https://x.com/name' }
+  ];
+});
+function profileSaved() { editing.value = false; void load(); }
+function photoChanged(url: string | null) { if (data.value) data.value.person.photo = url; }
 function fieldSaved(field: FieldDef['field'], value: unknown) {
   if (field === 'do_not_call') toast.success(value ? 'Marked do not call. They leave every campaign that has not reached them.' : 'They can be called again.');
   void load();
@@ -223,7 +239,7 @@ function noteKey(event: KeyboardEvent) {
 
 onMounted(load);
 watch(() => props.slug, () => { draft.value = ''; filter.value = 'all'; expanded.value = new Set(); allCompanies.value = false; associating.value = false; void load(); });
-onBeforeUnmount(() => controller.abort());
+onBeforeUnmount(() => { controller.abort(); if (editing.value) emit('drawer', false); });
 </script>
 
 <template>
@@ -233,10 +249,19 @@ onBeforeUnmount(() => controller.abort());
         <div class="record-title">
           <p class="back"><a :href="page('contacts')" @click.prevent="emit('navigate', page('contacts'))">← All contacts</a></p>
           <div class="record-name">
-            <span v-if="data" class="record-avatar" aria-hidden="true">{{ initials }}</span>
+            <template v-if="data">
+              <button v-if="data.canManage" type="button" class="record-avatar-edit" aria-label="Edit profile" @click="editing = true">
+                <img v-if="data.person.photo" class="record-avatar" :src="data.person.photo" alt="">
+                <span v-else class="record-avatar" aria-hidden="true">{{ initials }}</span>
+              </button>
+              <img v-else-if="data.person.photo" class="record-avatar" :src="data.person.photo" alt="">
+              <span v-else class="record-avatar" aria-hidden="true">{{ initials }}</span>
+            </template>
             <div>
-              <h1>{{ data?.person.name ?? 'Contact' }}</h1>
+              <h1 class="record-heading"><span>{{ data?.person.name ?? 'Contact' }}</span><button v-if="data?.canManage" type="button" class="name-edit"
+                aria-label="Edit profile" data-tip="Edit profile" @click="editing = true"><Icon name="edit" /></button></h1>
               <p v-if="data" class="subtitle">{{ [data.person.title, data.person.company].filter(Boolean).join(' · ') || segmentLabels[data.person.segment] }}</p>
+              <CompanyLinks v-if="data" :company="data.person" :name="data.person.name" />
             </div>
           </div>
           <dl v-if="data" class="record-basics">
@@ -440,5 +465,13 @@ onBeforeUnmount(() => controller.abort());
         </section>
       </template>
     </aside>
+    <Teleport to="body">
+      <Transition name="slide">
+        <div v-if="editing && data" class="panel-layer">
+          <ProfileEditor :tenant="tenant" kind="contacts" :id="data.person.id" :name="data.person.name" :photo="data.person.photo" :links="profileLinks"
+            @close="editing = false" @saved="profileSaved" @photo="photoChanged" />
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>

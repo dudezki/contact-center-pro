@@ -32,6 +32,7 @@ import { systemLogs, traceDetail } from './traces.ts';
 import { transcribe } from './dictation.ts';
 import { downloadDocument, removeDocument, uploadDocument } from './campaign-docs.ts';
 import { removeAvatar, serveAvatar, uploadAvatar } from './agent-avatars.ts';
+import { removePhoto, servePhoto, uploadPhoto } from './record-photos.ts';
 import { AGENT_CHAT_PROVIDER, chooseAssistant, draftConfig, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
 import { listModels } from './ollama.ts';
 import { listProviders, platformUsage, providerVersions, rollbackProvider, saveProvider, setProviderActive } from './providers.ts';
@@ -93,6 +94,12 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   if (avatarUpload && method === 'POST') {
     const actor = await transaction((db) => authenticate(db, session));
     return uploadAvatar(req, uuid(avatarUpload[1]), actor, uuid(avatarUpload[2]), correlation);
+  }
+  // So is a company's or contact's photo (server/record-photos.ts).
+  const photoUpload = /^\/api\/tenants\/([^/]+)\/(companies|contacts)\/([^/]+)\/photo$/.exec(path);
+  if (photoUpload && method === 'POST') {
+    const actor = await transaction((db) => authenticate(db, session));
+    return uploadPhoto(req, uuid(photoUpload[1]), actor, photoUpload[2] as 'companies' | 'contacts', uuid(photoUpload[3]), correlation);
   }
   // A campaign knowledge document is the raw body too (server/campaign-docs.ts).
   const documentUpload = /^\/api\/tenants\/([^/]+)\/campaigns\/([^/]+)\/documents$/.exec(path);
@@ -425,6 +432,12 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     if (avatarPath) {
       if (method === 'GET') return serveAvatar(db, res, uuid(avatarPath[1]), actor, uuid(avatarPath[2]));
       if (method === 'DELETE') return removeAvatar(db, uuid(avatarPath[1]), actor, uuid(avatarPath[2]), correlation);
+    }
+    const photoPath = /^\/api\/tenants\/([^/]+)\/(companies|contacts)\/([^/]+)\/photo$/.exec(path);
+    if (photoPath) {
+      const kind = photoPath[2] as 'companies' | 'contacts';
+      if (method === 'GET') return servePhoto(db, res, uuid(photoPath[1]), actor, kind, uuid(photoPath[3]));
+      if (method === 'DELETE') return removePhoto(db, uuid(photoPath[1]), actor, kind, uuid(photoPath[3]), correlation);
     }
     const documentPath = /^\/api\/tenants\/([^/]+)\/campaigns\/([^/]+)\/documents\/([^/]+)$/.exec(path);
     if (documentPath) {
