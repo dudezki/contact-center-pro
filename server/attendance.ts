@@ -146,9 +146,21 @@ async function lockedPeriods(db: Client, tenant: string) {
   const { rows } = await db.query('SELECT id, starts::text, ends::text, locked_at AS "lockedAt" FROM dashboard.hr_pay_periods WHERE tenant_id = $1 ORDER BY starts DESC', [tenant]);
   return rows as { id: string; starts: string; ends: string; lockedAt: Date }[];
 }
+// The periods not locked yet, oldest first, and the one that may be locked next. After a lock, periods run on from
+// the day after it and only the first of them locks next, so locked periods never leave a gap. Before any lock,
+// the most recent ended period is the first to lock; the days before it are never put in a period.
+function unlocked(config: Settings, today: string, locked: { starts: string; ends: string }[]) {
+  if (locked.length) {
+    const open = openPeriods(locked[0]!.ends, today, config.payFrequency, config.periodAnchor, 400);
+    const first = open[0];
+    return { open, lockable: first && first.ends < today ? first : null };
+  }
+  const open = [periodFor(today, config.payFrequency, config.periodAnchor)];
+  while (open.length < 6) open.unshift(periodFor(addDays(open[0]!.starts, -1), config.payFrequency, config.periodAnchor));
+  return { open, lockable: open.at(-2) ?? null };
+}
 function currentPeriod(config: Settings, today: string, locked: { starts: string; ends: string }[]) {
-  const open = openPeriods(locked[0]?.ends ?? null, today, config.payFrequency, config.periodAnchor);
-  return open.at(-1) ?? periodFor(today, config.payFrequency, config.periodAnchor);
+  return unlocked(config, today, locked).open.at(-1) ?? periodFor(today, config.payFrequency, config.periodAnchor);
 }
 
 // Leave days used this calendar year (approved and pending, paid types only).
@@ -183,6 +195,8 @@ export async function timeClock(db: Client, tenant: string, actor: Actor) {
     FROM dashboard.hr_leave_requests WHERE tenant_id = $1 AND user_id = $2 ORDER BY starts DESC LIMIT 20`, [tenant, actor.id]);
   const used = await leaveUsed(db, tenant, actor.id, today.slice(0, 4));
   const days = dtrDays(range, actor.id, locked);
+  // The availability the clock last set (calls in progress show on the Calls page instead).
+  const { rows: [presence] } = await db.query('SELECT state FROM dashboard.agent_states WHERE tenant_id = $1 AND user_id = $2', [tenant, actor.id]);
   return {
     timezone: config.timezone, today, period, graceMinutes: config.graceMinutes,
     status: onBreak ? 'break' : work ? 'working' : 'off',
@@ -193,7 +207,8 @@ export async function timeClock(db: Client, tenant: string, actor: Actor) {
     totals: sumDays((range.days.get(actor.id) ?? []).filter((day) => day.date >= period.starts && day.date <= today)),
     corrections, leave,
     allowances: Object.fromEntries(Object.entries(config.leaveAllowances).map(([type, days]) => [type, { days, used: used[type] ?? 0 }])),
-    hasPresence: workspace.permissions.includes('presence')
+    hasPresence: workspace.permissions.includes('presence'),
+    presence: workspace.permissions.includes('presence') ? (presence?.state as string | undefined) ?? 'offline' : null
   };
 }
 
@@ -687,11 +702,13 @@ export async function payPeriods(db: Client, tenant: string, actor: Actor) {
   const config = await settings(db, tenant);
   const today = await localToday(db, config.timezone);
   const locked = await lockedPeriods(db, tenant);
-  const open = openPeriods(locked[0]?.ends ?? null, today, config.payFrequency, config.periodAnchor).reverse();
+  const { open: all, lockable } = unlocked(config, today, locked);
+  // The latest six, and the next to lock if it is older than those.
+  const open = [...new Set([...(lockable ? [lockable] : []), ...all.slice(-6)])].reverse();
   return {
     canManage: workspace.permissions.includes('payroll_manage'), today, payMode: config.payMode, currency: config.currency, frequency: config.payFrequency,
     periods: [
-      ...open.map((period, i) => ({ key: `${period.starts}~${period.ends}`, ...period, status: 'open', ended: period.ends < today, lockable: i === open.length - 1 && period.ends < today })),
+      ...open.map((period) => ({ key: `${period.starts}~${period.ends}`, ...period, status: 'open', ended: period.ends < today, lockable: period === lockable })),
       ...locked.slice(0, 24).map((period, i) => ({ key: `${period.starts}~${period.ends}`, starts: period.starts, ends: period.ends, status: 'locked', lockedAt: period.lockedAt, ended: true, reopenable: i === 0 }))
     ]
   };
@@ -773,9 +790,9 @@ export async function lockPeriod(db: Client, tenant: string, actor: Actor, segme
   const config = await settings(db, tenant);
   const today = await localToday(db, config.timezone);
   const locked = await lockedPeriods(db, tenant);
-  const first = openPeriods(locked[0]?.ends ?? null, today, config.payFrequency, config.periodAnchor)[0];
-  if (!first || first.starts !== starts || first.ends !== ends) reject(409, 'lock_in_order');
   if (ends >= today) reject(409, 'period_not_ended');
+  const { lockable } = unlocked(config, today, locked);
+  if (!lockable || lockable.starts !== starts || lockable.ends !== ends) reject(409, 'lock_in_order');
   const { rows: [pending] } = await db.query(`SELECT
       (SELECT count(*) FROM dashboard.hr_dtr_corrections WHERE tenant_id = $1 AND status = 'pending' AND work_date BETWEEN $2::date AND $3::date)
       + (SELECT count(*) FROM dashboard.hr_leave_requests WHERE tenant_id = $1 AND status = 'pending' AND starts <= $3::date AND ends >= $2::date) AS n`,
