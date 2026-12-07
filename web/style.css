@@ -1295,8 +1295,55 @@ span.status.contact-no_answer { background: var(--amber-soft); }
 .cc-step-running .cc-step-text { color: var(--ink-2); }
 .cc-step-detail { color: var(--muted); }
 .cc-substeps { grid-column: 2; margin-top: 4px; padding-left: 10px; border-left: 2px solid var(--line); }
+/* The plan checklist (web/ActivityLog.vue): open rings to do, a spinner in progress, a check when done,
+   struck through and dimmed when skipped. Added items carry a small note; agents are listed as assignments. */
+.cc-activity-doing { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.cc-activity-live summary { max-width: 100%; }
+.cc-plan { display: grid; gap: 8px; }
+.cc-plan-list { display: grid; gap: 4px; }
+.cc-plan-list > li { display: grid; grid-template-columns: 18px 1fr; gap: 7px; align-items: start; line-height: 1.4; color: var(--ink-2); }
+.cc-plan-mark { display: grid; place-items: center; height: 19px; }
+.cc-plan-mark .icon { width: 14px; height: 14px; }
+.cc-plan-mark .cc-spin { width: 12px; height: 12px; border-width: 1.5px; }
+.cc-plan-ring { width: 12px; height: 12px; border: 1.5px solid var(--line-strong); border-radius: 50%; }
+.cc-plan-done .cc-plan-mark { color: var(--pine-ink); }
+.cc-plan-pending .cc-plan-text { color: var(--muted); }
+.cc-plan-running .cc-plan-text { color: var(--ink); font-weight: 550; }
+.cc-plan-skipped .cc-plan-text { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line-strong); }
+.cc-plan-skipped .cc-plan-ring { border-style: dashed; }
+.cc-plan-error .cc-plan-mark, .cc-plan-error .cc-plan-text { color: var(--signal-ink); }
+.cc-plan-note { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--sunk); color: var(--muted); font-size: 11px; font-weight: 500; line-height: 17px; text-decoration: none; vertical-align: 1px; }
+.cc-plan-skipped .cc-plan-note { text-decoration: none; }
+.cc-plan-detail { color: var(--muted); font-weight: 400; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.cc-assigned { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
+.cc-assigned-label { color: var(--muted); font-size: 12px; }
+.cc-agent-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-2); font-size: 12px; line-height: 18px; }
+.cc-agent-chip .icon { width: 13px; height: 13px; color: var(--muted); }
+.cc-agent-running { border-color: var(--line-strong); }
+.cc-agent-running .icon { color: var(--signal); }
+.cc-agent-done .icon { color: var(--pine-ink); }
+.cc-agent-error { color: var(--signal-ink); }
+.cc-trace summary { display: inline-flex; padding: 2px 0; color: var(--muted); font-size: 12px; cursor: pointer; }
+.cc-trace summary:hover { color: var(--ink-2); }
+.cc-trace[open] { display: grid; gap: 8px; }
+/* The header's progress ring: done plan items over the plan, filled clockwise from the top. */
+.cc-progress { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.cc-progress svg { width: 15px; height: 15px; transform: rotate(-90deg); }
+.cc-progress-track, .cc-progress-fill { fill: none; stroke-width: 2; }
+.cc-progress-track { stroke: var(--line); }
+.cc-progress-fill { stroke: var(--signal); stroke-linecap: round; transition: stroke-dasharray .4s cubic-bezier(.16, 1, .3, 1); }
+.cc-progress-done .cc-progress-fill { stroke: var(--pine-ink); }
+.cc-progress-error .cc-progress-fill { stroke: var(--signal-ink); }
+@media (prefers-reduced-motion: reduce) { .cc-progress-fill { transition: none; } }
+/* The working mark (web/ThinkingGlyph.vue): nine dots, timings drawn by the component. */
+.tg { flex: none; width: 16px; height: 16px; overflow: visible; }
+.tg-dot { fill: var(--signal); opacity: .22; transform-box: fill-box; transform-origin: center; animation: tg-blink 1.2s ease-in-out infinite; }
+.tg-agent .tg-core { fill: var(--ink-2); animation-name: tg-breathe; }
+.tg-write .tg-dot { fill: var(--ink-2); }
+@keyframes tg-blink { 0%, 100% { opacity: .22; transform: scale(.8); } 45% { opacity: 1; transform: scale(1.12); } }
+@keyframes tg-breathe { 0%, 100% { opacity: .5; } 50% { opacity: .9; } }
 .cc-streaming > :last-child::after { content: '▍'; margin-left: 1px; color: var(--signal); animation: cc-pulse 1s infinite; }
-@media (prefers-reduced-motion: reduce) { .cc-spin, .cc-streaming > :last-child::after { animation: none; } .cc-activity summary::after { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .cc-spin, .cc-streaming > :last-child::after, .tg-dot { animation: none; } .tg-dot { opacity: .6; } .cc-activity summary::after { transition: none; } }
 /* Chat state: the conversation scrolls under the input, which sits on a fade at the bottom of the view. */
 .cc-chatting .cc-log { flex: 1 0 auto; align-content: start; }
 .cc-dock { position: sticky; bottom: 0; z-index: 3; margin-top: auto; padding: 48px 0 max(20px, env(safe-area-inset-bottom));

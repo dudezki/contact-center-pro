@@ -12,9 +12,12 @@ import { api, ApiError, type Handoff } from './api';
 export type FileMeta = { id: string; name: string; type: string; size: number };
 export type Step = { id: string; kind: 'read' | 'file' | 'agent' | 'note' | 'error'; label: string; status: 'running' | 'done' | 'error';
   parent?: string | null; agent?: string; detail?: string; startedAt: string; endedAt?: string };
-export type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[]; files?: FileMeta[]; activity?: Step[]; thinking?: string; handoffs?: Handoff[] };
+// The system's plan for one answer (server/planner.ts): a checklist the activity ticks off as it happens.
+export type PlanItem = { id: string; kind: 'think' | 'file' | 'page' | 'read' | 'agent' | 'answer'; label: string;
+  status: 'pending' | 'running' | 'done' | 'skipped' | 'error'; step?: string; added?: boolean; agent?: string; via?: string };
+export type Turn = { role: 'user' | 'assistant'; content: string; sources?: string[]; files?: FileMeta[]; activity?: Step[]; thinking?: string; handoffs?: Handoff[]; plan?: PlanItem[]; seconds?: number };
 export type Attachment = { key: number; name: string; size: number; status: 'uploading' | 'ready' | 'failed'; file?: FileMeta; problem?: string };
-export type Live = { steps: Step[]; thinking: string; text: string; startedAt: number };
+export type Live = { steps: Step[]; plan: PlanItem[]; thinking: string; text: string; startedAt: number };
 
 export const MAX_FILES = 4;
 export const MAX_FILE_BYTES = 4 * 1024 * 1024;
@@ -74,8 +77,8 @@ export async function loadStatus() {
   }
 }
 
-type Done = { reply: string; sources: string[]; chatId: string | null; activity?: Step[]; thinking?: string; handoffs?: Handoff[] };
-type Event = { type: 'step'; step: Step } | { type: 'thinking' | 'text'; text: string } | { type: 'discard' }
+type Done = { reply: string; sources: string[]; chatId: string | null; activity?: Step[]; thinking?: string; handoffs?: Handoff[]; plan?: PlanItem[]; seconds?: number };
+type Event = { type: 'step'; step: Step } | { type: 'plan'; plan: PlanItem[] } | { type: 'thinking' | 'text'; text: string } | { type: 'discard' }
   | ({ type: 'done' } & Done) | { type: 'error'; code: string };
 
 const sending = () => assistant.attachments.some((item) => item.status === 'uploading');
@@ -99,7 +102,8 @@ async function stream(response: Response, live: Live): Promise<Done> {
       if (event.type === 'step') {
         const index = live.steps.findIndex((item) => item.id === event.step.id);
         if (index >= 0) live.steps[index] = event.step; else live.steps.push(event.step);
-      } else if (event.type === 'thinking') live.thinking += event.text;
+      } else if (event.type === 'plan') live.plan = event.plan;
+      else if (event.type === 'thinking') live.thinking += event.text;
       else if (event.type === 'text') live.text += event.text;
       else if (event.type === 'discard') live.text = '';
       else if (event.type === 'error') throw new ApiError(500, event.code);
@@ -143,7 +147,7 @@ export async function send(text = assistant.draft) {
   assistant.draft = '';
   assistant.attachments = [];
   assistant.thinking = true;
-  const live: Live = reactive({ steps: [], thinking: '', text: '', startedAt: Date.now() });
+  const live: Live = reactive({ steps: [], plan: [], thinking: '', text: '', startedAt: Date.now() });
   assistant.live = live;
   // Send at most the last 19 turns, starting on a question, so the request stays within the server's limit.
   let history = assistant.turns.slice(-19);
@@ -167,7 +171,7 @@ export async function send(text = assistant.draft) {
     if (signal.aborted || tenant !== assistant.tenant) return false;
     assistant.turns.push({ role: 'assistant', content: answer.reply, sources: answer.sources,
       ...(answer.activity?.length ? { activity: answer.activity } : {}), ...(answer.thinking ? { thinking: answer.thinking } : {}),
-      ...(answer.handoffs?.length ? { handoffs: answer.handoffs } : {}) });
+      ...(answer.handoffs?.length ? { handoffs: answer.handoffs } : {}), ...(answer.plan?.length ? { plan: answer.plan } : {}), ...(answer.seconds != null ? { seconds: answer.seconds } : {}) });
     if (answer.chatId) assistant.chatId = answer.chatId;
     if (assistant.chatsLoaded) void loadChats();
     return true;

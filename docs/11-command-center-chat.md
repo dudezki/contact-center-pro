@@ -61,6 +61,33 @@ The workspace header has an **Assistant** button where the role and plan chip us
   - puts the page into the per-question part of the prompt (never the cached part), marked as a copy of the screen, not instructions
 - **It is still read-only:** asked to change something, it names the control on the current page to use.
 
+## Plan, assignments and the working mark
+
+Every answer starts with a plan built by fixed rules on the server (`server/planner.ts`), before any model runs, so a
+question has one with a model, in basic mode, and when a provider fails partway. It lists what the assistant
+expects to do: understand the question, read the page the person is on, look at attachments, read the sources the
+question names (the same keyword rules as basic mode), and write the answer. With a model and no keyword match, an
+open "Look up workspace data as needed" item takes the first read the model chooses.
+
+The plan is a forecast, ticked off by what really happens (`server/activity.ts` feeds every step to the tracker):
+- a step whose label an item expects claims it; a read nobody planned is added with an "Added" note;
+- an agent hand-off is added as "Assigned to <agent>" with its task, and the agents that really ran are listed as
+  chips under the plan. Nothing is shown as assigned unless a hand-off ran;
+- a planned read that an agent did during its hand-off is done "via <agent>";
+- when the answer is finished, items that never ran are marked Skipped, never done.
+
+The plan streams as `{ type: 'plan' }` events and is saved on the chat turn with the answer's real duration
+(`seconds`), so a reopened chat shows "Worked for 12s · 2 agents" with the ring at 4/5. Chats saved before the planner
+show the step log as before. Labels hold tool, file and agent names only, never workspace data.
+
+While it works, the summary shows a 3×3 dot mark (`web/ThinkingGlyph.vue`) whose rhythm follows the phase, with a
+rotating verb: random twinkle for thinking ("Pondering", "Planning"), a diagonal sweep for reads ("Fetching",
+"Executing"), an orbit for agent hand-offs ("Delegating"), and a row scan for writing ("Composing"). The verbs
+describe only what the assistant can do: it is read-only, so there is no "Deploying". Reduced motion holds the
+dots still. The activity starts folded, while the answer is written and afterwards: its header carries the phase, the step in
+progress and a progress ring (done items over the plan, "3/5"), and the checklist, reasoning summary and full step
+log open on demand.
+
 ## Basic mode (no language model)
 
 If the workspace has no model, meaning no platform `ANTHROPIC_API_KEY` and no provider chosen in Settings, Integrations, the assistant still answers in basic mode (`server/basic.ts`). Without a model, answers come from fixed rules:

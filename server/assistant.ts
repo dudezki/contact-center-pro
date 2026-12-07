@@ -17,6 +17,7 @@
 // reasoning are saved on the answer so a reopened chat shows them too.
 import { audit, HttpError, reject, transaction, type Actor, type Client } from './db.ts';
 import { createActivity, type Activity, type Finish, type Step } from './activity.ts';
+import { planFor, type PlanItem } from './planner.ts';
 import { attachFiles, FILES_PER_TURN, ownFiles, type FileMeta, type StoredFile } from './files.ts';
 import { context, tenantAction, uuid, type Action } from './policy.ts';
 import { agentProvider, assistantConfig, savedProviders, type AssistantConfig } from './integrations.ts';
@@ -222,7 +223,7 @@ ${page.text || '(no visible text)'}
 const MAX_CHATS = 50;
 const MAX_SAVED = 400;
 type SavedTurn = { role: 'user' | 'assistant'; content: string; sources?: string[]; files?: FileMeta[];
-  activity?: Step[]; thinking?: string; handoffs?: Handoff[] };
+  activity?: Step[]; thinking?: string; handoffs?: Handoff[]; plan?: PlanItem[]; seconds?: number };
 type Answer = { reply: string; sources: string[]; mode?: 'basic'; activity: Step[]; thinking: string; handoffs?: Handoff[] };
 
 export async function listChats(db: Client, tenant: string, actor: Actor) {
@@ -274,17 +275,22 @@ export async function ask(tenant: string, actor: Actor, body: Record<string, unk
   const page = pageContext(tenant, body.page);
   if (chatId) await transaction((db) => readChat(db, tenant, actor, chatId));
   const { turns, latest } = await withFiles(tenant, actor, asked);
+  const began = Date.now();
   const result = await answer(tenant, actor, turns, correlation, activity, modelChoice(body.model), page);
+  const plan = activity.finishPlan(true);
+  // The whole answer, model time included; the steps alone would leave out the time spent thinking.
+  const seconds = Math.round((Date.now() - began) / 1000);
   const question: SavedTurn = { role: 'user', content: asked.at(-1)!.content,
     ...(latest.length ? { files: latest.map(({ id, name, type, size }) => ({ id, name, type, size })) } : {}) };
   const reply: SavedTurn = { role: 'assistant', content: result.reply, sources: result.sources,
     ...(result.activity.length ? { activity: result.activity } : {}),
     ...(result.thinking ? { thinking: result.thinking.slice(0, SAVED_THINKING) } : {}),
-    ...(result.handoffs?.length ? { handoffs: result.handoffs } : {}) };
+    ...(result.handoffs?.length ? { handoffs: result.handoffs } : {}),
+    ...(plan.length ? { plan } : {}), seconds };
   // The answer is still returned when saving fails; the chat then just isn't in the history drawer.
   const saved = await saveTurns(tenant, actor, chatId, [question, reply])
     .catch((error) => { console.error('assistant_chat_save_failed', correlation, error instanceof HttpError ? error.code : 'internal'); return null; });
-  return { ...result, chatId: saved };
+  return { ...result, ...(plan.length ? { plan } : {}), seconds, chatId: saved };
 }
 
 // Basic mode: no model, fixed rules. The question picks topics, each topic runs its tool as the caller, and
@@ -369,6 +375,9 @@ async function answerSteps(tenant: string, actor: Actor, turns: Turn[], correlat
   const allowed = tools.filter((tool) => workspace.permissions.includes(tool.action));
   // The assistants' daily token cap: near it the Command Center answers alone, at it in basic mode.
   const budget = provider ? await transaction((db) => aiBudget(db, tenant, workspace.role)) : undefined;
+  // The system's own plan comes first, so the person sees what will happen whatever the model does next.
+  activity.plan(planFor({ question: turns.at(-1)!.content, files: turns.at(-1)!.files ?? [], page, model: !!provider && !budget?.exhausted,
+    tools: allowed.map((tool) => ({ name: tool.name, label: tool.label })) }));
   if (!provider || budget?.exhausted) {
     await transaction((db) => audit(db, actor.id, tenant, 'assistant.ask_basic', correlation));
     const basic = await basicAnswer(tenant, actor, workspace.role === 'agent', turns.at(-1)!, allowed, activity, trace, root);
@@ -388,6 +397,7 @@ async function answerSteps(tenant: string, actor: Actor, turns: Turn[], correlat
     },
     finished(handoff) {
       handoffSteps.get(handoff.id)?.finish(handoff.status === 'done' ? 'done' : 'error');
+      if (handoff.status === 'done') activity.credit(handoff.sources, handoff.agentName);
     },
   };
 
