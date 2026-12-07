@@ -82,7 +82,8 @@ async function choose(provider: string) {
 }
 
 type Drawer =
-  | { kind: 'llm'; item: LlmIntegration; model: string; endpoint: string; apiKey: string; clearKey: boolean; use: boolean; useAs: string }
+  | { kind: 'llm'; item: LlmIntegration; model: string; endpoint: string; apiKey: string; clearKey: boolean; use: boolean; useAs: string;
+      extra: string[]; newModel: string }
   | { kind: 'data'; item: DataSource; enabled: boolean; mode: 'sandbox' | 'live'; apiKey: string; clearKey: boolean };
 const drawer = ref<Drawer>();
 const testResult = ref<{ ok: boolean; text: string }>();
@@ -92,7 +93,52 @@ watch(drawer, (value, previous) => { if (!!value !== !!previous) emit('drawer', 
 function configure(item: LlmIntegration) {
   testResult.value = undefined; dirty.value = false;
   drawer.value = { kind: 'llm', item, model: item.model ?? item.suggestedModel, endpoint: item.endpoint ?? '', apiKey: '', clearKey: false,
-    use: item.active || (!item.configured && view.value?.active === 'platform' && !view.value.platform.available), useAs: item.useAs ?? '' };
+    use: item.active || (!item.configured && view.value?.active === 'platform' && !view.value.platform.available), useAs: item.useAs ?? '',
+    extra: [...item.extraModels], newModel: '' };
+  found.value = null;
+}
+
+// ---- More models ----
+// A provider that takes any model name keeps a default and as many further models as the admin adds; people pick
+// among them in the Command Center and for agents. "Find models" lists what the saved Ollama server offers.
+const MAX_EXTRA = 100;
+const modelPattern = /^[\w][\w.:/@-]{0,99}$/;
+const found = ref<string[] | null>(null);
+const finding = ref(false);
+const findProblem = ref('');
+const notAdded = computed(() => {
+  const form = drawer.value;
+  return form?.kind === 'llm' && found.value ? found.value.filter((name) => name !== form.model.trim() && !form.extra.includes(name)) : [];
+});
+function addModel(name?: string) {
+  const form = drawer.value;
+  if (form?.kind !== 'llm') return;
+  const value = (name ?? form.newModel).trim();
+  if (!value) return;
+  if (!modelPattern.test(value)) { toast.error('Use the model name as the server spells it: letters, numbers and . : / @ - _ only.'); return; }
+  if (value !== form.model.trim() && !form.extra.includes(value)) {
+    if (form.extra.length >= MAX_EXTRA) { toast.error(`A provider can keep up to ${MAX_EXTRA} models.`); return; }
+    form.extra.push(value);
+  }
+  if (name === undefined) form.newModel = '';
+  dirty.value = true;
+}
+function addAll() { for (const name of notAdded.value) addModel(name); }
+function dropExtra(name: string) {
+  const form = drawer.value;
+  if (form?.kind !== 'llm') return;
+  form.extra = form.extra.filter((item) => item !== name);
+  dirty.value = true;
+}
+async function findModels() {
+  const form = drawer.value;
+  if (form?.kind !== 'llm') return;
+  finding.value = true; findProblem.value = ''; found.value = null;
+  try {
+    const result = await api<{ models: string[]; problem: string | null }>(`${base}/integrations/${form.item.provider}/models`, 'GET', {}, controller.signal);
+    if (result.problem) findProblem.value = problems[result.problem] ?? 'The server did not list its models.';
+    else found.value = result.models;
+  } catch (reason) { findProblem.value = describe(reason); } finally { finding.value = false; }
 }
 function configureSource(item: DataSource) {
   testResult.value = undefined; dirty.value = false;
@@ -111,6 +157,7 @@ async function save() {
     if (form.kind === 'llm') {
       const body: Record<string, unknown> = { model: form.model.trim() };
       if (form.item.customEndpoint) body.endpoint = form.endpoint.trim();
+      if (!form.item.models) body.models = form.extra.filter((name) => name !== form.model.trim());
       if (form.apiKey) body.apiKey = form.apiKey;
       else if (form.clearKey) body.apiKey = '';
       if (form.item.agentChat) body.useAs = form.useAs || null;
@@ -118,7 +165,7 @@ async function save() {
       if (form.use && !form.item.active) next = await api<IntegrationsView>(`${base}/integrations/assistant`, 'PUT', { provider: form.item.provider });
       view.value = next;
       const item = next.providers.find((entry) => entry.provider === form.item.provider)!;
-      drawer.value = { ...form, item, apiKey: '', clearKey: false, use: item.active, useAs: item.useAs ?? '' };
+      drawer.value = { ...form, item, apiKey: '', clearKey: false, use: item.active, useAs: item.useAs ?? '', extra: [...item.extraModels], newModel: '' };
       toast.success(`${item.label} saved.`);
     } else {
       const body: Record<string, unknown> = { enabled: form.enabled, mode: form.mode };
@@ -274,6 +321,31 @@ onBeforeUnmount(() => { controller.abort(); if (drawer.value) emit('drawer', fal
               <label v-if="drawer.item.models">Model<UiSelect v-model="drawer.model" label="Model" :options="modelOptions" @change="dirty = true" /></label>
               <label v-else>Model<input v-model="drawer.model" required maxlength="100" spellcheck="false" autocomplete="off" :placeholder="drawer.item.suggestedModel">
                 <span class="hint">As {{ drawer.item.label }} spells it, for example {{ drawer.item.suggestedModel }}.</span></label>
+              <fieldset v-if="!drawer.item.models" class="extra-models">
+                <legend>More models <span class="hint">{{ drawer.extra.length ? `${drawer.extra.length} added` : 'optional' }}</span></legend>
+                <p class="hint">People can pick these in the Command Center’s message box and for agents. The model above stays the default.</p>
+                <ul v-if="drawer.extra.length" class="model-chips" aria-label="More models">
+                  <li v-for="name in drawer.extra" :key="name"><span class="mono">{{ name }}</span>
+                    <button class="icon-button" type="button" :aria-label="`Remove ${name}`" data-tip="Remove" @click="dropExtra(name)"><Icon name="close" /></button></li>
+                </ul>
+                <div class="model-add">
+                  <input v-model="drawer.newModel" maxlength="100" spellcheck="false" autocomplete="off" aria-label="Model name to add"
+                    :placeholder="drawer.item.provider === 'ollama' ? 'For example qwen3:8b or gpt-oss:120b-cloud' : 'Model name'" @keydown.enter.prevent="addModel()">
+                  <button class="ghost" type="button" :disabled="!drawer.newModel.trim()" @click="addModel()"><Icon name="plus" />Add</button>
+                </div>
+                <template v-if="drawer.item.canList && drawer.item.configured">
+                  <button class="ghost small find-models" type="button" :disabled="finding" @click="findModels">
+                    <span v-if="finding" class="cc-spin" aria-hidden="true"></span><Icon v-else name="view" />{{ found ? 'Refresh the list' : 'Find models on the server' }}</button>
+                  <p v-if="findProblem" class="test-result bad" role="status">{{ findProblem }}</p>
+                  <div v-else-if="found" class="found-models" role="status">
+                    <p class="hint">{{ found.length ? (notAdded.length ? `${notAdded.length} more on the saved server:` : 'Every model on the saved server is added.') : 'The saved server lists no models yet. Pull one there (ollama pull), or type a model name above.' }}
+                      <button v-if="notAdded.length > 1" class="link-button" type="button" @click="addAll">Add all</button></p>
+                    <ul v-if="notAdded.length" class="model-chips">
+                      <li v-for="name in notAdded" :key="name"><button class="model-chip-add" type="button" :aria-label="`Add ${name}`" @click="addModel(name)"><Icon name="plus" /><span class="mono">{{ name }}</span></button></li>
+                    </ul>
+                  </div>
+                </template>
+              </fieldset>
               <label v-if="drawer.item.customEndpoint">Server address<input v-model="drawer.endpoint" required type="url" maxlength="300" spellcheck="false" autocomplete="off" :placeholder="endpointPlaceholder(drawer.item.provider)">
                 <span class="hint">{{ endpointHint(drawer.item) }}</span></label>
               <label><span>API key <span v-if="!drawer.item.keyRequired" class="hint">optional</span></span>

@@ -2182,6 +2182,28 @@ span.status.muted-status { color: var(--muted); background: var(--slate-soft); }
 .ai-agents .num .meta { display: block; text-align: right; }
 .side-form textarea { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--ink); resize: vertical; }
 .side-form textarea:focus-visible { outline-offset: 0; border-color: var(--focus); }
+/* Settings, Integrations: a provider's further models (web/Integrations.vue). Chips hold names; the add row and the
+   server's list sit under them. */
+.extra-models { display: grid; gap: 8px; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+.extra-models legend { padding: 0 4px; font-weight: 600; }
+.extra-models legend .hint { font-weight: 400; margin-left: 4px; }
+.extra-models > .hint { margin: 0; }
+.model-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.model-chips li { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 2px 2px 2px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--sunk); font-size: 12.5px; }
+.model-chips .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-chips .icon-button { width: 24px; height: 24px; min-height: 24px; padding: 0; border-radius: 50%; }
+.model-chips .icon-button .icon { width: 12px; height: 12px; }
+.model-add { display: flex; gap: 6px; }
+.model-add input { flex: 1; min-width: 0; }
+.find-models { justify-self: start; gap: 6px; }
+.find-models .cc-spin { width: 12px; height: 12px; border-width: 1.5px; }
+.found-models { display: grid; gap: 6px; }
+.found-models .hint { margin: 0; }
+.found-models .model-chips li { padding: 0; border-style: dashed; background: transparent; }
+.model-chip-add { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 0 10px 0 7px; border: 0; border-radius: 999px; background: none; color: var(--ink-2); font: inherit; cursor: pointer; }
+.model-chip-add:hover { background: var(--sunk); color: var(--ink); }
+.model-chip-add .icon { width: 12px; height: 12px; color: var(--muted); }
+@media (pointer: coarse) { .model-chips .icon-button { width: 32px; height: 32px; } .model-chip-add { min-height: 36px; } }
 .ai-fieldset { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 12px; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .ai-fieldset legend { padding: 0 4px; font-weight: 600; font-size: 13px; }
 .ai-fieldset label.check { font-weight: 500; min-height: 30px; }

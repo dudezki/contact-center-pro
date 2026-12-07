@@ -32,7 +32,8 @@ import { systemLogs, traceDetail } from './traces.ts';
 import { transcribe } from './dictation.ts';
 import { downloadDocument, removeDocument, uploadDocument } from './campaign-docs.ts';
 import { removeAvatar, serveAvatar, uploadAvatar } from './agent-avatars.ts';
-import { chooseAssistant, draftConfig, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
+import { AGENT_CHAT_PROVIDER, chooseAssistant, draftConfig, integrations, removeIntegration, saveIntegration, savedConfig } from './integrations.ts';
+import { listModels } from './ollama.ts';
 import { listProviders, platformUsage, providerVersions, rollbackProvider, saveProvider, setProviderActive } from './providers.ts';
 import { probe, ProviderError } from './llm.ts';
 import { addCredit, dialer, dialerAdmin, hangUp, saveDialerAccount, saveDialerSettings, startCall } from './dialer.ts';
@@ -218,6 +219,28 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     } catch (error) {
       if (!(error instanceof ProviderError)) throw error;
       return { ok: false, problem: error.kind };
+    }
+  }
+
+  // The models a saved Ollama server offers, for an admin adding them in Settings, Integrations. Like the test, it calls
+  // the server outside any transaction. Nothing is saved: the admin picks which ones to keep.
+  const modelsPath = /^\/api\/tenants\/([^/]+)\/integrations\/([a-z0-9-]+)\/models$/.exec(path);
+  if (modelsPath && method === 'GET') {
+    const actor = await transaction((db) => authenticate(db, session));
+    const tenant = uuid(modelsPath[1]);
+    if (modelsPath[2] !== AGENT_CHAT_PROVIDER) reject(404, 'integration_not_found');
+    const config = await transaction((db) => savedConfig(db, tenant, actor, modelsPath[2], correlation, 'integration.list_models')).catch(async (error) => {
+      if (error instanceof HttpError && [403, 404].includes(error.status)) {
+        await transaction((db) => audit(db, actor.id, null, error.code, correlation, null, 'denied'))
+          .catch(() => console.error('audit_failed', correlation));
+      }
+      throw error;
+    });
+    try {
+      return { models: await listModels(config), problem: null };
+    } catch (error) {
+      if (!(error instanceof ProviderError)) throw error;
+      return { models: [], problem: error.kind };
     }
   }
 

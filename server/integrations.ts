@@ -114,6 +114,16 @@ export function modelName(definition: ProviderDefinition, value: unknown) {
   return value.trim();
 }
 
+// Further models for a provider that takes any model name (an Ollama server keeps as many as the admin adds).
+// The default model is not repeated; duplicates are dropped; at most MAX_EXTRA_MODELS (the database caps it too).
+export const MAX_EXTRA_MODELS = 100;
+export function extraModels(definition: ProviderDefinition, value: unknown, primary: string) {
+  if (definition.models) return value === undefined || (Array.isArray(value) && !value.length) ? [] : reject(400, 'invalid_models');
+  if (!Array.isArray(value) || value.length > MAX_EXTRA_MODELS) return reject(400, 'invalid_models');
+  const names = value.map((item) => modelName(definition, item));
+  return [...new Set(names)].filter((name) => name !== primary);
+}
+
 // The provider that can run assistant chats as a backend (server/ollama.ts), and how a workspace uses it.
 export const AGENT_CHAT_PROVIDER = 'ollama';
 export const agentChatRoles = ['default', 'fallback'] as const;
@@ -142,7 +152,7 @@ const platformAvailable = () => Boolean(process.env.ANTHROPIC_API_KEY);
 export async function integrations(db: Client, tenant: string, actor: Actor) {
   await context(db, tenant, actor.id, 'settings');
   await scope(db, tenant);
-  const { rows } = await db.query(`SELECT i.provider, i.model, i.endpoint, i.key_hint, i.secret IS NOT NULL AS has_key,
+  const { rows } = await db.query(`SELECT i.provider, i.model, i.extra_models, i.endpoint, i.key_hint, i.secret IS NOT NULL AS has_key,
       i.active, i.agent_chat, i.updated_at, ${displayName()} AS updated_by
     FROM dashboard.tenant_integrations i JOIN dashboard.users u ON u.id = i.updated_by
     WHERE i.tenant_id = $1`, [tenant]);
@@ -163,7 +173,9 @@ export async function integrations(db: Client, tenant: string, actor: Actor) {
       return {
         provider, label, keyRequired: definition.keyRequired, customEndpoint: definition.endpoint === 'tenant',
         models: definition.models, suggestedModel: definition.suggestedModel, available: enabled,
-        configured: Boolean(row), model: row?.model ?? null, endpoint: row?.endpoint ?? null,
+        configured: Boolean(row), model: row?.model ?? null, extraModels: (row?.extra_models as string[] | undefined) ?? [],
+        // Whether this server can list the models it offers (Settings, Integrations, "Find models").
+        canList: provider === AGENT_CHAT_PROVIDER, endpoint: row?.endpoint ?? null,
         hasKey: Boolean(row?.has_key), keyHint: row?.key_hint ?? null,
         active: Boolean(row?.active), updatedAt: row?.updated_at ?? null, updatedBy: row?.updated_by ?? null,
         // Whether this provider can run assistant chats, and how this workspace uses it there (null: not at all).
@@ -179,7 +191,8 @@ async function registryProvider(db: Client, provider: unknown, missing: string, 
   return found;
 }
 
-// Body: { model, endpoint? (providers with a workspace endpoint), apiKey?, useAs? }. An omitted apiKey keeps the stored
+// Body: { model, models? (further models, providers without a fixed list), endpoint? (providers with a workspace
+// endpoint), apiKey?, useAs? }. An omitted models keeps the stored list. An omitted apiKey keeps the stored
 // one and '' clears it. useAs ('default' | 'fallback' | null, Ollama only) says whether the connection runs Assistants
 // agent chats; omitted keeps the stored choice.
 export async function saveIntegration(db: Client, tenant: string, actor: Actor, provider: unknown, body: Record<string, unknown>, correlation: string) {
@@ -190,7 +203,9 @@ export async function saveIntegration(db: Client, tenant: string, actor: Actor, 
   const role = body.useAs === undefined ? undefined : useAs(name, body.useAs);
   await scope(db, tenant);
   const { rows: [existing] } = await db.query(
-    'SELECT secret, key_hint, agent_chat FROM dashboard.tenant_integrations WHERE tenant_id=$1 AND provider=$2 FOR UPDATE', [tenant, name]);
+    'SELECT secret, key_hint, agent_chat, extra_models FROM dashboard.tenant_integrations WHERE tenant_id=$1 AND provider=$2 FOR UPDATE', [tenant, name]);
+  const extra = body.models === undefined
+    ? ((existing?.extra_models as string[] | undefined) ?? []).filter((item) => item !== model) : extraModels(definition, body.models, model);
   let secret: Buffer | null = existing?.secret ?? null;
   let hint: string | null = existing?.key_hint ?? null;
   if (body.apiKey !== undefined) {
@@ -199,11 +214,11 @@ export async function saveIntegration(db: Client, tenant: string, actor: Actor, 
     hint = value ? value.slice(-4) : null;
   }
   if (definition.keyRequired && !secret) reject(400, 'api_key_required');
-  await db.query(`INSERT INTO dashboard.tenant_integrations (tenant_id, provider, model, endpoint, secret, key_hint, agent_chat, updated_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+  await db.query(`INSERT INTO dashboard.tenant_integrations (tenant_id, provider, model, endpoint, secret, key_hint, agent_chat, updated_by, extra_models)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
     ON CONFLICT (tenant_id, provider) DO UPDATE SET model=excluded.model, endpoint=excluded.endpoint, secret=excluded.secret,
-      key_hint=excluded.key_hint, agent_chat=excluded.agent_chat, updated_by=excluded.updated_by, updated_at=now()`,
-    [tenant, name, model, endpoint, secret, hint, role === undefined ? existing?.agent_chat ?? null : role, actor.id]);
+      key_hint=excluded.key_hint, agent_chat=excluded.agent_chat, updated_by=excluded.updated_by, extra_models=excluded.extra_models, updated_at=now()`,
+    [tenant, name, model, endpoint, secret, hint, role === undefined ? existing?.agent_chat ?? null : role, actor.id, extra]);
   await audit(db, actor.id, tenant, 'integration.save', correlation);
   return integrations(db, tenant, actor);
 }
@@ -277,14 +292,14 @@ export async function assistantConfig(db: Client, tenant: string, withKey = true
   return undefined;
 }
 
-// The saved settings of one provider, for a connection test by an admin.
-export async function savedConfig(db: Client, tenant: string, actor: Actor, provider: unknown, correlation: string) {
+// The saved settings of one provider, for a connection test or a model listing by an admin.
+export async function savedConfig(db: Client, tenant: string, actor: Actor, provider: unknown, correlation: string, action = 'integration.test') {
   await context(db, tenant, actor.id, 'settings');
   const found = await registryProvider(db, provider, 'integration_not_found');
   await scope(db, tenant);
   const { rows: [row] } = await db.query('SELECT provider, model, endpoint, secret FROM dashboard.tenant_integrations WHERE tenant_id=$1 AND provider=$2', [tenant, found.key]);
   if (!row) reject(404, 'integration_not_found');
-  await audit(db, actor.id, tenant, 'integration.test', correlation);
+  await audit(db, actor.id, tenant, action, correlation);
   try {
     return config(tenant, found, row);
   } catch (error) {
@@ -295,14 +310,18 @@ export async function savedConfig(db: Client, tenant: string, actor: Actor, prov
 
 // ---- Assistants ------------------------------------------------------------------------------------------------
 
-// The providers this workspace has saved and the platform still offers, for the assistants' agent form. No keys.
+// The providers this workspace has saved and the platform still offers, for the assistants' agent form and the
+// Command Center's model picker. No keys. `models` is the provider's fixed list (null when it takes any name);
+// `choices` is what a person may pick: that fixed list, or the default model and the further models an admin added.
 export async function savedProviders(db: Client, tenant: string) {
   await scope(db, tenant);
-  const { rows } = await db.query('SELECT provider, model FROM dashboard.tenant_integrations WHERE tenant_id=$1', [tenant]);
+  const { rows } = await db.query('SELECT provider, model, extra_models FROM dashboard.tenant_integrations WHERE tenant_id=$1', [tenant]);
   const registry = await loadProviders(db, true);
   return registry.flatMap((item) => {
     const row = rows.find((entry) => entry.provider === item.key);
-    return row ? [{ provider: item.key, label: item.label, model: row.model as string, models: item.definition.models }] : [];
+    if (!row) return [];
+    const choices = item.definition.models ?? [...new Set([row.model as string, ...(row.extra_models as string[] ?? [])])];
+    return [{ provider: item.key, label: item.label, model: row.model as string, models: item.definition.models, choices }];
   });
 }
 

@@ -51,6 +51,21 @@ campaign documents is not silently cut by Ollama's small default window. The reg
 adapter; editing Ollama's definition changes only the OpenAI-compatible path. Errors map to the same problem kinds
 (`auth`, `model`, `rate`, `unreachable`, `failed`), which is what lets a failed backend hand over to the next model.
 
+## More models per connection
+
+A provider that takes any model name (Ollama, OpenAI-compatible servers, Azure deployments) keeps one **default
+model** and any number of **further models** (up to 100, migration 045 `tenant_integrations.extra_models`). An admin
+adds them in Settings, Integrations, in the provider's drawer under "More models": typed by hand, or, for Ollama,
+picked from **Find models on the server**, which reads the saved server's `GET /api/tags` (a local server's pulled
+models, or what Ollama Cloud offers the key) through `GET /api/tenants/:id/integrations/ollama/models`. That call is
+admin-only (`settings`), audited as `integration.list_models`, runs outside any transaction like the connection test,
+and saves nothing.
+
+The further models are offered wherever a person picks a model: the Command Center's message box (everyone who can
+use the assistant; the server accepts only a saved model, `model_not_available` otherwise) and the assistants' agent
+form (suggestions; any name still works there, as before). Providers with a fixed list, such as Anthropic, keep
+using it and take no further models (`invalid_models`). Saving without `models` keeps the stored list.
+
 ## Versions, rollback, on and off
 
 - Every save is a new version and becomes current. A save names the version it was based on, so two admins

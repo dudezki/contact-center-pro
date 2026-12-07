@@ -29,14 +29,36 @@ export function contextWindow(characters: number) {
   return Math.min(32_768, Math.max(8192, 2 ** Math.ceil(Math.log2(tokens))));
 }
 
-async function chatUrl(config: AssistantConfig) {
+async function chatUrl(config: AssistantConfig, path = '/api/chat') {
   try {
     const base = process.env.OLLAMA_BASE_URL ?? await endpointUrl(config.endpoint);
-    return base.replace(/\/+$/, '') + '/api/chat';
+    return base.replace(/\/+$/, '') + path;
   } catch (error) {
     if (error instanceof HttpError) throw new ProviderError('unreachable');
     throw error;
   }
+}
+
+// The models an Ollama server offers (GET /api/tags): what a local server has pulled, or what Ollama Cloud offers
+// the key. Names only, sorted, at most 500; for an admin to add to the workspace's list in Settings, Integrations.
+export async function listModels(config: AssistantConfig): Promise<string[]> {
+  const url = await chatUrl(config, '/api/tags');
+  let response: Response;
+  try {
+    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15_000),
+      headers: config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {} });
+  } catch {
+    throw new ProviderError('unreachable');
+  }
+  const text = await readCapped(response).catch((error) => { throw error instanceof ProviderError ? error : new ProviderError('unreachable'); });
+  if (response.status === 401 || response.status === 403) throw new ProviderError('auth', response.status);
+  if (!response.ok) throw new ProviderError('failed', response.status);
+  let body: { models?: { name?: unknown; model?: unknown }[] };
+  try { body = JSON.parse(text); } catch { throw new ProviderError('failed'); }
+  const names = (Array.isArray(body.models) ? body.models : [])
+    .map((item) => typeof item?.name === 'string' ? item.name : typeof item?.model === 'string' ? item.model : '')
+    .filter((name) => /^[\w][\w.:/@-]{0,99}$/.test(name));
+  return [...new Set(names)].sort((a, b) => a.localeCompare(b)).slice(0, 500);
 }
 
 type OllamaMessage = { role: string; content: string; images?: string[]; tool_name?: string;

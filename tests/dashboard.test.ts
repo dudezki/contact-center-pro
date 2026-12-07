@@ -1006,6 +1006,28 @@ test('tenant admins choose the assistant provider, and keys stay encrypted and w
   last = (await mockLog()).at(-1)!;
   assert.deepEqual([last.format, last.model, last.keyed], ['openai', 'llama-test', false]);
 
+  // One Ollama connection, many models: the admin lists what the server offers and keeps any number of them; the
+  // message box offers each, and a pick runs on that model. Names are checked; a fixed-list provider takes none.
+  const listed = await call(N + '/integrations/ollama/models', admin);
+  assert.deepEqual(listed.data, { models: ['gpt-oss:120b-cloud', 'llama3.2:latest', 'qwen3:8b'], problem: null });
+  assert.equal((await call(N + '/integrations/ollama/models', manager)).status, 403);
+  assert.equal((await call(N + '/integrations/openai/models', admin)).status, 404);
+  const many = await call(N + '/integrations/ollama', admin, 'PUT', { model: 'llama-test', endpoint: process.env.MOCK_ANTHROPIC_URL, models: ['qwen3:8b', 'gpt-oss:120b-cloud', 'qwen3:8b', 'llama-test'] });
+  assert.equal(many.status, 200, JSON.stringify(many.data));
+  assert.deepEqual(many.data.providers.find((item: { provider: string }) => item.provider === 'ollama').extraModels, ['qwen3:8b', 'gpt-oss:120b-cloud']);
+  assert.equal((await call(N + '/integrations/ollama', admin, 'PUT', { model: 'llama-test', endpoint: process.env.MOCK_ANTHROPIC_URL, models: ['bad name!'] })).data.code, 'invalid_model');
+  assert.equal((await call(N + '/integrations/ollama', admin, 'PUT', { model: 'llama-test', endpoint: process.env.MOCK_ANTHROPIC_URL, models: Array.from({ length: 101 }, (_, i) => 'm' + i) })).data.code, 'invalid_models');
+  assert.equal((await call(N + '/integrations/anthropic', admin, 'PUT', { model: 'claude-opus-5-5', models: ['claude-x'] })).data.code, 'invalid_models');
+  // Saving without `models` keeps the list.
+  const kept = await call(N + '/integrations/ollama', admin, 'PUT', { model: 'llama-test', endpoint: process.env.MOCK_ANTHROPIC_URL });
+  assert.equal(kept.data.providers.find((item: { provider: string }) => item.provider === 'ollama').extraModels.length, 2);
+  const offered = (await call(N + '/assistant', agent)).data.models.filter((item: { provider: string }) => item.provider === 'ollama').map((item: { model: string }) => item.model);
+  assert.deepEqual(offered, ['llama-test', 'qwen3:8b', 'gpt-oss:120b-cloud']);
+  const onExtra = await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Briefing please.' }], model: { provider: 'ollama', model: 'gpt-oss:120b-cloud' } });
+  assert.equal(onExtra.status, 200, JSON.stringify(onExtra.data));
+  assert.equal((await mockLog()).at(-1)!.model, 'gpt-oss:120b-cloud');
+  assert.equal((await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Hi' }], model: { provider: 'ollama', model: 'not-added' } })).data.code, 'model_not_available');
+
   // Removing the active provider falls back to the platform default.
   assert.equal((await call(N + '/integrations/ollama', admin, 'DELETE', {})).data.active, 'platform');
   for (const provider of ['openai', 'google']) assert.equal((await call(N + '/integrations/' + provider, admin, 'DELETE', {})).status, 200);
