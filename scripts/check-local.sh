@@ -35,6 +35,7 @@ psql -X -d contact_center -f db/tests/points_isolation.sql
 psql -X -d contact_center -f db/tests/self_serve_isolation.sql
 psql -X -d contact_center -f db/tests/industries_isolation.sql
 psql -X -d contact_center -f db/tests/companies_isolation.sql
+psql -X -d contact_center -f db/tests/icp_isolation.sql
 PGDATABASE=contact_center node scripts/seed.ts > "$root/credentials.json"
 export TEST_CREDENTIALS="$root/credentials.json"
 # The assistant talks to a local stand-in for the Claude API, never the real one.

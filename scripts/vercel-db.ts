@@ -43,6 +43,9 @@ if (users) {
   // Company names written since migration 043 ran (by code that still wrote people.company) become companies too.
   const { rows: [{ linked }] } = await db.query('SELECT dashboard.companies_from_contacts() AS linked');
   if (linked) console.log(`vercel-db: linked ${linked} contacts to companies.`);
+  // Company details and ideal customer profiles for the demo companies (migration 045); fills only what is empty.
+  const icp = await (await import('./seed-icp.ts')).seedIcp(db);
+  if (icp) console.log(`vercel-db: filled ${icp} demo company details and ideal customer profiles.`);
 }
 await db.end();
 if (users === 0) {

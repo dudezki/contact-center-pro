@@ -8,6 +8,16 @@ Each campaign page has a **Setup** tab (Overview · Setup · Contacts · Team) t
 | AI persona | Name, tone (professional, friendly, consultative, direct, empathetic), language, instructions, guardrails, when to hand off to a human. Shown only when the campaign uses AI or blended agents; saved values are kept if the mode changes later |
 | Ideal customer profile | Industries, regions and job titles (up to 20 each), company size bands, pain points, value proposition, disqualifiers |
 
+**Find matches** (outbound campaigns, for the people who may change the setup): the Ideal customer profile section
+opens a drawer of the companies already in the workspace's CRM that fit the **saved** profile, scored as in
+docs/24-companies.md (Ideal customers), partial fit or better, best first, up to 50. The profile describes the customers
+of the client the campaign works for, so the section names that client (Knowledge → Company name) when it is set. Each
+company lists the contacts who could join: not marked do not call and not on the campaign yet, those whose job title
+matches the profile first and ticked (**Role match**). **Add** posts the ticked people to the campaign's contacts
+(`POST campaigns/:id/contacts`, which checks them again). Route: `GET /api/tenants/:tenant/campaigns/:id/matches`
+(`campaign_manage` and the campaign's ownership check; 409 `inbound_has_no_contacts` for inbound). The workspace's own
+profiles live on the Companies page instead.
+
 ## Creating a campaign: channels
 
 Campaigns has two lists (docs/08-call-center-modules.md, "Campaigns"), and each starts a campaign of its own

@@ -1867,6 +1867,134 @@ li.tl-call .tl-mark, li.tl-conversation .tl-mark { background: var(--sunk); }
 .record-rail .rail-pick > .small { flex: none; }
 .has-rail .company-feed-note { margin: 0; padding: 16px 24px; font-size: 13px; line-height: 20px; color: var(--muted); }
 
+/* Companies list (web/Companies.vue): a square logo, the name with its website under it, and the web pages pulled to
+   the right of the same cell. Fit (server/icp.ts) is a pill whose colour is the band: green for strong, amber for
+   partial, grey for off profile, and a dashed outline when there is too little data to score. */
+.company-logo { border-radius: var(--radius); }
+.company-cell { gap: 11px; }
+.company-name { color: var(--ink); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.company-name:hover { text-decoration: underline; text-underline-offset: 2px; }
+.company-site { width: fit-content; max-width: 100%; overflow: hidden; color: var(--muted); font-size: 12px; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.company-site:hover, .company-site:focus-visible { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.company-links { display: inline-flex; flex: none; gap: 2px; margin-left: auto; }
+.company-link { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--muted); }
+.company-link .icon { width: 15px; height: 15px; }
+.company-link:hover, .company-link:focus-visible { background: var(--hover); color: var(--ink); }
+.company-link::after { content: attr(data-tip); position: absolute; z-index: 5; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); padding: 4px 8px;
+  border-radius: 5px; background: var(--ink); color: var(--on-ink); font-size: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .12s; }
+.company-link:hover::after, .company-link:focus-visible::after { opacity: 1; }
+.company-facts { display: grid; gap: 2px; min-width: 0; }
+.company-facts .meta { flex-wrap: wrap; gap: 2px 8px; }
+.company-table .person-cell { min-width: 260px; }
+.fit-pill { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 2px 9px 2px 3px; border: 1px solid transparent; border-radius: 999px;
+  font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--slate-soft); color: var(--ink-2); }
+.fit-pill b { min-width: 24px; padding: 1px 5px; border-radius: 999px; background: var(--surface); font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
+.fit-pill.band-strong { background: var(--pine-soft); color: var(--pine); }
+.fit-pill.band-strong b { background: var(--check); color: var(--on-check); }
+.fit-pill.band-partial { background: var(--amber-soft); color: var(--amber-ink); }
+.fit-pill.band-off { color: var(--muted); }
+.fit-pill.band-unknown { padding-left: 9px; border: 1px dashed var(--line-strong); background: transparent; color: var(--muted); }
+.fit-pill[data-tip]:not([data-tip=""])::after { content: attr(data-tip); position: absolute; z-index: 5; top: calc(100% + 6px); left: 0; width: max-content; max-width: 280px;
+  padding: 6px 9px; border-radius: 6px; background: var(--ink); color: var(--on-ink); font-size: 12px; font-weight: 500; line-height: 18px; white-space: pre-line;
+  pointer-events: none; opacity: 0; transition: opacity .12s; }
+.fit-pill:hover::after, .fit-pill:focus-visible::after { opacity: 1; }
+.fit-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); }
+.fit-dot.band-strong { background: var(--check); }
+.fit-dot.band-partial { background: var(--amber); }
+.fit-dot.band-unknown { border: 1px dashed var(--muted); background: transparent; }
+.list-bar-hint .icon { width: 14px; height: 14px; vertical-align: -2px; }
+
+/* Company page fit card and head: the best profile's factors as a checklist (green tick, grey cross, dashed dash for
+   unknown); the company's web pages sit under its name and subtitle. */
+.record-name .company-links { display: flex; margin: 6px 0 0 -6px; }
+.fit-best { display: grid; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.fit-best-head { display: flex; align-items: center; gap: 10px; margin: 0; }
+.fit-target { display: grid; min-width: 0; font-size: 13px; font-weight: 600; }
+.fit-target .meta { font-weight: 400; }
+.fit-factors { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; line-height: 18px; }
+.fit-factors li { display: flex; align-items: flex-start; gap: 8px; color: var(--ink-2); }
+.fit-mark { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--slate-soft); color: var(--muted); }
+.fit-mark .icon { width: 11px; height: 11px; stroke-width: 2.4; }
+.fit-factors .is-match .fit-mark { background: var(--check); color: var(--on-check); }
+.fit-factors .is-unknown .fit-mark { border: 1px dashed var(--line-strong); background: transparent; }
+.fit-factors .is-unknown { color: var(--muted); }
+.record-rail .fit-pill { flex: none; }
+
+/* Contact page talking points (server/icp.ts talkingPoints): where they come from, the fit, then short sections. */
+.talk-body { display: grid; gap: 10px; padding: 12px 16px 14px; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 18px; }
+.talk-body p { margin: 0; }
+.talk-source { color: var(--muted); }
+.talk-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.talk-body h4 { margin: 0 0 2px; font-size: 12px; font-weight: 650; color: var(--ink-2); }
+.talk-body section p { white-space: pre-line; }
+.talk-objections { display: grid; gap: 6px; margin: 0; }
+.talk-objections dt { font-style: italic; color: var(--ink-2); }
+.talk-objections dd { margin: 0; color: var(--muted); }
+
+/* Campaign setup Find matches (web/CampaignMatches.vue): a company per block with its fit, its contacts as pick cards. */
+.cs-head-action { display: grid; align-content: start; justify-items: start; gap: 10px; }
+.cs-head-action .ghost { flex: none; }
+.cs-head-action .ghost .icon { width: 14px; height: 14px; margin-right: 5px; vertical-align: -2px; }
+.match-intro { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 20px; }
+.match-list { display: grid; gap: 16px; margin: 0; padding: 0; list-style: none; }
+.match-company { display: grid; gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.match-company:last-child { border-bottom: 0; }
+.match-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.match-name { display: grid; gap: 2px; min-width: 0; }
+.match-name > a { color: var(--ink); font-weight: 650; text-decoration: none; }
+.match-name > a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.match-name .meta { flex-wrap: wrap; gap: 2px 8px; }
+.match-people { display: grid; gap: 8px; }
+.match-all { justify-self: start; font-size: 12px; }
+.pick-card.match-person { padding: 10px 12px; border-radius: 10px; }
+.match-person .pick-body { display: grid; gap: 2px; min-width: 0; }
+.match-person .meta { flex-wrap: wrap; }
+.match-role { color: var(--pine); font-weight: 600; }
+.match-none { margin: 0; color: var(--muted); font-size: 12.5px; }
+.match-head .fit-pill[data-tip]::after { left: auto; right: 0; }
+
+/* Ideal customers (web/IdealCustomers.vue): one card per profile, criteria as tags, then how to talk to them. */
+.icp-head { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+.icp-head .primary .icon, .icp-empty .primary .icon { width: 15px; height: 15px; margin-right: 4px; vertical-align: -3px; }
+.icp-list { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.icp-card { display: grid; gap: 14px; padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.icp-card-head { display: flex; align-items: flex-start; gap: 12px; }
+.icp-mark { display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: var(--radius); background: var(--pine-soft); color: var(--pine); }
+.icp-title { flex: 1; min-width: 0; }
+.icp-title h2 { margin: 0; font-size: 15px; line-height: 22px; }
+.icp-title p { margin: 2px 0 0; color: var(--muted); font-size: 13px; line-height: 19px; }
+.icp-counts { display: flex; gap: 6px; margin: 0; }
+.icp-card-head .ghost .icon { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
+.icp-criteria { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.icp-criteria dt { margin-bottom: 5px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.icp-criteria dd { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+.icp-talk { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; padding-top: 14px; border-top: 1px solid var(--line); }
+.icp-talk h3 { margin: 0 0 3px; font-size: 12.5px; color: var(--ink-2); }
+.icp-talk p { margin: 0; font-size: 13px; line-height: 20px; white-space: pre-line; }
+.icp-empty { display: grid; justify-items: center; gap: 10px; max-width: 480px; margin: 32px auto; text-align: center; }
+.icp-empty p { margin: 0; line-height: 21px; }
+.icp-fieldset { display: grid; gap: 12px; margin: 0; padding: 0; border: 0; }
+.icp-fieldset legend { margin-bottom: 10px; padding: 0; font-size: 12px; font-weight: 650; letter-spacing: .02em; color: var(--muted); text-transform: uppercase; }
+.icp-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -4px 0 0; }
+.icp-sizes { display: grid; gap: 6px; }
+.icp-sizes .cs-chips { padding-top: 0; }
+.icp-sizes .field-label { font-size: 13px; font-weight: 600; }
+.icp-delete { margin-right: auto; }
+@media (max-width: 900px) {
+  .icp-criteria { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .icp-talk { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .icp-card-head { flex-wrap: wrap; }
+  .icp-counts { order: 3; width: 100%; padding-left: 48px; }
+  .company-table .person-cell { min-width: 0; }
+  /* On a phone the name needs the row's width; the web pages stay on the company page. */
+  .company-table .company-links { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .company-link::after, .fit-pill::after { transition: none; }
+}
+
 /* Row cards (web/cards.ts): on phones each table row becomes a card, so no table scrolls sideways. The first
    cell is the card's title, the quick view and quick edit buttons sit at its top right, a checkbox at its top
    left, and every other cell shows its column name above the value, two to a line. */

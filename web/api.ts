@@ -231,16 +231,39 @@ export type ContactProfile = {
   lists: { id: string; name: string }[];
   canNote: boolean;
   activity: ContactActivity[];
+  talk: TalkingPoints | null;
 };
 // Companies (server/companies.ts, docs/24-companies.md).
-export type CompanyRow = { id: string; slug: string; name: string; industry: string | null; companySize: string | null; website: string | null;
-  location: string | null; createdAt: string; contacts: number; openLeads: number };
-export type CompanyList = { canManage: boolean; industries: string[]; companies: CompanyRow[] };
-export type CompanyField = 'name' | 'industry' | 'company_size' | 'website' | 'linkedin_url' | 'location';
+// Ideal-customer fit (server/icp.ts): a company scored 0 to 100 against a workspace profile or a campaign's profile.
+export type FitBand = 'strong' | 'partial' | 'off' | 'unknown';
+export type FitFactor = { key: 'industry' | 'size' | 'region' | 'title'; status: 'match' | 'miss' | 'unknown'; value: string | null };
+export type Fit = { score: number | null; band: FitBand; factors: FitFactor[] };
+export type FitTarget = { key: string; kind: 'workspace' | 'campaign'; label: string; client: string | null };
+export type CompanyWeb = { website: string | null; linkedinUrl: string | null; facebookUrl: string | null; instagramUrl: string | null;
+  youtubeUrl: string | null; xUrl: string | null };
+export type CompanyRow = CompanyWeb & { id: string; slug: string; name: string; industry: string | null; companySize: string | null;
+  location: string | null; enrichedAt: string | null; createdAt: string; contacts: number; openLeads: number; fit: Fit | null };
+export type CompanyList = { canManage: boolean; industries: string[]; fitTargets: FitTarget[]; fitFor: string | null; companies: CompanyRow[] };
+export type CompanyField = 'name' | 'industry' | 'company_size' | 'website' | 'linkedin_url' | 'location' | 'facebook_url' | 'instagram_url' | 'youtube_url' | 'x_url';
+// A workspace's own ideal customer profile (docs/24-companies.md, "Ideal customers").
+export type IcpProfile = { id: string; name: string; description: string; industries: string[]; companySizes: string[]; regions: string[];
+  jobTitles: string[]; painPoints: string; valueProposition: string; talkTrack: string; disqualifiers: string; updatedAt: string;
+  strong: number; partial: number };
+export type IcpList = { canManage: boolean; sizes: string[]; profiles: IcpProfile[] };
+// How to talk to a contact: from their campaign's profile, else the workspace profile their company fits best.
+export type TalkingPoints = { source: 'campaign' | 'workspace'; name: string; slug: string | null; client: string | null; company: string | null;
+  role: string | null; fit: Fit | null; painPoints: string; valueProposition: string; talkTrack: string; disqualifiers: string;
+  objections: { objection: string; response: string }[] };
+// A campaign's matches among the workspace's companies (GET campaigns/:id/matches).
+export type CampaignMatches = { client: string | null; hasProfile: boolean;
+  companies: (Fit & { id: string; slug: string; name: string; industry: string | null; companySize: string | null; location: string | null;
+    people: { id: string; slug: string; name: string; title: string | null; match: boolean }[] })[] };
 export type CompanyProfile = {
   canManage: boolean; canCampaign: boolean; industries: string[];
-  company: { id: string; slug: string; name: string; industry: string | null; companySize: string | null; website: string | null; linkedinUrl: string | null;
+  company: CompanyWeb & { id: string; slug: string; name: string; industry: string | null; companySize: string | null;
     location: string | null; createdBy: string | null; createdAt: string; updatedAt: string };
+  // Every workspace profile and live campaign profile this company was scored against, best first.
+  fits: (FitTarget & Fit)[];
   contacts: { id: string; slug: string; name: string; title: string | null; email: string | null; doNotCall: boolean; primary: boolean; leadStatus: LeadStatus | null }[];
   leads: { id: string; slug: string; status: LeadStatus; source: string; name: string; owner: string | null; createdAt: string; updatedAt: string }[];
   campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; campaignStatus: Campaign['status']; people: number; reached: number; updatedAt: string }[];
@@ -398,6 +421,15 @@ const messages: Record<string,string> = {
   company_exists: 'This workspace already has a company with that name.',
   invalid_company_linkedin: 'Enter a LinkedIn company page, like https://www.linkedin.com/company/name.',
   invalid_company_size: 'Choose a company size.',
+  invalid_company_facebook: 'Enter a Facebook page, like https://www.facebook.com/name.',
+  invalid_company_instagram: 'Enter an Instagram profile, like https://www.instagram.com/name.',
+  invalid_company_youtube: 'Enter a YouTube channel, like https://www.youtube.com/@name.',
+  invalid_company_x: 'Enter an X profile, like https://x.com/name.',
+  invalid_icp_name: 'Name the profile in up to 80 characters.',
+  invalid_icp: 'Check the profile: up to 20 items in each list, 60 characters each, and the text fields within their limits.',
+  invalid_icp_size: 'Choose company sizes from the list.',
+  icp_exists: 'This workspace already has a profile with that name.',
+  icp_not_found: 'That profile no longer exists.',
   invalid_location: 'Enter a location of up to 120 characters.',
   invalid_company_link: 'Choose whether this is the contact’s primary company.',
   company_not_found: 'That company no longer exists.',

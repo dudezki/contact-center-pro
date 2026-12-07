@@ -6,6 +6,7 @@
 // against PATCH /companies/:id), link and unlink contacts, add the contacts to an outbound campaign they run or save
 // them as a prospect list, and enrich them. The server checks every one of those again.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import CompanyLinks from './CompanyLinks.vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import ProfileState from './ProfileState.vue';
@@ -15,6 +16,7 @@ import type { QuickTarget } from './QuickDetails.vue';
 import { api, ApiError, type CampaignBoard, type CompanyProfile, type ContactActivity } from './api';
 import { ago, campaignLabels, leadLabels, leadSources, stamp } from './labels';
 import { initials as nameInitials } from './chat';
+import { bandLabel, factorText } from './fit';
 import { toast } from './toasts';
 
 const props = defineProps<{ tenant: string; slug: string }>();
@@ -55,7 +57,12 @@ const linkFields = computed<FieldDef[]>(() => {
       href: company.website ?? undefined, display: company.website?.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '') ?? empty.value },
     { field: 'linkedin_url', key: 'linkedinUrl', label: 'LinkedIn', raw: company.linkedinUrl, input: 'url', max: 200, clearable: true,
       placeholder: 'https://www.linkedin.com/company/name', href: company.linkedinUrl ?? undefined,
-      display: company.linkedinUrl?.replace(/^https:\/\/(www\.)?linkedin\.com/, '') ?? empty.value }
+      display: company.linkedinUrl?.replace(/^https:\/\/(www\.)?linkedin\.com/, '') ?? empty.value },
+    // The other web pages show as the handle after the site's address; the server checks each address's shape.
+    ...([['facebook_url', 'facebookUrl', 'Facebook', 'https://www.facebook.com/name'], ['instagram_url', 'instagramUrl', 'Instagram', 'https://www.instagram.com/name'],
+      ['youtube_url', 'youtubeUrl', 'YouTube', 'https://www.youtube.com/@name'], ['x_url', 'xUrl', 'X', 'https://x.com/name']] as const)
+      .map(([field, key, label, placeholder]): FieldDef => ({ field, key, label, raw: company[key], input: 'url', max: 200, clearable: true, placeholder,
+        href: company[key] ?? undefined, display: company[key]?.replace(/^https:\/\/(www\.)?[^/]+/, '') ?? empty.value }))
   ];
 });
 const aboutFields = computed<FieldDef[]>(() => {
@@ -89,6 +96,9 @@ const campaignOptions = computed<SelectOption[]>(() => campaigns.value.filter((i
 const callable = computed(() => (data.value?.contacts ?? []).filter((item) => !item.doNotCall));
 const openLeads = computed(() => (data.value?.contacts ?? []).filter((item) => item.leadStatus).length);
 const initials = computed(() => nameInitials(data.value?.company.name ?? ''));
+// Fit: the best-scoring profile shows its factors; the rest are one line each. Unscored ones come last (server order).
+const bestFit = computed(() => data.value?.fits.find((item) => item.score !== null) ?? null);
+const factorMark = { match: 'check', miss: 'close', unknown: 'minus' } as const;
 
 function icon(item: ContactActivity) {
   if (item.kind === 'call') return item.call?.direction === 'outbound' ? 'outbound' : 'inbound';
@@ -170,6 +180,7 @@ onBeforeUnmount(() => controller.abort());
             <div>
               <h1>{{ data?.company.name ?? 'Company' }}</h1>
               <p v-if="data" class="subtitle">{{ [data.company.industry, data.company.location].filter(Boolean).join(' · ') || `${data.contacts.length} ${data.contacts.length === 1 ? 'contact' : 'contacts'}` }}</p>
+              <CompanyLinks v-if="data" :company="data.company" :name="data.company.name" />
             </div>
           </div>
           <dl v-if="data" class="record-basics company-basics">
@@ -222,6 +233,30 @@ onBeforeUnmount(() => controller.abort());
     </div>
 
     <aside v-if="data" class="record-rail" aria-label="Related records" tabindex="0">
+      <h2 v-if="data.fits.length" class="rail-label">Fit</h2>
+      <section v-if="data.fits.length" class="rail-card" aria-labelledby="company-fit">
+        <header class="rail-card-head">
+          <span class="rail-icon tone-pine" aria-hidden="true"><Icon name="target" /></span>
+          <h3 id="company-fit">Ideal-customer fit</h3>
+        </header>
+        <div v-if="bestFit" class="fit-best">
+          <p class="fit-best-head"><span class="fit-pill" :class="'band-' + bestFit.band"><b>{{ bestFit.score }}</b>{{ bandLabel[bestFit.band] }}</span>
+            <span class="fit-target">{{ bestFit.label }}<span class="meta">{{ bestFit.kind === 'campaign' ? 'Campaign' + (bestFit.client ? ' · ' + bestFit.client : '') : 'Workspace profile' }}</span></span></p>
+          <ul class="fit-factors">
+            <li v-for="factor in bestFit.factors" :key="factor.key" :class="'is-' + factor.status">
+              <span class="fit-mark" aria-hidden="true"><Icon :name="factorMark[factor.status]" /></span>
+              <span><span class="sr-only">{{ factor.status === 'match' ? 'Matches' : factor.status === 'miss' ? 'Does not match' : 'Unknown' }}: </span>{{ factorText(factor) }}</span>
+            </li>
+          </ul>
+        </div>
+        <ul class="rail-rows">
+          <li v-for="item in data.fits.filter((fit) => fit !== bestFit)" :key="item.key">
+            <div><strong :title="item.label">{{ item.label }}</strong><span class="meta"><span>{{ item.kind === 'campaign' ? 'Campaign' + (item.client ? ' · ' + item.client : '') : 'Workspace profile' }}</span></span></div>
+            <span class="fit-pill" :class="'band-' + item.band"><b v-if="item.score !== null">{{ item.score }}</b>{{ bandLabel[item.band] }}</span>
+          </li>
+        </ul>
+        <footer v-if="!bestFit" class="rail-card-foot"><span>Add industry, size or location to score this company.</span></footer>
+      </section>
       <h2 class="rail-label">Related</h2>
       <section class="rail-card" aria-labelledby="related-contacts">
         <header class="rail-card-head">
