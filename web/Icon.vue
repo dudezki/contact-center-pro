@@ -81,7 +81,15 @@ const paths: Record<string, string> = {
   play: 'M7.5 5v14l11-7z',
   copy: 'M9 9h10.5v10.5H9zM15 9V4.5H4.5V15H9',
   archive: 'M4 5h16v4H4zM5.5 9v10h13V9M10 13h4',
-  stop: 'M6.5 6.5h11v11h-11z'
+  stop: 'M6.5 6.5h11v11h-11z',
+  // A company's web presence (web/Companies.vue, web/CompanyPage.vue): simple outlines, not the brands' own artwork.
+  globe: 'M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM3.5 12h17M12 3.5c2.5 2.3 3.5 5.2 3.5 8.5s-1 6.2-3.5 8.5c-2.5-2.3-3.5-5.2-3.5-8.5s1-6.2 3.5-8.5z',
+  linkedin: 'M4.5 4.5h15v15h-15zM8.5 10.5V16M8.5 7.75v.01M12 16v-5.5M12 13a2.25 2.25 0 0 1 4.5 0v3',
+  facebook: 'M4.5 4.5h15v15h-15zM15.5 8H14a2 2 0 0 0-2 2v9.5M9.5 12.5h5',
+  instagram: 'M8 4.5h8a3.5 3.5 0 0 1 3.5 3.5v8a3.5 3.5 0 0 1-3.5 3.5H8A3.5 3.5 0 0 1 4.5 16V8A3.5 3.5 0 0 1 8 4.5zM12 15.25a3.25 3.25 0 1 0 0-6.5 3.25 3.25 0 0 0 0 6.5zM16.5 7.5v.01',
+  youtube: 'M5.5 6.5h13a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM10.5 9.5v5l4-2.5z',
+  x: 'M4.5 4.5h4l11 15h-4zM19 4.5l-5.8 6.4M10.8 13.1 5 19.5',
+  target: 'M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 16.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM12 12v.01'
 };
 </script>
 

@@ -16,6 +16,7 @@ import { background, channels, realtimeAccess, realtimeEnabled, revokeTokens } f
 import { addCampaignContacts, archiveCampaign, assignCampaign, campaignDetail, campaigns, createCampaign, createTeam, duplicateCampaign, saveCampaignSetup, updateCampaign } from './campaigns.ts';
 import { createIndustry } from './industries.ts';
 import { companies, companyHistory, createCompany, linkContact, unlinkContact, updateCompany } from './companies.ts';
+import { campaignMatches, createIcpProfile, deleteIcpProfile, icpProfiles, updateIcpProfile } from './icp.ts';
 import { contactHistory, contacts, createContact, createLead, createList, generateLeads, leads, prospecting, updateContact, updateLead } from './crm.ts';
 import { simulateCalls } from './simulator.ts';
 import { ask, assistantStatus, deleteChat, listChats, readChat, tools as dataTools } from './assistant.ts';
@@ -491,7 +492,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (method === 'GET' && kind) return ratingFor(db, uuid(id), actor, kind, uuid(target));
     }
 
-    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|barge-audio|leads|team|contacts|notes|history|setup|test-call|voice-agent|typing|duplicate|archive))?$/.exec(path);
+    const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|barge-audio|leads|team|contacts|notes|history|setup|test-call|voice-agent|typing|duplicate|archive|matches))?$/.exec(path);
     if (workspace) {
       const [, id, module, child, suffix] = workspace;
       const tenant = uuid(id);
@@ -539,7 +540,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'contacts' && child && suffix === 'history' && method === 'GET') return contactHistory(db, tenant, actor, uuid(child));
       if (module === 'industries' && !child && !suffix && method === 'POST') return createIndustry(db, tenant, actor, body, correlation);
       if (module === 'companies' && !suffix) {
-        if (method === 'GET' && !child) return companies(db, tenant, actor);
+        if (method === 'GET' && !child) return companies(db, tenant, actor, new URL(req.url ?? '/', origin).searchParams.get('fit'));
         if (method === 'GET' && child) return companyProfile(db, tenant, actor, slug(child));
         if (method === 'POST' && !child) return createCompany(db, tenant, actor, body, correlation);
         if (method === 'PATCH' && child) return updateCompany(db, tenant, actor, uuid(child), body, correlation);
@@ -547,6 +548,12 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'companies' && child && suffix === 'history' && method === 'GET') return companyHistory(db, tenant, actor, uuid(child));
       if (module === 'companies' && child && suffix === 'contacts' && method === 'POST') return linkContact(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'companies' && child && suffix === 'contacts' && method === 'DELETE') return unlinkContact(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'icp-profiles' && !suffix) {
+        if (method === 'GET' && !child) return icpProfiles(db, tenant, actor);
+        if (method === 'POST' && !child) return createIcpProfile(db, tenant, actor, body, correlation);
+        if (method === 'PUT' && child) return updateIcpProfile(db, tenant, actor, uuid(child), body, correlation);
+        if (method === 'DELETE' && child) return deleteIcpProfile(db, tenant, actor, uuid(child), correlation);
+      }
       if (module === 'prospecting') {
         if (method === 'GET' && !child && !suffix) return prospecting(db, tenant, actor);
         if (method === 'GET' && child && !suffix) return listDetail(db, tenant, actor, uuid(child));
@@ -563,6 +570,7 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (module === 'campaigns' && child && suffix === 'setup' && method === 'PUT') return saveCampaignSetup(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'voice-agent' && method === 'PUT') return setCampaignVoiceAgent(db, tenant, actor, uuid(child), body, correlation);
       if (module === 'campaigns' && child && suffix === 'contacts' && method === 'POST') return addCampaignContacts(db, tenant, actor, uuid(child), body, correlation);
+      if (module === 'campaigns' && child && suffix === 'matches' && method === 'GET') return campaignMatches(db, tenant, actor, uuid(child));
       if (module === 'campaigns' && child && suffix === 'duplicate' && method === 'POST') return duplicateCampaign(db, tenant, actor, uuid(child), correlation);
       if (module === 'campaigns' && child && suffix === 'archive' && method === 'POST') return archiveCampaign(db, tenant, actor, uuid(child), correlation);
       if (module === 'teams' && method === 'POST' && !child) return createTeam(db, tenant, actor, body, correlation);

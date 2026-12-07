@@ -18,6 +18,7 @@ import ContactField, { type FieldDef } from './ContactField.vue';
 import type { QuickTarget } from './QuickDetails.vue';
 import { api, ApiError, type ContactActivity, type ContactField as FieldKey, type ContactProfile } from './api';
 import { ago, campaignLabels, enrichmentLabels, leadLabels, leadSources, openLeadStatuses, segmentLabels, stamp } from './labels';
+import { bandLabel } from './fit';
 import { toast } from './toasts';
 
 const props = defineProps<{ tenant: string; slug: string }>();
@@ -34,6 +35,7 @@ let controller = new AbortController();
 
 const base = () => `/api/tenants/${props.tenant}`;
 const page = (section: string, slug = '') => `/workspaces/${props.tenant}/${section}${slug ? '/' + slug : ''}`;
+const firstName = computed(() => data.value?.person.name.split(' ')[0] ?? '');
 const contactStatus: Record<string, string> = { pending: 'To dial', dialing: 'Dialing', connected: 'Reached', no_answer: 'No answer', skipped: 'Do not call' };
 const sourceLabels: Record<string, string> = { manual: 'Added by hand', import: 'Import', inbound_call: 'Inbound call', referral: 'Referral' };
 const callStatus: Record<string, string> = { queued: 'Waiting', ringing: 'Ringing', active: 'Live', hold: 'On hold', wrap_up: 'Wrap-up', ended: 'Ended', abandoned: 'Abandoned' };
@@ -296,6 +298,31 @@ onBeforeUnmount(() => controller.abort());
     </div>
 
     <aside v-if="data" class="record-rail" aria-label="Related records and integrations" tabindex="0">
+      <template v-if="data.talk">
+        <h2 class="rail-label">Talk</h2>
+        <section class="rail-card talk-card" aria-labelledby="talk-points">
+          <header class="rail-card-head">
+            <span class="rail-icon tone-pine" aria-hidden="true"><Icon name="target" /></span>
+            <h3 id="talk-points">How to talk to {{ firstName }}</h3>
+          </header>
+          <div class="talk-body">
+            <p class="talk-source">
+              <template v-if="data.talk.source === 'campaign'">From campaign <a v-if="data.talk.slug" :href="page('campaigns', data.talk.slug)" @click.prevent="emit('navigate', page('campaigns', data.talk.slug!))">{{ data.talk.name }}</a><template v-if="data.talk.client">, for {{ data.talk.client }}’s customers</template></template>
+              <template v-else>{{ data.talk.company }} fits <a :href="page('companies') + '?view=ideal-customers'" @click.prevent="emit('navigate', page('companies') + '?view=ideal-customers')">{{ data.talk.name }}</a></template>
+            </p>
+            <p v-if="data.talk.fit || data.talk.role" class="talk-tags">
+              <span v-if="data.talk.fit" class="fit-pill" :class="'band-' + data.talk.fit.band"><b v-if="data.talk.fit.score !== null">{{ data.talk.fit.score }}</b>{{ bandLabel[data.talk.fit.band] }}</span>
+              <span v-if="data.talk.role" class="rail-chip" :title="`Their title matches “${data.talk.role}”, a role this profile reaches`">Decision role</span>
+            </p>
+            <section v-if="data.talk.painPoints"><h4>Their pains</h4><p>{{ data.talk.painPoints }}</p></section>
+            <section v-if="data.talk.valueProposition"><h4>What we offer</h4><p>{{ data.talk.valueProposition }}</p></section>
+            <section v-if="data.talk.talkTrack"><h4>How to open</h4><p>{{ data.talk.talkTrack }}</p></section>
+            <section v-if="data.talk.objections.length"><h4>If they say</h4>
+              <dl class="talk-objections"><div v-for="pair in data.talk.objections" :key="pair.objection"><dt>“{{ pair.objection }}”</dt><dd>{{ pair.response }}</dd></div></dl></section>
+            <section v-if="data.talk.disqualifiers"><h4>Not a fit when</h4><p>{{ data.talk.disqualifiers }}</p></section>
+          </div>
+        </section>
+      </template>
       <h2 class="rail-label">Related</h2>
       <section class="rail-card" aria-labelledby="related-companies">
         <header class="rail-card-head">

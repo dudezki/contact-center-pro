@@ -10,6 +10,7 @@ import QuickView from './QuickView.vue';
 import TagInput from './TagInput.vue';
 import UiSelect from './UiSelect.vue';
 import CampaignVoiceAgent from './CampaignVoice.vue';
+import CampaignMatches from './CampaignMatches.vue';
 import { api, ApiError, speakingAgent, type Campaign, type CampaignSetup, type CampaignVoice, type KnowledgeDocument } from './api';
 import { toast } from './toasts';
 import { confirmAction } from './confirm';
@@ -49,6 +50,14 @@ const groups: { key: Group; title: string; icon: string; blurb: string }[] = [
   { key: 'documents', title: 'Documents', icon: 'attach', blurb: 'PDF, TXT, MD or CSV files about the account.' },
 ];
 const open = ref<Group | null>(null);
+// Find matches: companies already in the CRM that fit the saved profile (web/CampaignMatches.vue). Outbound only,
+// since inbound campaigns have no contact list.
+const matching = ref(false);
+const matchOpener = ref<HTMLElement | null>(null);
+watch(matching, (value) => emit('drawer', value));
+function openMatches(event: Event) { matchOpener.value = event.currentTarget as HTMLElement; matching.value = true; }
+function closeMatches() { matching.value = false; requestAnimationFrame(() => matchOpener.value?.focus({ preventScroll: true })); }
+const savedProfile = computed(() => !!(props.setup.industries.length || props.setup.companySizes.length || props.setup.regions.length || props.setup.jobTitles.length));
 const opener = ref<HTMLElement | null>(null);
 watch(open, (value, previous) => { if (!!value !== !!previous) emit('drawer', !!value); });
 function openGroup(group: Group, event: Event) {
@@ -203,7 +212,9 @@ function discard() { form.value = copy(props.setup); }
     </section>
 
     <section class="cs-section" aria-labelledby="setup-icp">
-      <header class="cs-head"><h2 id="setup-icp">Ideal customer profile</h2><p>Who this campaign is for.</p></header>
+      <header class="cs-head cs-head-action"><div><h2 id="setup-icp">Ideal customer profile</h2>
+        <p>{{ form.knowledge.companyName.trim() ? `The customers ${form.knowledge.companyName.trim()} wants: who this campaign calls.` : 'Who this campaign is for.' }}</p></div>
+        <button v-if="direction === 'outbound'" class="ghost small" type="button" :disabled="!savedProfile" :title="savedProfile ? undefined : 'Save a profile first'" @click="openMatches"><Icon name="target" />Find matches</button></header>
       <div class="cs-fields">
         <label class="cs-third">Industries<TagInput v-model="form.industries" label="Industries" placeholder="Healthcare, Retail…" /></label>
         <label class="cs-third">Regions<TagInput v-model="form.regions" label="Regions" placeholder="North America…" /></label>
@@ -220,6 +231,13 @@ function discard() { form.value = copy(props.setup); }
       </div>
     </section>
 
+    <Teleport to="body">
+      <Transition name="slide">
+        <div v-if="matching" class="panel-layer">
+          <CampaignMatches :tenant="tenant" :campaign="campaign" :campaign-name="campaignName" @close="closeMatches" @navigate="(url) => { matching = false; emit('navigate', url); }" />
+        </div>
+      </Transition>
+    </Teleport>
     <Teleport to="body">
       <Transition name="slide">
         <div v-if="open" class="panel-layer">

@@ -3,6 +3,7 @@
 // Each handler authorizes like the list it opens from: policy.context checks role, plan and membership first,
 // then tenant rows are read under the tenant-scoped role, so row-level security bounds every query.
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
+import { companyFits, talkingPoints } from './icp.ts';
 import { crmRoles, maskSql } from './crm.ts';
 import { context } from './policy.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
@@ -61,6 +62,8 @@ export async function contactProfile(db: Client, tenant: string, actor: Actor, s
     companies,
     companyOptions: companyNames,
     person: { ...rest, owner: nameOf(members, ownerId) },
+    // How to talk to them: from the campaign they are in, or the workspace profile their company fits (server/icp.ts).
+    talk: await talkingPoints(db, tenant, person),
     enrichment: enrichment.map(({ byId, ...row }) => ({ ...row, by: nameOf(members, byId) })),
     leads: leads.map(({ ownerId: owner, ...row }) => ({ ...row, owner: nameOf(members, owner) })),
     campaigns: can('campaigns') ? campaigns : [],
@@ -82,6 +85,7 @@ export async function companyProfile(db: Client, tenant: string, actor: Actor, s
   const can = (permission: string) => workspace.permissions.includes(permission as never);
   await enterTenant(db, tenant);
   const { rows: [company] } = await db.query(`SELECT id, slug, name, industry, company_size AS "companySize", website, linkedin_url AS "linkedinUrl",
+      facebook_url AS "facebookUrl", instagram_url AS "instagramUrl", youtube_url AS "youtubeUrl", x_url AS "xUrl",
       location, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"
     FROM dashboard.companies WHERE tenant_id = $1 AND slug = $2`, [tenant, slug]);
   if (!company) reject(404, 'company_not_found');
@@ -115,6 +119,8 @@ export async function companyProfile(db: Client, tenant: string, actor: Actor, s
     canCampaign: can('campaign_manage'),
     industries: manage ? await industryNames(db, tenant) : [],
     company: { ...rest, createdBy: nameOf(members, createdBy) },
+    // How well the company fits each workspace profile and live campaign's ideal customer profile, best first.
+    fits: await companyFits(db, tenant, company.id),
     contacts,
     leads: leads.map(({ ownerId, ...row }) => ({ ...row, owner: nameOf(members, ownerId) })),
     campaigns,

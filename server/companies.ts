@@ -7,11 +7,17 @@ import { audit, enterControl, enterTenant, reject, type Actor, type Client } fro
 import { context, uuid } from './policy.ts';
 import { memberNames } from './names.ts';
 import { industryName, industryNames, listedIndustry } from './industries.ts';
+import { firms, fitTargets, scoreFit, targetInfo } from './icp.ts';
 
 const openLead = "('new', 'contacted', 'mql', 'qualified')";
 export const companySizes = ['1-10', '11-50', '51-200', '201-1000', '1001+'];
 const websitePattern = /^https?:\/\/[A-Za-z0-9.-]+\.[A-Za-z]{2,}(\/\S*)?$/;
 const linkedinPattern = /^https:\/\/([a-z]+\.)?linkedin\.com\/company\/[A-Za-z0-9_%-]+\/?$/;
+// The company's own pages on each network, as links people open from the list and the company page.
+const facebookPattern = /^https:\/\/(www\.|m\.)?facebook\.com\/[A-Za-z0-9_.%-]+\/?$/;
+const instagramPattern = /^https:\/\/(www\.)?instagram\.com\/[A-Za-z0-9_.]+\/?$/;
+const youtubePattern = /^https:\/\/(www\.)?youtube\.com\/(@[A-Za-z0-9_.-]+|channel\/[A-Za-z0-9_-]+|c\/[A-Za-z0-9_.-]+)\/?$/;
+const xPattern = /^https:\/\/(www\.)?(x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/?$/;
 
 // A person's primary company, as a subquery on a people row aliased `alias` (its name, or another column).
 export const primaryCompanySql = (alias: string, column: 'name' | 'slug' = 'name') => `(SELECT c.${column}
@@ -42,7 +48,11 @@ const editable: Record<string, [string, (value: unknown) => unknown]> = {
     : typeof value === 'string' && companySizes.includes(value) ? value : reject(400, 'invalid_company_size')],
   website: ['website', optional(200, websitePattern, 'invalid_website')],
   linkedinUrl: ['linkedin_url', optional(200, linkedinPattern, 'invalid_company_linkedin')],
-  location: ['location', optional(120, undefined, 'invalid_location')]
+  location: ['location', optional(120, undefined, 'invalid_location')],
+  facebookUrl: ['facebook_url', optional(200, facebookPattern, 'invalid_company_facebook')],
+  instagramUrl: ['instagram_url', optional(200, instagramPattern, 'invalid_company_instagram')],
+  youtubeUrl: ['youtube_url', optional(200, youtubePattern, 'invalid_company_youtube')],
+  xUrl: ['x_url', optional(200, xPattern, 'invalid_company_x')]
 };
 const stored = (value: unknown) => value === null || value === undefined ? null : String(value);
 async function checkIndustry(db: Client, tenant: string, changes: [string, unknown][]) {
@@ -97,17 +107,32 @@ async function promoteOldest(db: Client, tenant: string, person: string) {
     [tenant, person]);
 }
 
-export async function companies(db: Client, tenant: string, actor: Actor) {
+// The Companies list. Each company is scored against one ideal customer profile, `fit`: a workspace profile
+// ("icp:<id>") or a campaign's ("campaign:<id>"); without one, the first workspace profile, else the first campaign.
+export async function companies(db: Client, tenant: string, actor: Actor, fit?: string | null) {
   const workspace = await context(db, tenant, actor.id, 'crm');
   const canManage = workspace.permissions.includes('crm_manage');
   await enterTenant(db, tenant);
   const { rows } = await db.query(`SELECT c.id, c.slug, c.name, c.industry, c.company_size AS "companySize", c.website, c.location,
-      c.created_at AS "createdAt",
+      c.linkedin_url AS "linkedinUrl", c.facebook_url AS "facebookUrl", c.instagram_url AS "instagramUrl", c.youtube_url AS "youtubeUrl",
+      c.x_url AS "xUrl", c.enriched_at AS "enrichedAt", c.created_at AS "createdAt",
       (SELECT count(*)::int FROM dashboard.company_contacts k WHERE (k.tenant_id, k.company_id) = (c.tenant_id, c.id)) AS contacts,
       (SELECT count(*)::int FROM dashboard.leads l JOIN dashboard.company_contacts k ON (k.tenant_id, k.person_id) = (l.tenant_id, l.person_id)
         WHERE (k.tenant_id, k.company_id) = (c.tenant_id, c.id) AND l.status IN ${openLead}) AS "openLeads"
     FROM dashboard.companies c WHERE c.tenant_id = $1 ORDER BY lower(c.name) LIMIT 1000`, [tenant]);
-  return { canManage, industries: canManage ? await industryNames(db, tenant) : [], companies: rows };
+  const targets = await fitTargets(db, tenant);
+  const target = targets.find((item) => item.key === fit) ?? targets[0];
+  const facts = target ? new Map((await firms(db, tenant)).map((firm) => [firm.id, firm])) : undefined;
+  return {
+    canManage,
+    industries: canManage ? await industryNames(db, tenant) : [],
+    fitTargets: targets.map(targetInfo),
+    fitFor: target?.key ?? null,
+    companies: rows.map((row) => {
+      const firm = facts?.get(row.id);
+      return { ...row, fit: target && firm ? scoreFit(target, firm) : null };
+    })
+  };
 }
 
 export async function createCompany(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
