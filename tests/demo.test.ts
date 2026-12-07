@@ -41,21 +41,20 @@ test('demo site: request a demo, sign in to a private Northstar copy, logins end
   assert.equal((await call(demo, '/demo-requests', '', 'POST', { name: 'Avery Quinn', email: 'not-an-email', reason: 'Barge' })).status, 400);
   const asked = await call(demo, '/demo-requests', '', 'POST', { name: 'Avery Quinn', email, reason: 'See how supervisors barge in.' });
   assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.equal(asked.data.sent, true);
+  assert.deepEqual(Object.keys(asked.data).sort(), ['expiresAt', 'sent'], 'the logins go only to the inbox, never back to the page');
   const expires = Date.parse(asked.data.expiresAt);
   assert.ok(Math.abs(expires - Date.now() - 2 * 3600_000) < 120_000, 'logins last two hours');
 
-  // Self-serve: the logins come back in the answer, and a copy is emailed when email is set up (the check's mock is).
-  const password = asked.data.password as string;
-  const users = (asked.data.logins as { user: string; role: string }[]).map((login) => [login.role, login.user]);
+  const [letter] = await mail(email);
+  assert.ok(letter, 'the logins were emailed');
+  const password = /Password: (\S+)/.exec(letter.text)?.[1];
+  const users = [...letter.text.matchAll(/^(Administrator|Manager|Quality analyst|Call agent|Finance|HR): (ns-[\w-]+)$/gm)].map((match) => [match[1], match[2]]);
   assert.ok(password && password.length >= 16, 'one strong password for the set');
-  assert.deepEqual(users.map(([role]) => role), ['Administrator', 'Manager', 'Quality analyst', 'Call agent', 'Finance', 'HR']);
+  assert.deepEqual(users.map(([role]) => role), ['Administrator', 'Manager', 'Quality analyst', 'Call agent', 'Finance', 'HR'], letter.text);
   const admin = users[0]![1]!;
   assert.match(admin, /^ns-admin-[a-z0-9]{4}$/);
-  assert.ok(password !== seeded.password, 'never the seeded password');
-  assert.equal(asked.data.emailed, true);
-  const [letter] = await mail(email);
-  assert.ok(letter, 'a copy was emailed');
-  assert.ok(letter.text.includes(`Administrator: ${admin}`) && letter.text.includes(`Password: ${password}`), letter.text);
+  assert.ok(!letter.text.includes(seeded.password), 'never the seeded password');
 
   // Each login opens only the copy, which carries Northstar's records.
   const signedIn = await call(demo, '/sign-in', '', 'POST', { user: admin, password });

@@ -13,7 +13,7 @@ const emit = defineEmits<{ submit: []; go: [path: string] }>();
 // With self-serve accounts open (docs/23-self-serve-signup.md) the same field takes an email.
 const selfServe = ref(false);
 // On the public demo site (DEMO_SITE_MODE=demo) the seeded accounts are not listed and do not sign in: a visitor
-// requests a demo and gets their own logins on screen (and by email when set up), for two hours (server/demo.ts).
+// requests a demo and gets their own logins by email, for two hours (server/demo.ts).
 const demoSite = ref(false);
 onMounted(async () => { const config = await publicConfig(); selfServe.value = config.selfServe; demoSite.value = config.demoSite === true; });
 
@@ -22,38 +22,22 @@ const requesting = ref(false);
 const request = ref({ name: '', email: '', reason: '' });
 const requestBusy = ref(false);
 const requestProblem = ref('');
-// The server answers with the logins themselves: they show here at once, and a copy is emailed when email is set up.
-type Granted = { expiresAt: string; logins: { user: string; role: string }[]; password: string; emailed: boolean; email: string };
-const granted = ref<Granted | null>(null);
+const sentTo = ref('');
 async function requestDemo() {
   requestBusy.value = true;
   requestProblem.value = '';
   try {
     const { name, email, reason } = request.value;
-    const answer = await api<Omit<Granted, 'email'>>('/api/demo-requests', 'POST', { name, email, reason });
-    granted.value = { ...answer, email: email.trim() };
+    await api('/api/demo-requests', 'POST', { name, email, reason });
+    sentTo.value = email.trim();
+    requesting.value = false;
     request.value = { name: '', email: '', reason: '' };
+    toast.success(`Demo logins sent to ${sentTo.value}.`);
   } catch (reason) {
     requestProblem.value = reason instanceof ApiError ? reason.message : 'Something went wrong. Try again.';
   } finally {
     requestBusy.value = false;
   }
-}
-const until = (at: string) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-async function copyLogins() {
-  const value = granted.value;
-  if (!value) return;
-  const lines = [...value.logins.map((login) => `${login.role}: ${login.user}`), `Password: ${value.password}`];
-  try { await navigator.clipboard.writeText(lines.join('\n')); toast.success('Logins copied.'); }
-  catch { toast.error('Copy did not work. Select the logins and copy them instead.'); }
-}
-// Fills the sign-in form with one of the new logins and closes the drawer; the visitor still presses Sign in.
-function useLogin(login: string) {
-  if (!granted.value) return;
-  user.value = login;
-  password.value = granted.value.password;
-  requesting.value = false;
-  void nextTick(() => passwordField.value?.focus());
 }
 function go(event: MouseEvent, path: string) {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
@@ -205,7 +189,7 @@ const index = (account: Account) => accounts.indexOf(account);
     <main id="main" tabindex="-1" class="auth-panel">
       <div class="auth-form-wrap">
         <h1>Sign in</h1>
-        <p v-if="demoSite" class="subtitle">Use your demo logins, or request a demo to get them. Nothing here touches real customers.</p>
+        <p v-if="demoSite" class="subtitle">Use the demo logins we emailed you. Nothing here touches real customers.</p>
         <p v-else class="subtitle">{{ selfServe ? 'Use your work email, or a demo account.' : 'Use a demo account.' }} Nothing here touches real customers.</p>
 
         <form class="auth-form" @submit.prevent="emit('submit')">
@@ -243,7 +227,7 @@ const index = (account: Account) => accounts.indexOf(account);
         </form>
 
         <p v-if="selfServe" class="auth-hint">New here? <a href="/signup" @click="go($event, '/signup')">Start a 14-day free trial</a>.</p>
-        <p v-if="demoSite && granted" class="auth-hint" role="status">Your demo logins work until {{ until(granted.expiresAt) }}. <button type="button" class="link-button" @click="requesting = true">Show them again</button></p>
+        <p v-if="demoSite && sentTo" class="auth-hint" role="status">Logins sent to <b>{{ sentTo }}</b>. Check your inbox, and the spam folder if it is not there in a minute.</p>
         <p v-else-if="demoSite" class="auth-hint">No logins yet? Request a demo for a private copy of the Northstar workspace, with a login for every role, for {{ DEMO_HOURS }} hours.</p>
         <p v-else-if="sharedPassword" class="auth-hint">Public demo: choose an account with the <b aria-hidden="true">•••</b> button and the password fills in.</p>
         <p v-else class="auth-hint">Passwords come from <code>scripts/seed.ts</code>. The seed prints them once and rotates them on every run.</p>
@@ -255,35 +239,16 @@ const index = (account: Account) => accounts.indexOf(account);
   <Teleport to="body">
     <Transition name="slide">
       <div v-if="requesting" class="panel-layer">
-        <QuickView :title="granted ? 'Your demo logins' : 'Request a demo'" :problem="requestProblem" @close="requesting = false">
-          <div v-if="granted" class="side-form demo-logins">
-            <p class="demo-request-lede">Your private copy of the Northstar workspace is ready. Every login uses the same password and works until {{ until(granted.expiresAt) }}; then the workspace and its data are deleted.
-              <template v-if="granted.emailed"> A copy went to <b>{{ granted.email }}</b>.</template>
-              <template v-else> They are not emailed, so copy them now: once you leave this page they cannot be shown again.</template></p>
-            <dl class="demo-login-list">
-              <template v-for="login in granted.logins" :key="login.user">
-                <dt>{{ login.role }}</dt>
-                <dd><code>{{ login.user }}</code><button type="button" class="ghost small" :aria-label="`Sign in as ${login.role}`" @click="useLogin(login.user)">Use</button></dd>
-              </template>
-              <dt>Password</dt>
-              <dd><code>{{ granted.password }}</code></dd>
-            </dl>
-          </div>
-          <form v-else id="demo-request-form" class="side-form create-form" @submit.prevent="requestDemo">
-            <p class="demo-request-lede">Get a sign-in for each role (administrator, manager, quality, agent, finance and HR) in a private copy of the Northstar workspace, right here. The logins and the copy last {{ DEMO_HOURS }} hours. All data is synthetic.</p>
+        <QuickView title="Request a demo" :problem="requestProblem" @close="requesting = false">
+          <form id="demo-request-form" class="side-form create-form" @submit.prevent="requestDemo">
+            <p class="demo-request-lede">We email you a sign-in for each role (administrator, manager, quality, agent, finance and HR) in a private copy of the Northstar workspace. The logins and the copy last {{ DEMO_HOURS }} hours. All data is synthetic.</p>
             <label>Name<input v-model="request.name" required maxlength="80" autocomplete="name"></label>
             <label>Work email<input v-model="request.email" type="email" required maxlength="254" autocomplete="email" spellcheck="false" autocapitalize="none"></label>
             <label>What would you like to see?<textarea v-model="request.reason" required maxlength="500" rows="4" placeholder="For example: how supervisors barge into calls, or how campaigns are set up."></textarea></label>
           </form>
           <template #footer>
-            <template v-if="granted">
-              <button class="ghost" type="button" @click="copyLogins">Copy logins</button>
-              <button class="primary" type="button" @click="useLogin(granted.logins[0]!.user)">Sign in as {{ granted.logins[0]?.role }}</button>
-            </template>
-            <template v-else>
-              <button class="ghost" type="button" @click="requesting = false">Cancel</button>
-              <button class="primary" type="submit" form="demo-request-form" :disabled="requestBusy">{{ requestBusy ? 'Setting up your demo…' : 'Get my logins' }}</button>
-            </template>
+            <button class="ghost" type="button" @click="requesting = false">Cancel</button>
+            <button class="primary" type="submit" form="demo-request-form" :disabled="requestBusy">{{ requestBusy ? 'Setting up your demo…' : 'Email my logins' }}</button>
           </template>
         </QuickView>
       </div>
