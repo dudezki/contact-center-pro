@@ -8,7 +8,7 @@ import test from 'node:test';
 import { backendOrder, firstAvailable, startBackendChat, adapterKey, type ChatBackend } from '../server/chat-backends.ts';
 import { contextWindow, ollamaMessage } from '../server/ollama.ts';
 import { ProviderError } from '../server/llm.ts';
-import type { AssistantConfig } from '../server/integrations.ts';
+import { wireModel, type AssistantConfig } from '../server/integrations.ts';
 import type { ProviderDefinition } from '../server/providers.ts';
 import { compileProfile, defaultProfile } from '../server/voice-profile.ts';
 import type { CampaignSetup } from '../server/campaigns.ts';
@@ -195,4 +195,14 @@ test('hand-offs: the conversation so far is carried in, recent turns first cut t
   assert.doesNotMatch(text, /turn 1\n/, 'only the last eight turns');
   assert.match(text, /Mia: turn 2\nCommand Center: turn 3/);
   assert.match(text, /Command Center: x{1500}…$/);
+});
+
+test('Ollama Cloud gets cloud model names without the local ":cloud" tag; other servers get them as saved', () => {
+  assert.equal(wireModel('ollama', 'https://ollama.com', 'glm-5.3-flash:cloud'), 'glm-5.3-flash');
+  assert.equal(wireModel('ollama', 'https://ollama.com', 'gpt-oss:120b-cloud'), 'gpt-oss:120b');
+  assert.equal(wireModel('ollama', 'https://api.ollama.com', 'qwen3-coder:480b-cloud'), 'qwen3-coder:480b');
+  assert.equal(wireModel('ollama', 'https://ollama.com', 'gemma4:31b'), 'gemma4:31b');
+  assert.equal(wireModel('ollama', 'http://127.0.0.1:11434', 'glm-5.3-flash:cloud'), 'glm-5.3-flash:cloud');
+  assert.equal(wireModel('ollama', 'https://notollama.com', 'gpt-oss:120b-cloud'), 'gpt-oss:120b-cloud');
+  assert.equal(wireModel('openai', 'https://ollama.com', 'gpt-oss:120b-cloud'), 'gpt-oss:120b-cloud');
 });

@@ -996,6 +996,9 @@ test('tenant admins choose the assistant provider, and keys stay encrypted and w
   assert.equal((await ask(manager)).data.code, 'assistant_misconfigured');
   await call(N + '/integrations/google', admin, 'PUT', { model: 'missing-model', apiKey: 'test-key' });
   assert.deepEqual((await call(N + '/integrations/google/test', admin, 'POST', {})).data, { ok: false, problem: 'model' });
+  // A model the provider does not offer is reported as such, not as a key problem.
+  const missing = await call(N + '/assistant', manager, 'POST', { messages: [{ role: 'user', content: 'Hi' }], model: { provider: 'google', model: 'missing-model' } });
+  assert.deepEqual([missing.status, missing.data.code], [503, 'assistant_model_unavailable']);
 
   // Ollama runs without a key on a self-hosted server.
   const ollama = await call(N + '/integrations/ollama', admin, 'PUT', { model: 'llama-test', endpoint: process.env.MOCK_ANTHROPIC_URL + '/v1/' });

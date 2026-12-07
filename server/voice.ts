@@ -558,7 +558,8 @@ export async function simulateAgent(tenant: string, actor: Actor, id: string, bo
   } catch (error) {
     if (!(error instanceof ProviderError)) throw error;
     if (error.kind === 'rate') reject(429, 'assistant_busy');
-    if (error.kind === 'auth' || error.kind === 'model') reject(503, 'assistant_misconfigured');
+    if (error.kind === 'auth') reject(503, 'assistant_misconfigured');
+    if (error.kind === 'model') reject(503, 'assistant_model_unavailable');
     return reject(502, 'assistant_failed');
   }
   const { config, result: { chat, step } } = answered;

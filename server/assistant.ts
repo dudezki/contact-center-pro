@@ -433,7 +433,8 @@ async function answerSteps(tenant: string, actor: Actor, turns: Turn[], correlat
         if (!(error instanceof ProviderError)) throw error;
         console.error('assistant_failed', correlation, provider.provider, provider.source, error.kind, error.status ?? '');
         if (error.kind === 'rate') reject(429, 'assistant_busy');
-        if (error.kind === 'auth' || error.kind === 'model') reject(503, 'assistant_misconfigured');
+        if (error.kind === 'auth') reject(503, 'assistant_misconfigured');
+        if (error.kind === 'model') reject(503, 'assistant_model_unavailable');
         return reject(502, 'assistant_failed');
       }
       if (next.kind === 'refusal') {
