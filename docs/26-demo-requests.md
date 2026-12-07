@@ -2,7 +2,7 @@
 
 **Status:** built (2026-12-07).
 
-The public site no longer lists the seeded accounts or shares their password. A visitor requests a demo and gets their own logins on screen at once (self-serve), with a copy by email when email is set up, in a private copy of the Northstar workspace that lasts two hours.
+The public site no longer lists the seeded accounts or shares their password. A visitor requests a demo and gets their own logins by email, in a private copy of the Northstar workspace that lasts two hours.
 
 Code:
 - server: `server/demo.ts`, the demo-mode branch of `signIn()` in `server/auth.ts`, `demoPassword()` in `server/db.ts`;
@@ -17,7 +17,7 @@ Code:
 | `dev` (default when unset) | localhost, any copy for the team | Account picker; on a public demo (`DEMO_AUTH_PUBLIC=1`) the shared password fills in | Sign in as before |
 | `demo` | the public Vercel site | No picker and no shared password (`/api/demo-password` is 404). "Request a demo" button | Do not sign in. Only logins of a live requested demo do |
 
-`GET /api/config` returns `demoSite: true` in demo mode. Demo mode still needs `DEMO_AUTH=1` (the Vercel build sets it by default). Email is optional (below).
+`GET /api/config` returns `demoSite: true` in demo mode. Demo mode still needs `DEMO_AUTH=1` (the Vercel build sets it by default) and email (below).
 
 ## Flow
 
@@ -27,7 +27,8 @@ Code:
    - a new user for every Northstar member, named `<subject>-<suffix>` (`ns-admin-k7q2`), with a new person record that keeps the name and avatar but not the email or phone;
    - one password for the set, for the members that sign in on Northstar (admin, manager, quality, agent, finance, HR);
    - Northstar's records from an allow-list of tables, with every id rewritten so links stay inside the copy.
-3. **Logins.** After the commit the request answers with the logins (one per role, role label and user name), the shared password and the end time. The sign-in page shows them in the drawer, with Copy logins and a Use button per role that fills the sign-in form. They are shown once: the password is not stored in clear anywhere. When Resend is set up (`server/email.ts`) a copy also goes to the requester, and `emailed: true` says so; a copy that fails to send does not undo the demo.
+3. **Email.** After the commit the logins go to the requester through Resend (`server/email.ts`): one row per role, the password, the sign-in link and the end time. If the email fails, the copy is removed at once and the request answers with the email error. The logins are never returned to the page: only someone who can read the inbox gets in, so a made-up address gets nothing. On Vercel without `RESEND_API_KEY` and `EMAIL_FROM` the request is refused (`503 email_unavailable`) before any copy is made.
+   The copy runs in its own REPEATABLE READ transaction, after the request row is committed, so it reads Northstar as of one moment while the call simulator keeps writing (under READ COMMITTED a call made mid-copy broke a foreign key). If it fails, the request is ended.
 4. **Sign in.** A synthetic user signs in only while `demo_accounts.expires_at` is in the future, and its session ends at the same time (never later than the usual 8 hours).
 5. **End.** `dashboard.end_demo` deletes every row of the copy (any table with `tenant_id`, in as many passes as the foreign keys need), its users, people and sessions, and marks the request `ended`. It runs for expired demos before each new request and every minute in the background (`server/index.ts` locally, `catchUp()` on Vercel). The request row stays as the record of who asked and why.
 
@@ -41,13 +42,13 @@ A table added later is not copied until it is added to the list in `create_demo_
 
 - The copy and the clean-up read one tenant and write another, which row security forbids the runtime roles, so they are `SECURITY DEFINER` functions with a fixed source (`northstar`), a fixed table list and a fixed search path. Only `dashboard_control` may call them.
 - `dashboard_control` can insert and read requests but not change or delete them, and `end_demo` removes only a workspace whose address is `demo-<suffix>` of that request, so the runtime cannot aim it at another tenant (`db/tests/demo_isolation.sql`).
-- The password is random per demo, returned once to the requester (and emailed when set up), and works for two hours on synthetic data only. It is never logged.
+- The emailed password is random per demo and works for two hours on synthetic data only. It is never logged.
 - Deploys keep requested demos' passwords: `scripts/vercel-db.ts` and `scripts/local-setup.ts` reset only the seeded accounts.
 - The copy carries Northstar's people names, including the admin persona's name (migration 034), but no personal emails or phone numbers.
 
 ## Setting it up on Vercel
 
 1. Set `DEMO_SITE_MODE=demo` for Production (and Preview if previews should behave the same).
-2. Email is optional: with `RESEND_API_KEY` (Resend from the Vercel Marketplace) and `EMAIL_FROM` (a sender on a domain verified in Resend) a copy of the logins is emailed too. Without them the logins are only shown on screen.
+2. Email must work: `RESEND_API_KEY` (Resend from the Vercel Marketplace) and `EMAIL_FROM`, a sender on a domain verified in Resend. Without them every request fails with `email_unavailable` and nothing is kept.
 3. Optional: `DEMO_MAX_ACTIVE` (default 10). Each live copy is a full workspace that the call simulator also keeps moving.
 4. Redeploy. The migration runs in the build.

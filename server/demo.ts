@@ -5,8 +5,8 @@
 //   demo, fills in their shared password, as before;
 // - demo (the public site): the list and the shared password are gone and the seeded accounts no longer sign in.
 //   A visitor asks for a demo instead. They get a private copy of Northstar ("Demo Company") with a login for
-//   every Northstar role, shown to them at once (and emailed when email is set up), that works for two hours;
-//   then the copy and its logins are removed.
+//   every Northstar role, emailed to them (never shown on the page), that works for two hours; then the copy
+//   and its logins are removed.
 //
 // The copy and the clean-up are database functions (migration 047), because they read one tenant and write
 // another. The request is rate limited per address and per IP, and only a few demos run at once, because each
@@ -37,6 +37,8 @@ export async function requestDemo(body: Input, ip: string, origin: string) {
   const address = email(body.email);
   const name = text(body.name, 80);
   const reason = text(body.reason, 500);
+  // Without email the logins could reach no one: refuse before building a copy that would only be thrown away.
+  if (process.env.VERCEL && !(process.env.RESEND_API_KEY && process.env.EMAIL_FROM)) reject(503, 'email_unavailable');
   // One password for the set, hashed before the transaction (scrypt is slow on purpose).
   const password = randomBytes(12).toString('base64url');
   const salt = randomBytes(16).toString('hex');
@@ -66,17 +68,21 @@ export async function requestDemo(body: Input, ip: string, origin: string) {
     throw error;
   });
 
-  const logins = created.logins.sort((a, b) => (roles[a.role]?.[0] ?? 9) - (roles[b.role]?.[0] ?? 9))
-    .map((login) => ({ user: login.user, role: roles[login.role]?.[1] ?? login.role }));
-  // The requester sees the logins at once (self-serve), and a copy goes to their address when email is set up.
-  // A copy that cannot be sent does not undo the demo: the logins are already on their screen.
+  const logins = created.logins.sort((a, b) => (roles[a.role]?.[0] ?? 9) - (roles[b.role]?.[0] ?? 9));
+  // The logins go only to the address given, never back to the page: whoever asks must own the inbox, so a made-up
+  // address gets nothing and cannot be used to farm workspaces.
   const link = `${origin}/login`;
-  const emailed = await sendEmail({ to: address, subject: 'Your Contact Center Pro demo logins', link, ...layout(`Your demo is ready, ${name.split(/\s+/)[0]}`,
-    `Here is a private copy of the Northstar demo workspace, with a sign-in for each role. Every login uses the same password and works until ${when(created.expires)} (${DEMO_HOURS} hours); then the workspace and its data are deleted. All data is synthetic.`,
-    'Sign in', link,
-    [...logins.map((login): [string, string] => [login.role, login.user]), ['Password', password]]) })
-    .then(() => Boolean(process.env.RESEND_API_KEY), () => false);
-  return { expiresAt: created.expires.toISOString(), logins, password, emailed };
+  try {
+    await sendEmail({ to: address, subject: 'Your Contact Center Pro demo logins', link, ...layout(`Your demo is ready, ${name.split(/\s+/)[0]}`,
+      `Here is a private copy of the Northstar demo workspace, with a sign-in for each role. Every login uses the same password and works until ${when(created.expires)} (${DEMO_HOURS} hours); then the workspace and its data are deleted. All data is synthetic.`,
+      'Sign in', link,
+      [...logins.map((login): [string, string] => [roles[login.role]?.[1] ?? login.role, login.user]), ['Password', password]]) });
+  } catch (error) {
+    // Logins nobody received are of no use, and they hold one of the few places: remove the copy now.
+    await transaction((db) => db.query('SELECT dashboard.end_demo($1)', [created.id])).catch(() => console.error('demo_cleanup_failed'));
+    throw error;
+  }
+  return { sent: true, expiresAt: created.expires.toISOString() };
 }
 
 // Removes demos whose time is up, a few at a time so a request never waits long on it. Called before each new
