@@ -74,7 +74,7 @@ export async function directory(db: Client, tenant: string, actor: Actor) {
   const members = await roster(db, tenant);
   await enterTenant(db, tenant);
   const [files, teams] = [await records(db, tenant), await teamRows(db, tenant)];
-  const { rows: [week] } = await db.query(`SELECT count(*)::int AS shifts, coalesce(sum(extract(epoch FROM ends - starts)) / 3600, 0)::int AS hours
+  const { rows: [week] } = await db.query(`SELECT count(*)::int AS shifts, coalesce(sum(extract(epoch FROM ends - starts + CASE WHEN ends <= starts THEN interval '24 hours' ELSE interval '0' END)) / 3600, 0)::int AS hours
     FROM dashboard.hr_shifts WHERE tenant_id = $1 AND kind = 'shift' AND day BETWEEN $2::date AND $2::date + 6`, [tenant, weekStart(new Date().toISOString().slice(0, 10))]);
   return {
     canManage: workspace.permissions.includes('hr_manage'), steps: onboardingSteps,
@@ -265,12 +265,15 @@ export async function schedule(db: Client, tenant: string, actor: Actor, start: 
   const members = (await roster(db, tenant)).filter((member) => member.active);
   await enterTenant(db, tenant);
   const [files, teams] = [await records(db, tenant), await teamRows(db, tenant)];
-  const { rows } = await db.query(`SELECT id, user_id AS "userId", day::text, to_char(starts, 'HH24:MI') AS starts, to_char(ends, 'HH24:MI') AS ends, kind
+  const { rows } = await db.query(`SELECT id, user_id AS "userId", day::text, to_char(starts, 'HH24:MI') AS starts, to_char(ends, 'HH24:MI') AS ends, kind,
+      break_minutes AS "breakMinutes", ends <= starts AS overnight, template_id AS "templateId"
     FROM dashboard.hr_shifts WHERE tenant_id = $1 AND day BETWEEN $2::date AND $2::date + 6 ORDER BY day, starts`, [tenant, monday]);
+  const { rows: templates } = await db.query(`SELECT id, name, to_char(starts, 'HH24:MI') AS starts, to_char(ends, 'HH24:MI') AS ends, break_minutes AS "breakMinutes"
+    FROM dashboard.hr_shift_templates WHERE tenant_id = $1 AND active ORDER BY starts, name`, [tenant]);
   const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(monday + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + i); return d.toISOString().slice(0, 10); });
   return {
     canManage: workspace.permissions.includes('hr_manage'), week: monday, days,
-    teams: teams.map((team) => ({ id: team.id, name: team.name })),
+    teams: teams.map((team) => ({ id: team.id, name: team.name })), templates,
     people: members.filter((member) => files.get(member.id)?.status !== 'offboarded').map((member) => {
       const person = employee(member, files.get(member.id), teams);
       return { id: person.id, slug: person.slug, name: person.name, role: person.role, teams: person.teams,
@@ -279,22 +282,86 @@ export async function schedule(db: Client, tenant: string, actor: Actor, start: 
   };
 }
 
+// Does a block from `starts` to `ends` on `day` (ending the next day when ends <= starts) overlap another of the
+// person's blocks? Overnight blocks from the day before count too.
+async function overlaps(db: Client, tenant: string, user: string, day: string, starts: string, ends: string) {
+  const { rowCount } = await db.query(`SELECT 1 FROM dashboard.hr_shifts WHERE tenant_id = $1 AND user_id = $2 AND day BETWEEN $3::date - 1 AND $3::date + 1
+    AND tsrange(day + starts, day + ends + CASE WHEN ends <= starts THEN interval '1 day' ELSE interval '0' END)
+     && tsrange($3::date + $4::time, $3::date + $5::time + CASE WHEN $5::time <= $4::time THEN interval '1 day' ELSE interval '0' END)`,
+    [tenant, user, day, starts, ends]);
+  return !!rowCount;
+}
+type Block = { starts: string; ends: string; breakMinutes: number; templateId: string | null };
+// A block from a template, or from the times given. Shifts of six hours or more include an unpaid hour unless the
+// request says otherwise.
+async function block(db: Client, tenant: string, body: Record<string, unknown>, kind: string): Promise<Block> {
+  if (body.templateId !== undefined && body.templateId !== null) {
+    const { rows: [template] } = await db.query(`SELECT id, to_char(starts, 'HH24:MI') AS starts, to_char(ends, 'HH24:MI') AS ends, break_minutes AS "breakMinutes"
+      FROM dashboard.hr_shift_templates WHERE tenant_id = $1 AND id = $2 AND active`, [tenant, uuid(body.templateId)]);
+    if (!template) reject(404, 'template_not_found');
+    return { starts: template.starts, ends: template.ends, breakMinutes: template.breakMinutes, templateId: template.id };
+  }
+  if (!isTime(body.starts) || !isTime(body.ends) || body.ends === body.starts) reject(400, 'invalid_shift');
+  const [a, b] = [body.starts as string, body.ends as string].map((value) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3)));
+  const span = (b! - a! + 1440) % 1440;
+  let breakMinutes = kind === 'shift' && span >= 360 ? 60 : 0;
+  if (body.breakMinutes !== undefined) {
+    const value = body.breakMinutes;
+    if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 180 || (value as number) >= span) reject(400, 'invalid_break');
+    breakMinutes = value as number;
+  }
+  return { starts: body.starts as string, ends: body.ends as string, breakMinutes, templateId: null };
+}
+
+// Adds one block. A shift may end the next day (ends earlier than starts): a 22:00 to 06:00 night shift.
 export async function addShift(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
   await context(db, tenant, actor.id, 'hr_manage');
   const user = uuid(body.userId);
   if (!(await roster(db, tenant)).some((member) => member.id === user && member.active)) reject(400, 'invalid_member');
-  if (!isDate(body.day) || !isTime(body.starts) || !isTime(body.ends) || body.ends <= body.starts) reject(400, 'invalid_shift');
+  if (!isDate(body.day)) reject(400, 'invalid_shift');
   const kind = body.kind ?? 'shift';
   if (!kinds.includes(kind as string)) reject(400, 'invalid_shift');
   await enterTenant(db, tenant);
-  const { rows: [clash] } = await db.query(`SELECT 1 FROM dashboard.hr_shifts WHERE tenant_id = $1 AND user_id = $2 AND day = $3
-    AND starts < $5::time AND ends > $4::time`, [tenant, user, body.day, body.starts, body.ends]);
-  if (clash) reject(409, 'shift_overlaps');
-  const { rows: [shift] } = await db.query(`INSERT INTO dashboard.hr_shifts (tenant_id, user_id, day, starts, ends, kind, created_by)
-    VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, [tenant, user, body.day, body.starts, body.ends, kind, actor.id]);
+  const shape = await block(db, tenant, body, kind as string);
+  if (await overlaps(db, tenant, user, body.day as string, shape.starts, shape.ends)) reject(409, 'shift_overlaps');
+  const { rows: [shift] } = await db.query(`INSERT INTO dashboard.hr_shifts (tenant_id, user_id, day, starts, ends, kind, created_by, break_minutes, template_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`, [tenant, user, body.day, shape.starts, shape.ends, kind, actor.id, shape.breakMinutes, shape.templateId]);
   await enterControl(db);
   await audit(db, actor.id, tenant, 'hr.shift_add', correlation, shift.id);
   return { id: shift.id as string };
+}
+
+// A roster: one template for several people on chosen weekdays (0 = Monday) across a date range. Days where a person
+// already has an overlapping block are skipped and counted, never overwritten.
+export async function assignRoster(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+  await context(db, tenant, actor.id, 'hr_manage');
+  const members = await roster(db, tenant);
+  const userIds = Array.isArray(body.userIds) ? [...new Set(body.userIds.map(uuid))] : reject(400, 'invalid_agents');
+  if (!userIds.length || userIds.length > 200 || !userIds.every((id) => members.some((row) => row.id === id && row.active))) reject(400, 'invalid_agents');
+  if (!isDate(body.from) || !isDate(body.to) || body.to < body.from) return reject(400, 'invalid_date');
+  const span = (Date.parse(body.to) - Date.parse(body.from)) / 86_400_000;
+  if (span > 62) reject(400, 'invalid_date');
+  const weekdays: unknown[] = Array.isArray(body.weekdays) ? body.weekdays : [0, 1, 2, 3, 4];
+  if (!weekdays.length || !weekdays.every((day) => Number.isInteger(day) && (day as number) >= 0 && (day as number) <= 6)) reject(400, 'invalid_weekdays');
+  if (!body.templateId) reject(400, 'invalid_template');
+  await enterTenant(db, tenant);
+  const shape = await block(db, tenant, body, 'shift');
+  let added = 0, skipped = 0;
+  for (let i = 0; i <= span; i++) {
+    const date = new Date(body.from + 'T00:00:00Z');
+    date.setUTCDate(date.getUTCDate() + i);
+    if (!weekdays.includes((date.getUTCDay() + 6) % 7)) continue;
+    const day = date.toISOString().slice(0, 10);
+    for (const user of userIds) {
+      if (await overlaps(db, tenant, user, day, shape.starts, shape.ends)) { skipped++; continue; }
+      await db.query(`INSERT INTO dashboard.hr_shifts (tenant_id, user_id, day, starts, ends, kind, created_by, break_minutes, template_id)
+        VALUES ($1, $2, $3, $4, $5, 'shift', $6, $7, $8)`, [tenant, user, day, shape.starts, shape.ends, actor.id, shape.breakMinutes, shape.templateId]);
+      added++;
+    }
+  }
+  await enterControl(db);
+  await audit(db, actor.id, tenant, 'hr.roster_assign', correlation, shape.templateId);
+  return { added, skipped };
 }
 
 export async function removeShift(db: Client, tenant: string, actor: Actor, id: string, correlation: string) {
@@ -321,8 +388,9 @@ export async function hrRoute(db: Client, tenant: string, actor: Actor, method: 
     if (method === 'PUT' && child) return saveTeam(db, tenant, actor, uuid(child), body, correlation);
   }
   if (module === 'hr-shifts') {
-    if (method === 'GET' && child) return schedule(db, tenant, actor, child);
+    if (method === 'GET' && child && child !== 'roster') return schedule(db, tenant, actor, child);
     if (method === 'POST' && !child) return addShift(db, tenant, actor, body, correlation);
+    if (method === 'POST' && child === 'roster') return assignRoster(db, tenant, actor, body, correlation);
     if (method === 'DELETE' && child) return removeShift(db, tenant, actor, uuid(child), correlation);
   }
   return undefined;

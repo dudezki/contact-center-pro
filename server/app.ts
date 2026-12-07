@@ -46,6 +46,7 @@ import { agentVoice, createGatekeeper, revokeWorkerSecret, rotateWorkerSecret, s
 import { rateCustomer, ratingFor } from './ratings.ts';
 import { createQuotes, defaultPeriod, deleteQuote, periodSegment, points, quoteDetail, quotes, rules as financeRules, saveRules, updateQuote } from './finance.ts';
 import { hrRoute } from './hr.ts';
+import { attendanceRoute } from './attendance.ts';
 import { displayName } from './names.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 import { analytics } from './analytics.ts';
@@ -531,6 +532,15 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       const [, id, kind, target] = ratingPath;
       if (method === 'POST' && !kind) return rateCustomer(db, uuid(id), actor, body, correlation);
       if (method === 'GET' && kind) return ratingFor(db, uuid(id), actor, kind, uuid(target));
+    }
+
+    // Attendance and pay periods (server/attendance.ts): the time clock, DTR and its corrections, overtime and leave
+    // approvals, HR rules and shift templates, pay rates and pay periods (2026-12-01~2026-12-15).
+    const attendancePath = /^\/api\/tenants\/([^/]+)\/(time-clock|attendance|attendance-approvals|dtr|dtr-corrections|overtime|leave|hr-rules|hr-templates|pay-rates|pay-periods)(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(path);
+    if (attendancePath) {
+      const [, id, module, child, suffix] = attendancePath;
+      const handled = await attendanceRoute(db, uuid(id), actor, method!, module!, child, suffix, body, correlation);
+      if (handled !== undefined) return handled;
     }
 
     const workspace = /^\/api\/tenants\/([^/]+)\/([^/]+)(?:\/([^/]+))?(?:\/(download|barge|barge-audio|leads|team|contacts|notes|history|setup|test-call|voice-agent|typing|duplicate|archive|matches))?$/.exec(path);

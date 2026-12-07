@@ -38,7 +38,7 @@ test('HR: directory, signing, team signing and shifts, with server-side role che
 
   const context = (await call(T + '/context', hr)).data;
   assert.equal(context.role, 'hr');
-  assert.deepEqual([...context.permissions].sort(), ['hr', 'hr_manage', 'overview']);
+  assert.deepEqual([...context.permissions].sort(), ['attendance', 'attendance_approve', 'hr', 'hr_manage', 'overview', 'payroll', 'payroll_manage', 'timeclock']);
 
   // Read: HR and managers; agents are refused.
   const directory = (await call(T + '/hr-employees', hr)).data;

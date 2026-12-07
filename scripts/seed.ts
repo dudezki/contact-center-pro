@@ -6,6 +6,7 @@ import { seedDataHub } from './seed-data-hub.ts';
 import { seedAiAgents } from './seed-ai-agents.ts';
 import { seedFinance } from './seed-finance.ts';
 import { seedHr } from './seed-hr.ts';
+import { seedAttendance } from './seed-attendance.ts';
 import { seedCampaigns } from './seed-campaigns.ts';
 import { seedNames } from './seed-names.ts';
 import { seedIcp } from './seed-icp.ts';
@@ -290,6 +291,7 @@ try {
   await seedAiAgents(db);
   credentials.push(...await seedFinance(db));
   credentials.push(...(await seedHr(db)).credentials);
+  await seedAttendance(db);
   await seedCampaigns(db);
   await seedNames(db);
   // The demo contacts' company names become companies, linked as each contact's primary one (migration 043).

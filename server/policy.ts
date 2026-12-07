@@ -9,17 +9,21 @@ export const uuid = (value: unknown): string => {
 
 // Each role lists the actions it may take. An action also needs its module in the tenant's plan.
 const roles = {
-  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'settings', 'ai_manage', 'hr', 'hr_manage', 'finance', 'finance_manage'],
-  manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'hr'],
-  supervisor: ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality'],
+  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'settings', 'ai_manage', 'hr', 'hr_manage', 'finance', 'finance_manage',
+    'timeclock', 'attendance', 'attendance_approve', 'payroll', 'payroll_manage'],
+  manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'hr',
+    'timeclock', 'attendance', 'attendance_approve'],
+  supervisor: ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'timeclock', 'attendance', 'attendance_approve'],
   // Quality analysts and agents read Analytics at their own level: scorecards, or their own work (server/analytics.ts).
-  quality: ['overview', 'conversations', 'analytics', 'calls', 'quality', 'evaluate'],
+  quality: ['overview', 'conversations', 'analytics', 'calls', 'quality', 'evaluate', 'timeclock'],
   // HR onboards and signs agents to teams, keeps the directory and sets shift schedules.
-  hr: ['overview', 'hr', 'hr_manage'],
-  agent: ['overview', 'conversations', 'update', 'analytics', 'calls', 'presence', 'campaigns', 'quality'],
+  // Attendance, rosters and pay periods too (server/attendance.ts).
+  hr: ['overview', 'hr', 'hr_manage', 'timeclock', 'attendance', 'attendance_approve', 'payroll', 'payroll_manage'],
+  agent: ['overview', 'conversations', 'update', 'analytics', 'calls', 'presence', 'campaigns', 'quality', 'timeclock'],
   viewer: ['overview', 'conversations', 'analytics'],
   // Finance reads agents' qualifying points and prices, approves and deletes incentive quotes (server/finance.ts).
-  finance: ['overview', 'finance', 'finance_manage']
+  // Finance also reads pay periods and exports them; HR locks them.
+  finance: ['overview', 'finance', 'finance_manage', 'timeclock', 'payroll']
 } as const;
 
 type Role = keyof typeof roles;
@@ -32,7 +36,10 @@ const requiredModule: Record<Action, string | null> = {
   analytics: 'analytics', exports: 'exports', members: null, settings: null, ai_manage: null, finance: null, finance_manage: null,
   calls: 'calls', presence: 'calls', barge: 'calls', campaigns: 'campaigns', campaign_manage: 'campaigns', crm: 'crm', crm_manage: 'crm', quality: 'quality', evaluate: 'quality', performance: 'performance',
   // HR basics are on every plan for now (demo); give them a plan module when plans are priced.
-  hr: null, hr_manage: null
+  hr: null, hr_manage: null,
+  // Attendance and pay periods, like HR, are on every plan for now. Managers and supervisors approve and read only
+  // their direct reports (memberships.reports_to); server/attendance.ts enforces that.
+  timeclock: null, attendance: null, attendance_approve: null, payroll: null, payroll_manage: null
 };
 
 export async function platform(db: Client, actor: string, role: string) {
