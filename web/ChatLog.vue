@@ -26,7 +26,7 @@ defineProps<{ turns: Turn[]; thinking: boolean; live?: Live | null; compact?: bo
         <p class="cc-bubble">{{ turn.content }}</p>
       </template>
       <div v-else class="cc-answer">
-        <ActivityLog v-if="turn.activity?.length || turn.thinking" :steps="turn.activity ?? []" :thinking="turn.thinking ?? ''" />
+        <ActivityLog v-if="turn.activity?.length || turn.thinking || turn.plan?.length" :steps="turn.activity ?? []" :plan="turn.plan ?? []" :took="turn.seconds" :thinking="turn.thinking ?? ''" />
         <Handoffs v-if="turn.handoffs?.length" :handoffs="turn.handoffs" />
         <!-- render() escapes all text before adding its own tags. -->
         <div class="cc-text" v-html="render(turn.content)"></div>
@@ -37,7 +37,7 @@ defineProps<{ turns: Turn[]; thinking: boolean; live?: Live | null; compact?: bo
       <!-- The streaming copy is hidden from screen readers, which hear the finished answer once instead. -->
       <span class="sr-only" role="status">The assistant is working on an answer.</span>
       <div class="cc-answer" aria-hidden="true">
-        <ActivityLog live :writing="!!live?.text" :steps="live?.steps ?? []" :thinking="live?.thinking ?? ''" :started-at="live?.startedAt" />
+        <ActivityLog live :writing="!!live?.text" :steps="live?.steps ?? []" :plan="live?.plan ?? []" :thinking="live?.thinking ?? ''" :started-at="live?.startedAt" />
         <div v-if="live?.text" class="cc-text cc-streaming" v-html="render(live.text)"></div>
       </div>
     </li>
