@@ -41,7 +41,8 @@ watch(() => assistant.dock, (mode) => { if (mode === 'open') void scrollDown(); 
 // Opened from the header's Assistant button, the message box takes focus once the assistant is ready to answer.
 onMounted(async () => {
   if (assistant.dock === 'open') void scrollDown();
-  if (!assistant.status) await loadStatus();
+  // Read again each time it opens: an admin may have added a model in Settings since.
+  await loadStatus();
   if (assistant.dock !== 'open') return;
   await nextTick();
   field.value?.focus({ preventScroll: true });

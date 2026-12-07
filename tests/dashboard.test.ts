@@ -962,6 +962,14 @@ test('tenant admins choose the assistant provider, and keys stay encrypted and w
   const answer = await ask(manager);
   assert.equal(answer.status, 200, JSON.stringify(answer.data));
   assert.match(answer.data.reply, /Checked 9 sources/);
+  // Execution details for the gray line under the answer: model, tokens and finish time, saved with the turn.
+  assert.equal(answer.data.model, 'gpt-test');
+  assert.ok(typeof answer.data.usage?.input === 'number' && typeof answer.data.usage?.output === 'number' && answer.data.usage.agents === 0, JSON.stringify(answer.data.usage));
+  assert.ok(Number.isFinite(Date.parse(answer.data.at)) && typeof answer.data.seconds === 'number');
+  if (answer.data.chatId) {
+    const savedTurn = (await call(N + '/assistant/chats/' + answer.data.chatId, manager)).data.turns.at(-1);
+    assert.deepEqual([savedTurn.model, savedTurn.at], ['gpt-test', answer.data.at]);
+  }
   let last = (await mockLog()).at(-1)!;
   assert.deepEqual([last.format, last.model, last.keyed], ['openai', 'gpt-test', true]);
   assert.ok(!/\\"(phone|email|id)\\":/.test(JSON.stringify(last.messages)));

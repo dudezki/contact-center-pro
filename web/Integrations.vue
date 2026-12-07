@@ -13,6 +13,7 @@ import { ago } from './labels';
 import { integrationTabs, type IntegrationTab } from './integrationTabs';
 import { toast } from './toasts';
 import { confirmAction, confirmDiscard } from './confirm';
+import { assistant, loadStatus } from './assistant';
 
 const props = defineProps<{ tenant: string; tab: IntegrationTab }>();
 const emit = defineEmits<{ drawer: [open: boolean]; navigate: [path: string] }>();
@@ -78,6 +79,7 @@ async function choose(provider: string) {
     view.value = await api<IntegrationsView>(`${base}/integrations/assistant`, 'PUT', { provider });
     toast.success(provider === 'platform' ? 'The assistant now uses the platform default.'
       : `The assistant now uses ${view.value.providers.find((item) => item.provider === provider)?.label}.`);
+    if (assistant.tenant === props.tenant) void loadStatus();
   } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
@@ -167,6 +169,8 @@ async function save() {
       const item = next.providers.find((entry) => entry.provider === form.item.provider)!;
       drawer.value = { ...form, item, apiKey: '', clearKey: false, use: item.active, useAs: item.useAs ?? '', extra: [...item.extraModels], newModel: '' };
       toast.success(`${item.label} saved.`);
+      // The Command Center's model list follows this page: refresh it so a new model shows without a reload.
+      if (assistant.tenant === props.tenant) void loadStatus();
     } else {
       const body: Record<string, unknown> = { enabled: form.enabled, mode: form.mode };
       if (form.apiKey) body.apiKey = form.apiKey;

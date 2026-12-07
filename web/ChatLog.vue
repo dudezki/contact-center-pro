@@ -9,6 +9,35 @@ import { fileUrl, type Live, type Turn } from './assistant';
 import Handoffs from './Handoffs.vue';
 
 defineProps<{ turns: Turn[]; thinking: boolean; live?: Live | null; compact?: boolean }>();
+
+// The execution details under an answer, small and quiet: the model, the tokens it used, how long it took and when it
+// finished. The hover title breaks the tokens down and gives the full start and end times. Answers saved before
+// these were recorded show what they have, or nothing.
+const count = new Intl.NumberFormat();
+function details(turn: Turn) {
+  const parts: string[] = [];
+  if (turn.model) parts.push(turn.model);
+  else if (turn.at) parts.push('Basic mode');
+  const usage = turn.usage;
+  const tokens = usage ? usage.input + usage.output + usage.agents : 0;
+  if (tokens) parts.push(`${count.format(tokens)} tokens`);
+  if (turn.seconds != null) parts.push(`${turn.seconds}s`);
+  const end = turn.at ? new Date(turn.at) : null;
+  if (end && Number.isFinite(end.getTime())) parts.push(end.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+  return parts.join(' · ');
+}
+function breakdown(turn: Turn) {
+  const lines: string[] = [];
+  const usage = turn.usage;
+  if (usage) lines.push(`Tokens: ${count.format(usage.input)} in, ${count.format(usage.output)} out${usage.agents ? `, ${count.format(usage.agents)} by agents` : ''}`);
+  const end = turn.at ? new Date(turn.at) : null;
+  if (end && Number.isFinite(end.getTime())) {
+    const start = new Date(end.getTime() - (turn.seconds ?? 0) * 1000);
+    const stamp = (date: Date) => date.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    lines.push(`Started ${stamp(start)}`, `Finished ${stamp(end)}`);
+  }
+  return lines.join('\n');
+}
 </script>
 
 <template>
@@ -31,6 +60,7 @@ defineProps<{ turns: Turn[]; thinking: boolean; live?: Live | null; compact?: bo
         <!-- render() escapes all text before adding its own tags. -->
         <div class="cc-text" v-html="render(turn.content)"></div>
         <p v-if="turn.sources?.length" class="cc-sources">From {{ turn.sources.join(', ') }}</p>
+        <p v-if="details(turn)" class="cc-exec" :title="breakdown(turn) || undefined">{{ details(turn) }}</p>
       </div>
     </li>
     <li v-if="thinking" class="cc-assistant">
