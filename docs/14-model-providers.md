@@ -66,6 +66,13 @@ use the assistant; the server accepts only a saved model, `model_not_available` 
 form (suggestions; any name still works there, as before). Providers with a fixed list, such as Anthropic, keep
 using it and take no further models (`invalid_models`). Saving without `models` keeps the stored list.
 
+One key serves every model of a connection. Ollama Cloud's own API (`https://ollama.com`) names cloud models without
+the `:cloud` / `-cloud` tag a local Ollama server uses to route them (`glm-5.3-flash:cloud` locally is
+`glm-5.3-flash` there), so when the saved server is Ollama Cloud the tag is dropped before the request
+(`wireModel`, server/integrations.ts); names saved either way work. A model the provider does not offer is reported
+as `assistant_model_unavailable` ("the provider doesn't offer that model"), separately from a rejected key
+(`assistant_misconfigured`).
+
 ## Versions, rollback, on and off
 
 - Every save is a new version and becomes current. A save names the version it was based on, so two admins

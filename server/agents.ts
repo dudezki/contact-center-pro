@@ -577,7 +577,7 @@ async function delegate(run: Run, call: ToolCall, chain: string[], parent: strin
       const usage = currentUsage();
       tokens += usage.input + usage.output;
       if (step === 0 && index < configs.length - 1) { skipped.push(`${label} (${error.kind})`); continue; }
-      const reason = error.kind === 'rate' ? 'its provider is rate limiting requests' : error.kind === 'auth' || error.kind === 'model' ? 'its provider is not set up correctly' : 'its provider did not answer';
+      const reason = error.kind === 'rate' ? 'its provider is rate limiting requests' : error.kind === 'auth' ? 'its provider rejected the API key' : error.kind === 'model' ? 'its provider does not offer the model it uses' : 'its provider did not answer';
       return outcome('failed', `The agent could not finish because ${reason}.`);
     }
   }

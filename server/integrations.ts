@@ -262,6 +262,17 @@ export type AssistantConfig = {
 
 type Row = { provider: string; model: string; endpoint: string | null; secret: Buffer | null };
 
+// Ollama Cloud's own API (ollama.com) names its models without the ":cloud" or "-cloud" tag that a local Ollama
+// server uses to route a model to the cloud ("glm-5.3-flash:cloud" locally is "glm-5.3-flash" there). Admins copy
+// names from either place, so the tag is dropped when the saved server is Ollama Cloud, and the same name works
+// against both. Every other server gets the name exactly as saved.
+export function wireModel(provider: string, endpoint: string | null | undefined, model: string) {
+  if (provider !== AGENT_CHAT_PROVIDER || !endpoint) return model;
+  let host = '';
+  try { host = new URL(endpoint).hostname.toLowerCase(); } catch { return model; }
+  return host === 'ollama.com' || host.endsWith('.ollama.com') ? model.replace(/[:-]cloud$/i, '') : model;
+}
+
 function config(tenant: string, provider: Provider, row: Row, model = row.model): AssistantConfig {
   const key = row.secret ? open(tenant, row.provider, row.secret) : undefined;
   if (row.secret && key === undefined) {
@@ -269,7 +280,8 @@ function config(tenant: string, provider: Provider, row: Row, model = row.model)
     console.error('integration_key_unreadable', row.provider);
     reject(503, 'assistant_key_unreadable');
   }
-  return { provider: row.provider, label: provider.label, model, source: 'workspace', apiKey: key, endpoint: row.endpoint ?? undefined, definition: provider.definition };
+  return { provider: row.provider, label: provider.label, model: wireModel(row.provider, row.endpoint, model), source: 'workspace', apiKey: key,
+    endpoint: row.endpoint ?? undefined, definition: provider.definition };
 }
 
 function platformConfig(anthropic: Provider, withKey: boolean): AssistantConfig {
