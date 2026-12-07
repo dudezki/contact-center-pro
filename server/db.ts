@@ -55,10 +55,12 @@ export class HttpError extends Error {
 
 export const reject = (status: number, code: string): never => { throw new HttpError(status, code); };
 
-export async function transaction<T>(work: (db: Client) => Promise<T>): Promise<T> {
+// `snapshot` runs the work as REPEATABLE READ: every statement sees the database as of the first one. Use it for
+// work that reads many tables and must see them consistently while others write (the demo copy, server/demo.ts).
+export async function transaction<T>(work: (db: Client) => Promise<T>, options: { snapshot?: boolean } = {}): Promise<T> {
   const db = await pool.connect();
   try {
-    await db.query('BEGIN');
+    await db.query(options.snapshot ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
     await db.query('SET LOCAL ROLE dashboard_control');
     // Live-update events raised during the work are published only once it has committed (server/outbox.ts).
     const { result, events } = await collect(() => work(db));
