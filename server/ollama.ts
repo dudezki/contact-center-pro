@@ -39,10 +39,11 @@ async function chatUrl(config: AssistantConfig, path = '/api/chat') {
   }
 }
 
-// The models an Ollama server offers (GET /api/tags): what a local server has pulled, or what Ollama Cloud offers
-// the key. Names only, sorted, at most 500; for an admin to add to the workspace's list in Settings, Integrations.
-export async function listModels(config: AssistantConfig): Promise<string[]> {
-  const url = await chatUrl(config, '/api/tags');
+// The models an Ollama server offers: Ollama's own list (GET /api/tags: what a local server has pulled, or what
+// Ollama Cloud offers the key), or, for an OpenAI-compatible gateway in front of Ollama that has no /api/tags, the
+// OpenAI list (GET /v1/models). Names only, sorted, at most 500; for an admin to add in Settings, Integrations.
+async function getList(config: AssistantConfig, path: string) {
+  const url = await chatUrl(config, path);
   let response: Response;
   try {
     response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15_000),
@@ -52,13 +53,31 @@ export async function listModels(config: AssistantConfig): Promise<string[]> {
   }
   const text = await readCapped(response).catch((error) => { throw error instanceof ProviderError ? error : new ProviderError('unreachable'); });
   if (response.status === 401 || response.status === 403) throw new ProviderError('auth', response.status);
-  if (!response.ok) throw new ProviderError('failed', response.status);
-  let body: { models?: { name?: unknown; model?: unknown }[] };
-  try { body = JSON.parse(text); } catch { throw new ProviderError('failed'); }
-  const names = (Array.isArray(body.models) ? body.models : [])
-    .map((item) => typeof item?.name === 'string' ? item.name : typeof item?.model === 'string' ? item.model : '')
-    .filter((name) => /^[\w][\w.:/@-]{0,99}$/.test(name));
-  return [...new Set(names)].sort((a, b) => a.localeCompare(b)).slice(0, 500);
+  if (!response.ok) throw new ProviderError(response.status === 404 ? 'model' : 'failed', response.status);
+  try { return JSON.parse(text) as Record<string, unknown>; } catch { throw new ProviderError('failed'); }
+}
+
+const named = (item: unknown, keys: string[]) => {
+  const entry = item as Record<string, unknown> | null;
+  const key = keys.find((name) => typeof entry?.[name] === 'string');
+  return key ? entry![key] as string : '';
+};
+
+export async function listModels(config: AssistantConfig): Promise<string[]> {
+  let names: string[];
+  try {
+    const body = await getList(config, '/api/tags');
+    names = (Array.isArray(body.models) ? body.models : []).map((item) => named(item, ['name', 'model']));
+  } catch (error) {
+    // No Ollama list here (404): an OpenAI-compatible gateway; ask for its list instead.
+    if (!(error instanceof ProviderError) || error.kind !== 'model') throw error;
+    const body = await getList(config, '/v1/models').catch((fallback) => {
+      throw fallback instanceof ProviderError && fallback.kind === 'model' ? new ProviderError('failed', 404) : fallback;
+    });
+    names = (Array.isArray(body.data) ? body.data : []).map((item) => named(item, ['id', 'name']));
+  }
+  const valid = names.filter((name) => /^[\w][\w.:/@-]{0,99}$/.test(name));
+  return [...new Set(valid)].sort((a, b) => a.localeCompare(b)).slice(0, 500);
 }
 
 type OllamaMessage = { role: string; content: string; images?: string[]; tool_name?: string;
