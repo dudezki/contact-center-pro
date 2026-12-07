@@ -165,7 +165,7 @@ export async function assistantStatus(db: Client, tenant: string, actor: Actor) 
   // The models a person may pick in the message box: each provider the workspace connected, with its fixed model
   // list or its saved model. The default (null) is the workspace's active provider. The server checks every pick.
   const models = provider ? (await savedProviders(db, tenant)).flatMap((item) =>
-    (item.models ?? [item.model]).map((model) => ({ provider: item.provider, model, label: model, detail: item.label }))) : [];
+    item.choices.map((model) => ({ provider: item.provider, model, label: model, detail: item.label }))) : [];
   // Without a language model the assistant still answers in basic mode (server/basic.ts).
   return {
     available: true,
@@ -346,7 +346,7 @@ function modelChoice(value: unknown): ModelChoice {
 async function chosenConfig(db: Client, tenant: string, choice: ModelChoice): Promise<AssistantConfig | undefined> {
   if (!choice) return assistantConfig(db, tenant);
   const saved = (await savedProviders(db, tenant)).find((item) => item.provider === choice.provider);
-  if (!saved || !(saved.models ?? [saved.model]).includes(choice.model)) return reject(400, 'model_not_available');
+  if (!saved || !saved.choices.includes(choice.model)) return reject(400, 'model_not_available');
   return (await agentProvider(db, tenant, choice.provider, choice.model)) ?? reject(400, 'model_not_available');
 }
 

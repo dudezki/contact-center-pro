@@ -2,6 +2,7 @@
 // First request of a chat: ask for every tool it was offered. Next request: answer with what the tools returned.
 // POST /v1/chat/completions does the same in the OpenAI-compatible format used for OpenAI, Google AI and Ollama;
 // it accepts the key test-key or no key at all (as a keyless Ollama server would).
+// GET /api/tags lists Ollama models for Settings, Integrations.
 // POST /api/chat is Ollama's native chat API (server/ollama.ts, the assistants' agent chat backend), with the same
 // keys; the model 'missing-model' answers 404 and 'failing-model' 500, so checks can make a backend fail.
 // GET /log returns the requests it received, so tests can check which tools each role was offered.
@@ -30,6 +31,11 @@ createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/log') return send(200, log);
   if (req.method === 'POST' && req.url === '/v1/chat/completions') return completions(req, send);
   if (req.method === 'POST' && req.url === '/api/chat') return ollamaChat(req, send);
+  // Ollama's model list (server/ollama.ts, listModels): a few pulled models, one of them twice, as tags can be.
+  if (req.method === 'GET' && req.url === '/api/tags') {
+    log.push({ format: 'ollama-tags', keyed: Boolean(req.headers.authorization) });
+    return send(200, { models: [{ name: 'qwen3:8b' }, { name: 'llama3.2:latest' }, { model: 'gpt-oss:120b-cloud' }, { name: 'qwen3:8b' }, { name: 'bad name!' }] });
+  }
   // OpenAI's transcription endpoint, for Command Center dictation (server/dictation.ts): logs the model and file type.
   if (req.method === 'POST' && req.url === '/v1/audio/transcriptions') {
     const chunks: Buffer[] = [];

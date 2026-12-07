@@ -132,6 +132,9 @@ export type LlmIntegration = {
   provider: LlmProvider; label: string; keyRequired: boolean; customEndpoint: boolean; models: string[] | null; suggestedModel: string; available: boolean;
   configured: boolean; model: string | null; endpoint: string | null; hasKey: boolean; keyHint: string | null;
   active: boolean; updatedAt: string | null; updatedBy: string | null;
+  // extraModels: further models people may pick (providers that take any model name). canList: the server can list
+  // the models it offers (Ollama).
+  extraModels: string[]; canList: boolean;
   // agentChat: this provider can run assistant chats (Ollama). useAs: how this workspace uses it there.
   agentChat: boolean; useAs: 'default' | 'fallback' | null;
 };
@@ -177,7 +180,7 @@ export type AiLayerView = {
   canManage: boolean;
   catalog: { name: string; label: string; description: string; yours: boolean }[];
   roles: string[];
-  providers: { provider: LlmProvider; label: string; model: string; models: string[] | null }[];
+  providers: { provider: LlmProvider; label: string; model: string; models: string[] | null; choices?: string[] }[];
   limits: { dailyTokenCap: number; usedToday: number | null };
   command: { runs: number; tokens: number } | null;
   // Last 30 days, admins only.

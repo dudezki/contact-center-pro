@@ -109,7 +109,12 @@ onBeforeUnmount(() => emit('drawer', false));
               <li v-for="(item, index) in models" :key="index">
                 <UiSelect v-model="item.provider" :label="`Provider ${index + 1}`" :options="providerOptions" @change="item.model = ''; dirty = true" />
                 <UiSelect v-if="saved(item.provider)?.models" v-model="item.model" :label="`Model ${index + 1}`" :options="modelOptions(item.provider)" @change="dirty = true" />
-                <input v-else v-model="item.model" :aria-label="`Model ${index + 1}`" maxlength="100" autocomplete="off" :placeholder="saved(item.provider)?.model ?? 'Model name'">
+                <input v-else v-model="item.model" :aria-label="`Model ${index + 1}`" maxlength="100" autocomplete="off" :placeholder="saved(item.provider)?.model ?? 'Model name'"
+                  :list="saved(item.provider)?.choices?.length ? `agent-models-${index}` : undefined">
+                <!-- The workspace's saved models for this provider (Settings, Integrations); any other name still works. -->
+                <datalist v-if="saved(item.provider)?.choices?.length" :id="`agent-models-${index}`">
+                  <option v-for="name in saved(item.provider)!.choices" :key="name" :value="name" />
+                </datalist>
                 <span class="model-actions">
                   <button class="icon-button" type="button" :disabled="index === 0" aria-label="Try earlier" @click="move(index, -1)"><Icon name="up" /></button>
                   <button class="icon-button" type="button" :disabled="index === models.length - 1" aria-label="Try later" @click="move(index, 1)"><Icon name="down" /></button>
