@@ -172,7 +172,7 @@ onBeforeUnmount(() => { controller.abort(); removeEventListener('popstate', onPo
       <div v-if="shown.length" class="table-wrap bleed"><table v-cards class="inbox company-table" aria-label="Companies">
         <thead><tr><th scope="col">Company</th><th v-if="target" scope="col">Fit</th><th scope="col" class="hide-sm">Industry</th><th scope="col" class="numeric">Contacts</th><th scope="col" class="numeric hide-sm">Open leads</th><th scope="col" class="hide-sm hide-md">Enriched</th><th scope="col" class="view-col"><span class="sr-only">Details</span></th></tr></thead>
         <tbody><tr v-for="item in paged" :key="item.id">
-          <td><span class="person-cell company-cell"><span class="avatar row-avatar company-logo" :class="'tone-' + tone(item.name)" aria-hidden="true">{{ initials(item.name) }}</span>
+          <td><span class="person-cell company-cell"><img v-if="item.photo" class="avatar row-avatar company-logo" :src="item.photo" alt=""><span v-else class="avatar row-avatar company-logo" :class="'tone-' + tone(item.name)" aria-hidden="true">{{ initials(item.name) }}</span>
             <span class="person-cell-text"><a class="subject company-name" :href="pageUrl(item.slug)" @click.prevent="emit('navigate', pageUrl(item.slug))">{{ item.name }}</a>
               <a v-if="item.website" class="company-site" :href="item.website" target="_blank" rel="noopener noreferrer" :aria-label="`${shortSite(item.website)} (opens in a new tab)`">{{ shortSite(item.website) }}</a>
               <span v-else class="meta">No website</span></span>

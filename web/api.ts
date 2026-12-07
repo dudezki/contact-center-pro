@@ -227,7 +227,8 @@ export type ContactProfile = {
   companyOptions: { id: string; name: string }[];
   person: { id: string; slug: string; name: string; phone: string; email: string | null; company: string | null; title: string | null; segment: Segment;
     doNotCall: boolean; source: string; owner: string | null; createdAt: string; updatedAt: string;
-    location: string | null; linkedinUrl: string | null; enrichedAt: string | null };
+    location: string | null; linkedinUrl: string | null; enrichedAt: string | null;
+    facebookUrl: string | null; instagramUrl: string | null; youtubeUrl: string | null; xUrl: string | null; photo: string | null };
   enrichment: { field: EnrichmentField; from: string | null; to: string; source: string; mode: 'native' | 'sandbox' | 'live'; by: string | null; at: string }[];
   leads: { id: string; slug: string; status: LeadStatus; source: string; campaign: string | null; owner: string | null; createdAt: string; updatedAt: string }[];
   campaigns: { name: string; slug: string; direction: 'inbound' | 'outbound'; campaignStatus: Campaign['status']; status: string; attempts: number; updatedAt: string }[];
@@ -245,7 +246,7 @@ export type FitTarget = { key: string; kind: 'workspace' | 'campaign'; label: st
 export type CompanyWeb = { website: string | null; linkedinUrl: string | null; facebookUrl: string | null; instagramUrl: string | null;
   youtubeUrl: string | null; xUrl: string | null };
 export type CompanyRow = CompanyWeb & { id: string; slug: string; name: string; industry: string | null; companySize: string | null;
-  location: string | null; enrichedAt: string | null; createdAt: string; contacts: number; openLeads: number; fit: Fit | null };
+  location: string | null; enrichedAt: string | null; createdAt: string; contacts: number; openLeads: number; fit: Fit | null; photo: string | null };
 export type CompanyList = { canManage: boolean; industries: string[]; fitTargets: FitTarget[]; fitFor: string | null; companies: CompanyRow[] };
 export type CompanyField = 'name' | 'industry' | 'company_size' | 'website' | 'linkedin_url' | 'location' | 'facebook_url' | 'instagram_url' | 'youtube_url' | 'x_url';
 // A workspace's own ideal customer profile (docs/24-companies.md, "Ideal customers").
@@ -264,7 +265,7 @@ export type CampaignMatches = { client: string | null; hasProfile: boolean;
 export type CompanyProfile = {
   canManage: boolean; canCampaign: boolean; industries: string[];
   company: CompanyWeb & { id: string; slug: string; name: string; industry: string | null; companySize: string | null;
-    location: string | null; createdBy: string | null; createdAt: string; updatedAt: string };
+    location: string | null; createdBy: string | null; createdAt: string; updatedAt: string; photo: string | null };
   // Every workspace profile and live campaign profile this company was scored against, best first.
   fits: (FitTarget & Fit)[];
   contacts: { id: string; slug: string; name: string; title: string | null; email: string | null; doNotCall: boolean; primary: boolean; leadStatus: LeadStatus | null }[];
@@ -275,7 +276,8 @@ export type CompanyProfile = {
   // People who could be linked, for managers: every contact with their primary company's name.
   people: { id: string; name: string; company: string | null }[];
 };
-export type ContactField = 'full_name' | 'phone' | 'email' | 'company' | 'title' | 'segment' | 'do_not_call' | EnrichmentField;
+export type ContactField = 'full_name' | 'phone' | 'email' | 'company' | 'title' | 'segment' | 'do_not_call' | EnrichmentField
+  | 'facebook_url' | 'instagram_url' | 'youtube_url' | 'x_url';
 export type ContactFieldChange = { field: ContactField; from: string | null; to: string | null; source: 'edit' | 'enrichment'; provider: string | null; by: string | null; at: string };
 export type ContactActivity = {
   kind: 'note' | 'call' | 'conversation' | 'campaign' | 'lead' | 'created'; id: string; at: string; title: string;
@@ -428,6 +430,11 @@ const messages: Record<string,string> = {
   invalid_company_instagram: 'Enter an Instagram profile, like https://www.instagram.com/name.',
   invalid_company_youtube: 'Enter a YouTube channel, like https://www.youtube.com/@name.',
   invalid_company_x: 'Enter an X profile, like https://x.com/name.',
+  invalid_facebook: 'Enter a Facebook profile, like https://www.facebook.com/name.',
+  invalid_instagram: 'Enter an Instagram profile, like https://www.instagram.com/name.',
+  invalid_youtube: 'Enter a YouTube channel, like https://www.youtube.com/@name.',
+  invalid_x: 'Enter an X profile, like https://x.com/name.',
+  photo_not_found: 'That photo is no longer there.',
   invalid_icp_name: 'Name the profile in up to 80 characters.',
   invalid_icp: 'Check the profile: up to 20 items in each list, 60 characters each, and the text fields within their limits.',
   invalid_icp_size: 'Choose company sizes from the list.',
@@ -639,7 +646,12 @@ export type LogRun = {
 
 // Avatar uploads: the picture is cropped to a centred square and scaled to 256×256 in the browser, as WebP (or PNG
 // where the browser cannot encode WebP), then sent as the raw body. The server checks type and size again.
-export async function uploadAgentAvatar(tenant: string, agent: string, file: File): Promise<string | null> {
+export const uploadAgentAvatar = async (tenant: string, agent: string, file: File) =>
+  (await uploadPicture(`/api/tenants/${tenant}/ai-agents/${agent}/avatar`, file)).avatar ?? null;
+// Company and contact photos (server/record-photos.ts), the same way.
+export const uploadRecordPhoto = async (tenant: string, kind: 'companies' | 'contacts', id: string, file: File) =>
+  (await uploadPicture(`/api/tenants/${tenant}/${kind}/${id}/photo`, file)).photo ?? null;
+async function uploadPicture(url: string, file: File): Promise<{ avatar?: string | null; photo?: string | null }> {
   if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') throw new ApiError(415, 'avatar_type_not_allowed');
   const bitmap = await createImageBitmap(file).catch(() => { throw new ApiError(415, 'avatar_type_not_allowed'); });
   const side = Math.min(bitmap.width, bitmap.height);
@@ -651,9 +663,9 @@ export async function uploadAgentAvatar(tenant: string, agent: string, file: Fil
   let blob = await encode('image/webp');
   if (!blob || blob.type !== 'image/webp') blob = await encode('image/png');
   if (!blob) throw new ApiError(415, 'avatar_type_not_allowed');
-  const response = await fetch(`/api/tenants/${tenant}/ai-agents/${agent}/avatar`, { method: 'POST', body: blob,
+  const response = await fetch(url, { method: 'POST', body: blob,
     headers: { 'Content-Type': 'application/octet-stream', 'X-Dashboard-Action': '1' } });
-  const body = await response.json().catch(() => ({})) as { avatar?: string | null; code?: string };
+  const body = await response.json().catch(() => ({})) as { avatar?: string | null; photo?: string | null; code?: string };
   if (!response.ok) throw new ApiError(response.status, body.code ?? '');
-  return body.avatar ?? null;
+  return body;
 }

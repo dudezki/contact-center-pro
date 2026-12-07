@@ -2,7 +2,8 @@
 // A company's record page at /workspaces/:workspace/companies/:slug (docs/24-companies.md). It follows the contact
 // page (web/ContactPage.vue): details on the left, the activity of the company's contacts in the middle, and a rail
 // of related records on the right. A company has no notes or calls of its own: calls, conversations and notes are
-// its contacts', each titled with the contact's name. Managers (canManage) edit the details in place (ContactField
+// its contacts', each titled with the contact's name. Managers (canManage) edit the logo, name and web pages in the
+// Edit profile drawer (the pencil beside the name, web/ProfileEditor.vue), the other details in place (ContactField
 // against PATCH /companies/:id), link and unlink contacts, add the contacts to an outbound campaign they run or save
 // them as a prospect list, and enrich them. The server checks every one of those again.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -10,6 +11,7 @@ import CompanyLinks from './CompanyLinks.vue';
 import Icon from './Icon.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
 import ProfileState from './ProfileState.vue';
+import ProfileEditor, { type ProfileLink } from './ProfileEditor.vue';
 import OverflowTabs from './OverflowTabs.vue';
 import ContactField, { type FieldDef } from './ContactField.vue';
 import type { QuickTarget } from './QuickDetails.vue';
@@ -20,7 +22,7 @@ import { bandLabel, factorText } from './fit';
 import { toast } from './toasts';
 
 const props = defineProps<{ tenant: string; slug: string }>();
-const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; enrich: [people: { id: string; name: string }[]]; title: [name: string] }>();
+const emit = defineEmits<{ navigate: [url: string]; quick: [target: QuickTarget]; enrich: [people: { id: string; name: string }[]]; title: [name: string]; drawer: [open: boolean] }>();
 
 const data = ref<CompanyProfile>();
 const problem = ref('');
@@ -49,27 +51,27 @@ const sizeOptions: SelectOption[] = ['1-10', '11-50', '51-200', '201-1000', '100
 const empty = computed(() => data.value?.canManage ? 'Add' : '–');
 const patchUrl = computed(() => `${base()}/companies/${data.value?.company.id}`);
 const historyUrl = computed(() => `${base()}/companies/${data.value?.company.id}/history`);
-const linkFields = computed<FieldDef[]>(() => {
+// The web pages, edited in the Edit profile drawer and shown as icon links under the name.
+const editing = ref(false);
+const profileLinks = computed<ProfileLink[]>(() => {
   const company = data.value?.company;
   if (!company) return [];
   return [
-    { field: 'website', key: 'website', label: 'Web', raw: company.website, input: 'url', max: 200, clearable: true, placeholder: 'https://example.com',
-      href: company.website ?? undefined, display: company.website?.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '') ?? empty.value },
-    { field: 'linkedin_url', key: 'linkedinUrl', label: 'LinkedIn', raw: company.linkedinUrl, input: 'url', max: 200, clearable: true,
-      placeholder: 'https://www.linkedin.com/company/name', href: company.linkedinUrl ?? undefined,
-      display: company.linkedinUrl?.replace(/^https:\/\/(www\.)?linkedin\.com/, '') ?? empty.value },
-    // The other web pages show as the handle after the site's address; the server checks each address's shape.
-    ...([['facebook_url', 'facebookUrl', 'Facebook', 'https://www.facebook.com/name'], ['instagram_url', 'instagramUrl', 'Instagram', 'https://www.instagram.com/name'],
-      ['youtube_url', 'youtubeUrl', 'YouTube', 'https://www.youtube.com/@name'], ['x_url', 'xUrl', 'X', 'https://x.com/name']] as const)
-      .map(([field, key, label, placeholder]): FieldDef => ({ field, key, label, raw: company[key], input: 'url', max: 200, clearable: true, placeholder,
-        href: company[key] ?? undefined, display: company[key]?.replace(/^https:\/\/(www\.)?[^/]+/, '') ?? empty.value }))
+    { key: 'website', label: 'Website', icon: 'globe', value: company.website, placeholder: 'https://example.com' },
+    { key: 'linkedinUrl', label: 'LinkedIn', icon: 'linkedin', value: company.linkedinUrl, placeholder: 'https://www.linkedin.com/company/name' },
+    { key: 'facebookUrl', label: 'Facebook', icon: 'facebook', value: company.facebookUrl, placeholder: 'https://www.facebook.com/name' },
+    { key: 'instagramUrl', label: 'Instagram', icon: 'instagram', value: company.instagramUrl, placeholder: 'https://www.instagram.com/name' },
+    { key: 'youtubeUrl', label: 'YouTube', icon: 'youtube', value: company.youtubeUrl, placeholder: 'https://www.youtube.com/@name' },
+    { key: 'xUrl', label: 'X', icon: 'x', value: company.xUrl, placeholder: 'https://x.com/name' }
   ];
 });
+watch(editing, (open) => emit('drawer', open));
+function profileSaved() { editing.value = false; void load(); }
+function photoChanged(url: string | null) { if (data.value) data.value.company.photo = url; }
 const aboutFields = computed<FieldDef[]>(() => {
   const company = data.value?.company;
   if (!company) return [];
   return [
-    { field: 'name', key: 'name', label: 'Name', raw: company.name, display: company.name, max: 120 },
     // Industry is picked from the workspace's list, the same list contacts used, so it is spelled one way.
     { field: 'industry', key: 'industry', label: 'Industry', raw: company.industry, display: company.industry ?? empty.value, input: 'select', clearable: true,
       options: data.value!.industries.map((name) => ({ value: name, label: name })), create: { noun: 'industry', max: 80, add: addIndustry } },
@@ -166,7 +168,7 @@ function fieldSaved() { void load(); }
 
 onMounted(load);
 watch(() => props.slug, () => { filter.value = 'all'; linkPick.value = ''; campaignPick.value = ''; void load(); });
-onBeforeUnmount(() => controller.abort());
+onBeforeUnmount(() => { controller.abort(); if (editing.value) emit('drawer', false); });
 </script>
 
 <template>
@@ -176,17 +178,21 @@ onBeforeUnmount(() => controller.abort());
         <div class="record-title">
           <p class="back"><a :href="page('companies')" @click.prevent="emit('navigate', page('companies'))">← All companies</a></p>
           <div class="record-name">
-            <span v-if="data" class="record-avatar company-avatar" aria-hidden="true">{{ initials }}</span>
+            <template v-if="data">
+              <button v-if="data.canManage" type="button" class="record-avatar-edit" aria-label="Edit profile" @click="editing = true">
+                <img v-if="data.company.photo" class="record-avatar company-avatar" :src="data.company.photo" alt="">
+                <span v-else class="record-avatar company-avatar" aria-hidden="true">{{ initials }}</span>
+              </button>
+              <img v-else-if="data.company.photo" class="record-avatar company-avatar" :src="data.company.photo" alt="">
+              <span v-else class="record-avatar company-avatar" aria-hidden="true">{{ initials }}</span>
+            </template>
             <div>
-              <h1>{{ data?.company.name ?? 'Company' }}</h1>
+              <h1 class="record-heading"><span>{{ data?.company.name ?? 'Company' }}</span><button v-if="data?.canManage" type="button" class="name-edit"
+                aria-label="Edit profile" data-tip="Edit profile" @click="editing = true"><Icon name="edit" /></button></h1>
               <p v-if="data" class="subtitle">{{ [data.company.industry, data.company.location].filter(Boolean).join(' · ') || `${data.contacts.length} ${data.contacts.length === 1 ? 'contact' : 'contacts'}` }}</p>
-              <CompanyLinks v-if="data" :company="data.company" :name="data.company.name" />
+              <CompanyLinks v-if="data" :company="data.company" :name="data.company.name" website />
             </div>
           </div>
-          <dl v-if="data" class="record-basics company-basics">
-            <ContactField v-for="def in linkFields" :key="def.field" :def="def" :can-edit="data.canManage" :tenant="tenant" :person-id="data.company.id"
-              :patch-url="patchUrl" :history-url="historyUrl" @saved="fieldSaved" />
-          </dl>
         </div>
         <section v-if="data" class="record-compose" aria-label="Activity">
           <h2 class="sr-only">Activity</h2>
@@ -343,5 +349,13 @@ onBeforeUnmount(() => controller.abort());
         </section>
       </template>
     </aside>
+    <Teleport to="body">
+      <Transition name="slide">
+        <div v-if="editing && data" class="panel-layer">
+          <ProfileEditor :tenant="tenant" kind="companies" :id="data.company.id" :name="data.company.name" :photo="data.company.photo" :links="profileLinks"
+            @close="editing = false" @saved="profileSaved" @photo="photoChanged" />
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>

@@ -19,14 +19,21 @@ Code:
 - **Company.** `name` (1 to 120 characters, unique in the workspace whatever the case), `industry` (from the
   workspace's industry list, docs/09-quick-view.md, Industry), `company_size` (`1-10` to `1001+`), `website`,
   `linkedin_url` (a LinkedIn company page, `/company/…`), `facebook_url`, `instagram_url`, `youtube_url` (`@handle`,
-  `channel/…` or `c/…`), `x_url` (x.com or twitter.com, a 1 to 15 character handle; migration 045), `location`, and a
-  `slug` for its page
+  `channel/…` or `c/…`), `x_url` (x.com or twitter.com, a 1 to 15 character handle; migration 045), `location`, an
+  optional photo (its logo, `photo_hash`; migration 046), and a `slug` for its page
   (`/workspaces/:id/companies/:slug`). Renaming keeps the slug, so links keep working.
 - **Links.** `company_contacts` links contacts and companies many to many. Each contact has at most one **primary**
   company (a partial unique index). The primary company is what the Contacts list, prospecting, leads, campaigns and
   list drawers show as the contact's company (`primaryCompanySql()` in `server/companies.ts`).
 - **History.** Each change to a company's details is a `company_field_changes` row (old value, new value, who,
   correlation id), like a contact's field history. Enrichment writes there too.
+- **Photos.** A company's logo and a contact's photo live in `company_photos` and `person_photos` (migration 046),
+  one per record, deleted with it. As for assistant avatars, the browser crops the picture to a centred square and
+  scales it to 256×256, and the server takes only PNG, JPEG or WebP recognised by their bytes (never SVG), up to
+  256 KB, and serves it with a sandbox CSP and `nosniff`. The record keeps the picture's SHA-256 (`photo_hash`), so a
+  list names the picture without reading it and its URL (`…/photo?v=<hash>`) changes with it.
+- **A contact's web pages.** A contact has the same `facebook_url`, `instagram_url`, `youtube_url` and `x_url` as a
+  company, in the same shapes, beside its LinkedIn profile (migration 046); the contact field history accepts them.
 - **Related records.** Leads, calls, conversations, notes, campaigns and prospect lists belong to contacts; a company
   reaches them through its linked contacts. Nothing is copied onto the company.
 - **Isolation.** All three tables have `tenant_id`, row-level security on `dashboard.tenant_id`, grants for
@@ -95,14 +102,14 @@ Where fit shows:
 | Action | Permission | Roles |
 | --- | --- | --- |
 | Open Companies and company pages | `crm` | admin, manager, supervisor |
-| Add, edit, link and unlink | `crm_manage` | admin, manager |
+| Add, edit, link and unlink; upload or remove a company's or contact's photo | `crm_manage` | admin, manager |
 | Add the company's contacts to a campaign | `campaign_manage`, and running that campaign | admin, manager |
 | Read ideal customer profiles and fit | `crm` | admin, manager, supervisor |
 | Add, edit and delete workspace profiles | `crm_manage` | admin, manager |
 
 A company in another workspace answers 404; a supervisor writing answers 403. Every write is audited:
-`company.create`, `company.update`, `company.link`, `company.unlink`, `company.enrich`, `icp.create`, `icp.update`,
-`icp.delete`.
+`company.create`, `company.update`, `company.link`, `company.unlink`, `company.enrich`, `company.photo`,
+`company.photo_remove`, `person.photo`, `person.photo_remove`, `icp.create`, `icp.update`, `icp.delete`.
 
 ## API
 
@@ -114,6 +121,9 @@ All under `/api/tenants/:tenant`.
 | `POST companies` | `crm_manage` | `name`, optional `industry`, `companySize`, `website`, `linkedinUrl`, `facebookUrl`, `instagramUrl`, `youtubeUrl`, `xUrl`, `location`. Answers `{ id, slug, name }`. 409 `company_exists` for a name already used in any case |
 | `GET companies/:slug` | `crm` | The company page: details, `fits` (every target scored, best first), `contacts` (with `primary` and an open lead's status), `leads`, `campaigns` (people and reached per campaign), `lists`, `activity`, and for managers `industries` and `people` to link |
 | `PATCH companies/:id` | `crm_manage` | Any of the fields above; null or `''` clears one (not the name). Validation: 400 `invalid_company`, `invalid_company_size`, `invalid_website`, `invalid_company_linkedin`, `invalid_company_facebook`, `invalid_company_instagram`, `invalid_company_youtube`, `invalid_company_x`, `invalid_location`, `unknown_industry`; 409 `company_exists` |
+| `POST companies/:id/photo`, `POST contacts/:id/photo` | `crm_manage` | The picture as the raw body (`application/octet-stream`), not JSON. Answers `{ photo }`, its URL. 413 `avatar_too_large`, 415 `avatar_type_not_allowed`, 400 `avatar_empty`, 404 for a record outside the workspace |
+| `DELETE companies/:id/photo`, `DELETE contacts/:id/photo` | `crm_manage` | Back to initials. Answers `{ photo: null }` |
+| `GET companies/:id/photo`, `GET contacts/:id/photo` | `crm` | The picture. 404 `photo_not_found` when there is none |
 | `GET companies/:id/history` | `crm` | `{ changes }` in the contact field history's shape |
 | `POST companies/:id/contacts` | `crm_manage` | `{ personId, primary? }`. Links the contact; it becomes the primary company with `primary: true`, when the contact has none, or when it already was. Answers `{ primary }` |
 | `DELETE companies/:id/contacts` | `crm_manage` | `{ personId }`. When it was the contact's primary company, the contact's longest-held other company becomes primary. 404 `company_link_not_found` |
@@ -123,7 +133,9 @@ All under `/api/tenants/:tenant`.
 | `DELETE icp-profiles/:id` | `crm_manage` | 404 `icp_not_found`. Campaign profiles are not affected |
 
 `GET contacts/:slug` also answers `talk`, the contact's talking points (null when neither a campaign nor a workspace
-profile applies).
+profile applies). Companies in `GET companies`, the company in `GET companies/:slug` and the person in
+`GET contacts/:slug` carry `photo`, the picture's URL or null. `PATCH contacts/:id` also takes `facebookUrl`,
+`instagramUrl`, `youtubeUrl` and `xUrl` (400 `invalid_facebook`, `invalid_instagram`, `invalid_youtube`, `invalid_x`).
 
 On a contact, `PATCH contacts/:id` with `company` sets the **primary** company by name: it finds the company in any
 case and spacing, or adds it, and replaces the old primary link. `company: null` removes the primary link, and
@@ -134,16 +146,15 @@ history as before. `industry`, `companySize` and `website` are no longer contact
 
 - **Companies list** (CRM → Companies). Two views with their own address: **Companies** and **Ideal customers**.
   The list: tabs by fit band with counts, search by name, industry, place or website, **Fit for** and Industry
-  filters. Each row: a square logo, the name (a link) with the website under it (opens in a new tab), the web pages
+  filters. Each row: a square logo (the uploaded one, else initials), the name (a link) with the website under it (opens in a new tab), the web pages
   as icon links on the right, the fit pill, industry with size and location, linked contacts, open leads and when it
   was last enriched. Managers get **New company**, which opens the shared drawer.
 - **Ideal customers.** One card per workspace profile: criteria as tags, how many companies fit strongly or
   partially, and how to talk to them. Managers add, edit and delete profiles in the shared drawer; workspace
   industries not yet in the profile are one click to add.
 - **Company page.** The contact page's layout:
-  - Head: name, industry and location with the web pages as icon links, then website, LinkedIn, Facebook, Instagram,
-    YouTube and X as inline-editable fields.
-  - About: name, industry (the workspace's list, with "Add industry"), size, location, contacts count, who added it.
+  - Head: logo, name, industry and location, and the website and web pages as icon links. See **Editing a profile**.
+  - About: industry (the workspace's list, with "Add industry"), size, location, contacts count, who added it.
   - Activity: calls, conversations and notes of every linked contact, newest first, each titled with the contact's
     name. Notes are written on the contact's own page.
   - Rail: **Ideal-customer fit** (see Ideal customers), **Contacts** (primary chip; managers make this the contact's primary company, remove a contact, or link
@@ -154,7 +165,23 @@ history as before. `industry`, `companySize` and `website` are no longer contact
   right column lists the contact's companies, primary first, three at a time; "View more" shows the rest in place.
   Managers press **Associate** to link an existing company or create one by name (`POST companies`, then
   `POST companies/:id/contacts`), and on each row make it the primary company or remove the association. Lead pages
-  link the company.
+  link the company. The head shows the contact's photo, name, and web pages as icon links; LinkedIn is no longer an
+  About field.
+
+### Editing a profile
+
+On the company page and the contact page, the photo, the name and the web pages are edited together in one drawer,
+**Edit profile** (`web/ProfileEditor.vue`, the shared drawer). Managers open it from the pencil that appears beside
+the name on hover or keyboard focus (always shown on touch screens), or by pressing the photo. Others see no pencil,
+and the photo is not a button for them.
+
+- **Photo.** Upload, Replace and Remove apply right away (Remove asks first). The page's CSP allows no `blob:` images,
+  so a picked picture cannot be previewed before it is uploaded; the drawer shows it once it is saved.
+- **Name and web pages.** A company has website, LinkedIn, Facebook, Instagram, YouTube and X; a contact has the same
+  without the website. **Save** sends one `PATCH` with only what changed, so an untouched address is never checked
+  again; an emptied one is cleared. A rejected value keeps the drawer open with the server's message.
+- **History.** Each saved change is in the record's field history as before, but the web pages no longer have a
+  field row, so their history has nowhere to open in the page yet.
 
 ## Enrichment
 

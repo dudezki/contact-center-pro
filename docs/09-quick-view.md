@@ -87,8 +87,9 @@ The contact page is a three-column record:
   last ran, its latest three changes with "Show all", and Enrich again for managers. A new integration adds a card
   with the same parts (icon, title, status chip, rows, footer); the rail scrolls rather than squashing cards.
 
-There is no Edit button or edit drawer on the page: managers change one field at a time in its popover
-(`web/ContactField.vue`). The Contacts table keeps its row Quick edit. At 900 px and below the rail drops under the
+Managers change the basic details one field at a time in its popover (`web/ContactField.vue`). The photo, name and
+web pages are the exception: they are edited together in the **Edit profile** drawer, opened from the pencil beside
+the name or by pressing the photo (docs/24-companies.md, "Editing a profile"). The Contacts table keeps its row Quick edit. At 900 px and below the rail drops under the
 activity as a plain section; on phones everything stacks.
 
 ### Industry

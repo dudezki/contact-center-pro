@@ -8,7 +8,7 @@ import { context, tenantAction } from './policy.ts';
 
 const MAX_BYTES = 256 * 1024;
 
-function imageType(data: Buffer) {
+export function imageType(data: Buffer) {
   const starts = (...bytes: number[]) => bytes.every((byte, index) => data[index] === byte);
   if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
   if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';
@@ -16,7 +16,7 @@ function imageType(data: Buffer) {
   return null;
 }
 
-async function readImage(req: IncomingMessage) {
+export async function readImage(req: IncomingMessage) {
   const declared = Number(req.headers['content-length'] ?? 0);
   if (declared > MAX_BYTES) { req.resume(); return reject(413, 'avatar_too_large'); }
   const chunks: Buffer[] = [];

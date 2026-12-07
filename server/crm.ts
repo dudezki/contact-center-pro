@@ -5,7 +5,7 @@ import { audit, enterControl, enterTenant, reject, type Actor, type Client } fro
 import { context, uuid } from './policy.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
 import { memberNames } from './names.ts';
-import { companyName, primaryCompanySql, setPrimaryCompany } from './companies.ts';
+import { companyName, facebookPattern, instagramPattern, primaryCompanySql, setPrimaryCompany, xPattern, youtubePattern } from './companies.ts';
 
 const segments = ['consumer', 'small_business', 'enterprise'] as const;
 const openLead = "('new', 'contacted', 'mql', 'qualified')";
@@ -90,7 +90,12 @@ const editable: Record<string, [string, (value: unknown) => unknown]> = {
   segment: ['segment', (value) => typeof value === 'string' && (segments as readonly string[]).includes(value) ? value : reject(400, 'invalid_segment')],
   doNotCall: ['do_not_call', (value) => typeof value === 'boolean' ? value : reject(400, 'invalid_contact')],
   location: ['location', optional(120)],
-  linkedinUrl: ['linkedin_url', optional(200, linkedinPattern, 'invalid_linkedin')]
+  linkedinUrl: ['linkedin_url', optional(200, linkedinPattern, 'invalid_linkedin')],
+  // A contact's own pages, in the same shapes as a company's (companies.ts).
+  facebookUrl: ['facebook_url', optional(200, facebookPattern, 'invalid_facebook')],
+  instagramUrl: ['instagram_url', optional(200, instagramPattern, 'invalid_instagram')],
+  youtubeUrl: ['youtube_url', optional(200, youtubePattern, 'invalid_youtube')],
+  xUrl: ['x_url', optional(200, xPattern, 'invalid_x')]
 };
 const stored = (value: unknown) => value === null || value === undefined ? null : String(value);
 
