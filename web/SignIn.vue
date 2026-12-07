@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import BrandLogo from './BrandLogo.vue';
+import QuickView from './QuickView.vue';
+import { ApiError, api } from './api';
 import { publicConfig } from './config';
+import { toast } from './toasts';
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 
 const user = defineModel<string>('user', { required: true });
@@ -9,7 +12,33 @@ defineProps<{ busy: boolean; error: string }>();
 const emit = defineEmits<{ submit: []; go: [path: string] }>();
 // With self-serve accounts open (docs/23-self-serve-signup.md) the same field takes an email.
 const selfServe = ref(false);
-onMounted(async () => { selfServe.value = (await publicConfig()).selfServe; });
+// On the public demo site (DEMO_SITE_MODE=demo) the seeded accounts are not listed and do not sign in: a visitor
+// requests a demo and gets their own logins by email, for two hours (server/demo.ts).
+const demoSite = ref(false);
+onMounted(async () => { const config = await publicConfig(); selfServe.value = config.selfServe; demoSite.value = config.demoSite === true; });
+
+const DEMO_HOURS = 2;
+const requesting = ref(false);
+const request = ref({ name: '', email: '', reason: '' });
+const requestBusy = ref(false);
+const requestProblem = ref('');
+const sentTo = ref('');
+async function requestDemo() {
+  requestBusy.value = true;
+  requestProblem.value = '';
+  try {
+    const { name, email, reason } = request.value;
+    await api('/api/demo-requests', 'POST', { name, email, reason });
+    sentTo.value = email.trim();
+    requesting.value = false;
+    request.value = { name: '', email: '', reason: '' };
+    toast.success(`Demo logins sent to ${sentTo.value}.`);
+  } catch (reason) {
+    requestProblem.value = reason instanceof ApiError ? reason.message : 'Something went wrong. Try again.';
+  } finally {
+    requestBusy.value = false;
+  }
+}
 function go(event: MouseEvent, path: string) {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
   event.preventDefault();
@@ -116,11 +145,11 @@ const index = (account: Account) => accounts.indexOf(account);
 </script>
 
 <template>
-  <div class="auth">
+  <div class="auth" :inert="requesting || undefined">
     <section class="promo" aria-labelledby="promo-title">
       <div class="promo-top">
         <span class="wordmark light" role="img" aria-label="Contact Center Pro"><BrandLogo on-dark /></span>
-        <span class="promo-tag">{{ sharedPassword ? 'Hosted synthetic demo' : 'Local synthetic environment' }}</span>
+        <span class="promo-tag">{{ demoSite || sharedPassword ? 'Hosted synthetic demo' : 'Local synthetic environment' }}</span>
       </div>
 
       <div class="promo-body">
@@ -160,19 +189,21 @@ const index = (account: Account) => accounts.indexOf(account);
     <main id="main" tabindex="-1" class="auth-panel">
       <div class="auth-form-wrap">
         <h1>Sign in</h1>
-        <p class="subtitle">{{ selfServe ? 'Use your work email, or a demo account.' : 'Use a demo account.' }} Nothing here touches real customers.</p>
+        <p v-if="demoSite" class="subtitle">Use the demo logins we emailed you. Nothing here touches real customers.</p>
+        <p v-else class="subtitle">{{ selfServe ? 'Use your work email, or a demo account.' : 'Use a demo account.' }} Nothing here touches real customers.</p>
 
         <form class="auth-form" @submit.prevent="emit('submit')">
           <div ref="picker" class="picker">
             <label for="sign-in-user">{{ selfServe ? 'Email or demo username' : 'Username' }}</label>
-            <div class="field-group">
-              <input id="sign-in-user" v-model="user" autocomplete="username" required maxlength="254" spellcheck="false" autocapitalize="none">
-              <button ref="trigger" type="button" class="dots" aria-label="Choose a demo account" aria-haspopup="listbox"
+            <div class="field-group" :class="{ single: demoSite }">
+              <input id="sign-in-user" v-model="user" autocomplete="username" required maxlength="254" spellcheck="false" autocapitalize="none"
+                :placeholder="demoSite ? 'ns-admin-k7q2' : undefined">
+              <button v-if="!demoSite" ref="trigger" type="button" class="dots" aria-label="Choose a demo account" aria-haspopup="listbox"
                 :aria-expanded="open" aria-controls="demo-accounts" @click="open ? hide() : show()" @keydown.down.prevent="show">
                 <span aria-hidden="true"><i></i><i></i><i></i></span>
               </button>
             </div>
-            <div v-if="open" id="demo-accounts" class="picker-menu" :class="{ up: upward }" :style="{ maxHeight: maxHeight + 'px' }" role="listbox" aria-label="Demo accounts" @keydown="keydown">
+            <div v-if="open && !demoSite" id="demo-accounts" class="picker-menu" :class="{ up: upward }" :style="{ maxHeight: maxHeight + 'px' }" role="listbox" aria-label="Demo accounts" @keydown="keydown">
               <template v-for="group in groups" :key="group.label">
                 <p class="picker-group" aria-hidden="true">{{ group.label }}</p>
                 <div v-for="account in group.accounts" :key="account.user" :ref="(element) => { if (element) options[index(account)] = element as HTMLElement; }"
@@ -192,13 +223,35 @@ const index = (account: Account) => accounts.indexOf(account);
           </div>
           <p v-if="error" class="alert" role="alert">{{ error }}</p>
           <button class="primary wide" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
+          <button v-if="demoSite" type="button" class="ghost wide" @click="requesting = true">Request a demo</button>
         </form>
 
         <p v-if="selfServe" class="auth-hint">New here? <a href="/signup" @click="go($event, '/signup')">Start a 14-day free trial</a>.</p>
-        <p v-if="sharedPassword" class="auth-hint">Public demo: choose an account with the <b aria-hidden="true">•••</b> button and the password fills in.</p>
+        <p v-if="demoSite && sentTo" class="auth-hint" role="status">Logins sent to <b>{{ sentTo }}</b>. Check your inbox, and the spam folder if it is not there in a minute.</p>
+        <p v-else-if="demoSite" class="auth-hint">No logins yet? Request a demo for a private copy of the Northstar workspace, with a login for every role, for {{ DEMO_HOURS }} hours.</p>
+        <p v-else-if="sharedPassword" class="auth-hint">Public demo: choose an account with the <b aria-hidden="true">•••</b> button and the password fills in.</p>
         <p v-else class="auth-hint">Passwords come from <code>scripts/seed.ts</code>. The seed prints them once and rotates them on every run.</p>
       </div>
       <p class="auth-foot">Synthetic data only. Live voice is planned for Milestone 4.</p>
     </main>
   </div>
+
+  <Teleport to="body">
+    <Transition name="slide">
+      <div v-if="requesting" class="panel-layer">
+        <QuickView title="Request a demo" :problem="requestProblem" @close="requesting = false">
+          <form id="demo-request-form" class="side-form create-form" @submit.prevent="requestDemo">
+            <p class="demo-request-lede">We email you a sign-in for each role (administrator, manager, quality, agent, finance and HR) in a private copy of the Northstar workspace. The logins and the copy last {{ DEMO_HOURS }} hours. All data is synthetic.</p>
+            <label>Name<input v-model="request.name" required maxlength="80" autocomplete="name"></label>
+            <label>Work email<input v-model="request.email" type="email" required maxlength="254" autocomplete="email" spellcheck="false" autocapitalize="none"></label>
+            <label>What would you like to see?<textarea v-model="request.reason" required maxlength="500" rows="4" placeholder="For example: how supervisors barge into calls, or how campaigns are set up."></textarea></label>
+          </form>
+          <template #footer>
+            <button class="ghost" type="button" @click="requesting = false">Cancel</button>
+            <button class="primary" type="submit" form="demo-request-form" :disabled="requestBusy">{{ requestBusy ? 'Setting up your demo…' : 'Email my logins' }}</button>
+          </template>
+        </QuickView>
+      </div>
+    </Transition>
+  </Teleport>
 </template>

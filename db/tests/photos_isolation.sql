@@ -1,5 +1,5 @@
 \set ON_ERROR_STOP on
--- Company and contact photos (migration 046): only PNG, JPEG or WebP; each workspace sees and changes only its own
+-- Company and contact photos (migration 047): only PNG, JPEG or WebP; each workspace sees and changes only its own
 -- photos; the control role has no access; deleting the record deletes its photo. Contacts' new web pages are recorded
 -- in field history.
 BEGIN;

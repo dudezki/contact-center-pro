@@ -31,7 +31,7 @@ There is no linter configured. Before pushing: `npm run typecheck`, then `npm ru
 
 Tests use `node:test` (`tests/` is not typechecked, so a duplicate `const` only shows up when the file runs):
 - `tests/basic`, `dialing`, `telephony`, `csp`, `points`, `vapi`, `agent-contract`, `ui-logic`, `conversation`, `planner` and `icp` `.test.ts` are pure unit tests. Run one directly with `node --test tests/telephony.test.ts`, and narrow it with `--test-name-pattern "<name>"`.
-- `tests/dashboard.test.ts`, `tests/finance.test.ts`, `tests/hr.test.ts` and `tests/accounts.test.ts` are end-to-end API tests (`accounts` also uses the check's owner database login to move a trial's end date). They need a running server plus `TEST_CREDENTIALS` and refuse to run otherwise, so run it only through `scripts/check-local.sh`. Because `npm test` globs `tests/*.test.ts`, plain `npm test` fails outside that script; run unit tests by file instead.
+- `tests/dashboard.test.ts`, `tests/finance.test.ts`, `tests/hr.test.ts`, `tests/accounts.test.ts` and `tests/demo.test.ts` are end-to-end API tests (`accounts` and `demo` also use the check's owner database login, to move a trial's end date or a demo's expiry; `demo` runs against a second server the script starts with `DEMO_SITE_MODE=demo`). They need a running server plus `TEST_CREDENTIALS` and refuse to run otherwise, so run it only through `scripts/check-local.sh`. Because `npm test` globs `tests/*.test.ts`, plain `npm test` fails outside that script; run unit tests by file instead.
 - `tests/mock-anthropic.ts` is a local stand-in for Claude, OpenAI, Google AI, Ollama, Apollo, Ably and Resend (email) endpoints. Checks never call real providers. When adding a provider call, route it through a `*_BASE_URL`-style override and extend the mock.
 
 Migrations are forward-only SQL files in `db/migrations/`, applied in lexical order; keep them idempotent (preview builds migrate the production database). A new migration takes the next free number; older ones share prefixes (`010_*`, `012_*`, `015_*`, …), which is fine. No reverse migrations exist. Add a new file and never edit an applied one. Tenant-isolation tests for new tables go in `db/tests/*_isolation.sql` and must be added to `scripts/check-local.sh`.
@@ -70,5 +70,6 @@ Migrations are forward-only SQL files in `db/migrations/`, applied in lexical or
 
 ## Conventions
 - Demo sign-in (`DEMO_AUTH=1`) is allowed only on a loopback host and origin unless `DEMO_AUTH_PUBLIC=1`. The server throws at startup otherwise.
+- `DEMO_SITE_MODE=demo` (the public Vercel site) hides the seeded accounts: visitors request a demo and get emailed logins to a private two-hour copy of Northstar (`server/demo.ts`, docs/26). `dev` (default, localhost) keeps the account picker.
 - Self-serve accounts (`SELF_SERVE=1`, `server/accounts.ts`, docs/23) are real email-and-password sign-ins that create a workspace on a 14-day trial. They live beside demo sign-in: an email signs in through `password_credentials`, a demo user name through `demo_credentials`.
 - Code comments explain *why* (security reasons, ordering, Vercel differences). Keep that style, and keep modules focused per feature.

@@ -26,7 +26,7 @@ const keyed = (value: string) => createHmac('sha256', limitKey).update(value).di
 
 // Counts recent attempts in a bucket and records this one. The advisory lock makes concurrent requests for the
 // same key count one after another. A refused attempt is rolled back with its transaction, so it does not count.
-async function limit(db: Client, bucket: string, value: string, max: number, minutes: number) {
+export async function limit(db: Client, bucket: string, value: string, max: number, minutes: number) {
   const key = keyed(value);
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [bucket + ':' + key]);
   const { rows: [row] } = await db.query(`SELECT count(*)::int AS n FROM dashboard.auth_attempts
@@ -36,11 +36,11 @@ async function limit(db: Client, bucket: string, value: string, max: number, min
   if (Math.random() < 0.02) await db.query("DELETE FROM dashboard.auth_attempts WHERE at < now() - interval '1 day'");
 }
 
-const text = (value: unknown, max: number) => {
+export const text = (value: unknown, max: number) => {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max) return reject(400, 'invalid_input');
   return value.trim();
 };
-const email = (value: unknown) => {
+export const email = (value: unknown) => {
   const address = typeof value === 'string' ? value.trim().toLowerCase() : '';
   if (address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) reject(400, 'invalid_account_email');
   return address;
