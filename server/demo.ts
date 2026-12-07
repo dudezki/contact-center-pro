@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { passwordHash } from './auth.ts';
 import { email, limit, text } from './accounts.ts';
 import { reject, transaction } from './db.ts';
-import { layout, sendEmail } from './email.ts';
+import { emailConfigured, layout, sendEmail } from './email.ts';
 import type { Input } from './control.ts';
 
 export const demoSite = () => process.env.DEMO_SITE_MODE === 'demo';
@@ -38,7 +38,7 @@ export async function requestDemo(body: Input, ip: string, origin: string) {
   const name = text(body.name, 80);
   const reason = text(body.reason, 500);
   // Without email the logins could reach no one: refuse before building a copy that would only be thrown away.
-  if (process.env.VERCEL && !(process.env.RESEND_API_KEY && process.env.EMAIL_FROM)) reject(503, 'email_unavailable');
+  if (process.env.VERCEL && !emailConfigured()) reject(503, 'email_unavailable');
   // One password for the set, hashed before the transaction (scrypt is slow on purpose).
   const password = randomBytes(12).toString('base64url');
   const salt = randomBytes(16).toString('hex');

@@ -27,7 +27,7 @@ Code:
    - a new user for every Northstar member, named `<subject>-<suffix>` (`ns-admin-k7q2`), with a new person record that keeps the name and avatar but not the email or phone;
    - one password for the set, for the members that sign in on Northstar (admin, manager, quality, agent, finance, HR);
    - Northstar's records from an allow-list of tables, with every id rewritten so links stay inside the copy.
-3. **Email.** After the commit the logins go to the requester through Resend (`server/email.ts`): one row per role, the password, the sign-in link and the end time. If the email fails, the copy is removed at once and the request answers with the email error. The logins are never returned to the page: only someone who can read the inbox gets in, so a made-up address gets nothing. On Vercel without `RESEND_API_KEY` and `EMAIL_FROM` the request is refused (`503 email_unavailable`) before any copy is made.
+3. **Email.** After the commit the logins go to the requester by email (`server/email.ts`: Gmail SMTP when `SMTP_USER` and `SMTP_PASS` are set, otherwise Resend): one row per role, the password, the sign-in link and the end time. If the email fails, the copy is removed at once and the request answers with the email error. The logins are never returned to the page: only someone who can read the inbox gets in, so a made-up address gets nothing. On Vercel with neither way to send set up, the request is refused (`503 email_unavailable`) before any copy is made.
    The copy runs in its own REPEATABLE READ transaction, after the request row is committed, so it reads Northstar as of one moment while the call simulator keeps writing (under READ COMMITTED a call made mid-copy broke a foreign key). If it fails, the request is ended.
 4. **Sign in.** A synthetic user signs in only while `demo_accounts.expires_at` is in the future, and its session ends at the same time (never later than the usual 8 hours).
 5. **End.** `dashboard.end_demo` deletes every row of the copy (any table with `tenant_id`, in as many passes as the foreign keys need), its users, people and sessions, and marks the request `ended`. It runs for expired demos before each new request and every minute in the background (`server/index.ts` locally, `catchUp()` on Vercel). The request row stays as the record of who asked and why.
@@ -49,6 +49,10 @@ A table added later is not copied until it is added to the list in `create_demo_
 ## Setting it up on Vercel
 
 1. Set `DEMO_SITE_MODE=demo` for Production (and Preview if previews should behave the same).
-2. Email must work: `RESEND_API_KEY` (Resend from the Vercel Marketplace) and `EMAIL_FROM`, a sender on a domain verified in Resend. Without them every request fails with `email_unavailable` and nothing is kept.
+2. Email must work, one of:
+   - **Gmail (no domain needed):** `SMTP_USER` (the Gmail address) and `SMTP_PASS` (an app password: Google Account → Security → 2-Step Verification → App passwords). Mail goes out from that address through `smtp.gmail.com:465`; Gmail allows about 500 messages a day. Optional: `SMTP_FROM` (default `Contact Center Pro <SMTP_USER>`), `SMTP_HOST`, `SMTP_PORT` for another provider (465, implicit TLS only).
+   - **Resend:** `RESEND_API_KEY` and `EMAIL_FROM`, a sender on a domain verified in Resend. Without a verified domain Resend only delivers to the account owner.
+
+   SMTP wins when both are set. Without either, every request fails with `email_unavailable` and nothing is kept. A wrong app password logs `email_failed smtp_535`.
 3. Optional: `DEMO_MAX_ACTIVE` (default 10). Each live copy is a full workspace that the call simulator also keeps moving.
 4. Redeploy. The migration runs in the build.
