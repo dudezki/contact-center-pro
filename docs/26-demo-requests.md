@@ -50,7 +50,7 @@ A table added later is not copied until it is added to the list in `create_demo_
 
 1. Set `DEMO_SITE_MODE=demo` for Production (and Preview if previews should behave the same).
 2. Email must work, one of:
-   - **Gmail (no domain needed):** `SMTP_USER` (the Gmail address) and `SMTP_PASS` (an app password: Google Account → Security → 2-Step Verification → App passwords). Mail goes out from that address through `smtp.gmail.com:465`; Gmail allows about 500 messages a day. Optional: `SMTP_FROM` (default `Contact Center Pro <SMTP_USER>`), `SMTP_HOST`, `SMTP_PORT` for another provider (465, implicit TLS only).
+   - **Gmail (no domain needed):** `SMTP_USER` (the Gmail address) and `SMTP_PASS`, or the team's shared `GMAIL_USER` and `GMAIL_APP_PASSWORD` linked to the project, (an app password: Google Account → Security → 2-Step Verification → App passwords). Mail goes out from that address through `smtp.gmail.com:465`; Gmail allows about 500 messages a day. Optional: `SMTP_FROM` (default `Contact Center Pro <SMTP_USER>`), `SMTP_HOST`, `SMTP_PORT` for another provider (465, implicit TLS only).
    - **Resend:** `RESEND_API_KEY` and `EMAIL_FROM`, a sender on a domain verified in Resend. Without a verified domain Resend only delivers to the account owner.
 
    SMTP wins when both are set. Without either, every request fails with `email_unavailable` and nothing is kept. A wrong app password logs `email_failed smtp_535`.

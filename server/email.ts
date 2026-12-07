@@ -35,8 +35,10 @@ ${table}
 }
 
 const smtp = () => {
-  const user = process.env.SMTP_USER?.trim();
-  const pass = process.env.SMTP_PASS?.replace(/\s+/g, ''); // Google shows app passwords in groups of four
+  // GMAIL_USER and GMAIL_APP_PASSWORD are the names of the team's shared Gmail variables (also used by the
+  // portfolio site), so linking them to this project is enough; SMTP_* win when both are set.
+  const user = (process.env.SMTP_USER || process.env.GMAIL_USER)?.trim();
+  const pass = (process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD)?.replace(/\s+/g, ''); // Google shows app passwords in groups of four
   if (!user || !pass) return undefined;
   const host = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
   // Gmail sends as the signed-in account whatever From says, so the default From is that account, with a name.
