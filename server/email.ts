@@ -1,11 +1,15 @@
 // Transactional email for self-serve accounts (docs/23-self-serve-signup.md): verification and password reset
-// links only. Sent through Resend's HTTP API (installed from the Vercel Marketplace, which sets RESEND_API_KEY).
-// RESEND_BASE_URL points checks at tests/mock-anthropic.ts; checks never call Resend.
+// links only, and demo logins (docs/26). Two ways to send, chosen by what is configured:
+// - SMTP (server/smtp.ts) when SMTP_USER and SMTP_PASS are set, for example a Gmail account with an app password.
+//   It needs no domain: Gmail sends from the account's own address to anyone.
+// - Resend's HTTP API (installed from the Vercel Marketplace, which sets RESEND_API_KEY) with EMAIL_FROM on a
+//   domain verified in Resend. RESEND_BASE_URL points checks at tests/mock-anthropic.ts; checks never call Resend.
 //
 // Without a key, a local server prints the link to its own log so sign-up can be tried end to end. It never
 // returns the link to the browser: that would let anyone verify an address they do not own. A hosted server
 // without a key refuses to send instead.
 import { reject } from './db.ts';
+import { sendSmtp } from './smtp.ts';
 
 export type Email = { to: string; subject: string; text: string; html: string; link: string };
 
@@ -30,7 +34,29 @@ ${table}
   return { text, html };
 }
 
+const smtp = () => {
+  const user = process.env.SMTP_USER?.trim();
+  const pass = process.env.SMTP_PASS?.replace(/\s+/g, ''); // Google shows app passwords in groups of four
+  if (!user || !pass) return undefined;
+  const host = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
+  // Gmail sends as the signed-in account whatever From says, so the default From is that account, with a name.
+  const from = process.env.SMTP_FROM?.trim() || `Contact Center Pro <${user}>`;
+  return { host, port: Number(process.env.SMTP_PORT) || 465, user, pass, from };
+};
+
+// Whether a hosted server can send at all: demo requests check this before building a copy for nobody.
+export const emailConfigured = () => Boolean(smtp() || (process.env.RESEND_API_KEY && process.env.EMAIL_FROM));
+
 export async function sendEmail(email: Email) {
+  const server = smtp();
+  if (server) {
+    await sendSmtp(server, email).catch((error: Error) => {
+      // The code only (smtp_535 is a wrong user or app password): never the address or the server's text.
+      console.error('email_failed', error.message);
+      reject(502, 'email_failed');
+    });
+    return;
+  }
   const key = process.env.RESEND_API_KEY;
   if (!key) {
     if (process.env.VERCEL) return reject(503, 'email_unavailable');

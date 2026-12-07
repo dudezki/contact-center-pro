@@ -86,6 +86,7 @@ The new tables are platform-plane, like `users` and `sessions`. They are granted
 | `RESEND_API_KEY` | Set by installing Resend from the Vercel Marketplace (`vercel integration add resend/resend-email`). |
 | `EMAIL_FROM` | Sender on a domain verified in Resend, for example `Lume <noreply@yourdomain>`. |
 | `RESEND_BASE_URL` | Checks only: points at `tests/mock-anthropic.ts`. |
+| `SMTP_USER`, `SMTP_PASS` | Instead of Resend, with no domain: a Gmail address and its app password (`server/smtp.ts`, docs/26). Used first when set. |
 
 Without `RESEND_API_KEY`, behaviour depends on where the server runs:
 - **Locally:** the server prints each link to its own log (`email_not_sent …`), so the flow can be tried without email.
