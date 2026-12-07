@@ -7,6 +7,7 @@
 // Steps hold labels and short details only, never tool results or file contents, because they are streamed to
 // the browser and saved on the chat turn.
 import { randomUUID } from 'node:crypto';
+import { createPlanTracker, type PlanItem } from './planner.ts';
 
 export type StepKind = 'read' | 'file' | 'agent' | 'note' | 'error';
 export type StepStatus = 'running' | 'done' | 'error';
@@ -21,7 +22,8 @@ export type ActivityEvent =
   | { type: 'step'; step: Step }
   | { type: 'thinking'; text: string }
   | { type: 'text'; text: string }
-  | { type: 'discard' };
+  | { type: 'discard' }
+  | { type: 'plan'; plan: PlanItem[] };
 
 export const MAX_STEPS = 60;
 const LABEL_CHARS = 120;
@@ -44,15 +46,22 @@ export interface Activity {
   discard(): void;
   /** A sink for an agent called by this step: its steps nest under `parent` and name the agent. */
   child(parent: string, agent: string): Activity;
+  /** Starts the question's plan (server/planner.ts); later steps tick it off. */
+  plan(items: PlanItem[]): void;
+  /** Credits planned reads to an agent that read those sources during its hand-off. */
+  credit(sources: string[], agent: string): void;
+  /** Closes the plan when the answer is done and returns it to save. */
+  finishPlan(ok: boolean): PlanItem[];
   readonly steps: Step[];
   readonly thought: string;
 }
 
 export function createActivity(send: (event: ActivityEvent) => void = () => {}): Activity {
   const steps: Step[] = [];
-  const state = { thought: '' };
+  const state = { thought: '', writing: false };
+  const tracker = createPlanTracker((plan) => send({ type: 'plan', plan }));
   const make = (parent: string | null, agent: string | undefined): Activity => {
-    const emit = (step: Step) => send({ type: 'step', step: { ...step } });
+    const emit = (step: Step) => { send({ type: 'step', step: { ...step } }); tracker.step(step); };
     const record = (kind: StepKind, label: string, status: StepStatus, detail?: string): Step => {
       const step: Step = { id: randomUUID(), kind, label: clip(label, LABEL_CHARS), status, startedAt: new Date().toISOString(),
         ...(parent ? { parent } : {}), ...(agent ? { agent } : {}), ...(detail ? { detail: clip(detail, DETAIL_CHARS) } : {}) };
@@ -80,8 +89,15 @@ export function createActivity(send: (event: ActivityEvent) => void = () => {}):
         state.thought += part;
         send({ type: 'thinking', text: part });
       },
-      text: (text) => { if (text) send({ type: 'text', text }); },
-      discard: () => send({ type: 'discard' }),
+      text: (text) => {
+        if (!text) return;
+        send({ type: 'text', text });
+        if (!parent && !state.writing) { state.writing = true; tracker.writing(true); }
+      },
+      discard: () => { send({ type: 'discard' }); if (!parent) { state.writing = false; tracker.writing(false); } },
+      plan: (items) => tracker.start(items),
+      finishPlan: (ok) => tracker.finish(ok),
+      credit: (sources, agent) => tracker.credit(sources, agent),
       child: (id, name) => make(id, clip(name, 60)),
       get steps() { return steps; },
       get thought() { return state.thought; },

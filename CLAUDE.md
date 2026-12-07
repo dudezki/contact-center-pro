@@ -30,7 +30,7 @@ npm run db:snapshot          # regenerate db/schema.sql from all migrations in a
 There is no linter configured. Before pushing: `npm run typecheck`, then `npm run build && scripts/check-local.sh`.
 
 Tests use `node:test` (`tests/` is not typechecked, so a duplicate `const` only shows up when the file runs):
-- `tests/basic`, `dialing`, `telephony`, `csp`, `points`, `vapi`, `agent-contract`, `ui-logic` and `conversation` `.test.ts` are pure unit tests. Run one directly with `node --test tests/telephony.test.ts`, and narrow it with `--test-name-pattern "<name>"`.
+- `tests/basic`, `dialing`, `telephony`, `csp`, `points`, `vapi`, `agent-contract`, `ui-logic`, `conversation` and `planner` `.test.ts` are pure unit tests. Run one directly with `node --test tests/telephony.test.ts`, and narrow it with `--test-name-pattern "<name>"`.
 - `tests/dashboard.test.ts`, `tests/finance.test.ts`, `tests/hr.test.ts` and `tests/accounts.test.ts` are end-to-end API tests (`accounts` also uses the check's owner database login to move a trial's end date). They need a running server plus `TEST_CREDENTIALS` and refuse to run otherwise, so run it only through `scripts/check-local.sh`. Because `npm test` globs `tests/*.test.ts`, plain `npm test` fails outside that script; run unit tests by file instead.
 - `tests/mock-anthropic.ts` is a local stand-in for Claude, OpenAI, Google AI, Ollama, Apollo, Ably and Resend (email) endpoints. Checks never call real providers. When adding a provider call, route it through a `*_BASE_URL`-style override and extend the mock.
 
