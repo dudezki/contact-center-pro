@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { backendOrder, firstAvailable, startBackendChat, adapterKey, type ChatBackend } from '../server/chat-backends.ts';
-import { contextWindow, ollamaMessage } from '../server/ollama.ts';
+import { contextWindow, listModels, ollamaMessage } from '../server/ollama.ts';
 import { ProviderError } from '../server/llm.ts';
 import { wireModel, type AssistantConfig } from '../server/integrations.ts';
 import type { ProviderDefinition } from '../server/providers.ts';
@@ -205,4 +205,24 @@ test('Ollama Cloud gets cloud model names without the local ":cloud" tag; other 
   assert.equal(wireModel('ollama', 'http://127.0.0.1:11434', 'glm-5.3-flash:cloud'), 'glm-5.3-flash:cloud');
   assert.equal(wireModel('ollama', 'https://notollama.com', 'gpt-oss:120b-cloud'), 'gpt-oss:120b-cloud');
   assert.equal(wireModel('openai', 'https://ollama.com', 'gpt-oss:120b-cloud'), 'gpt-oss:120b-cloud');
+});
+
+test('find models: Ollama\'s own list, or an OpenAI-compatible gateway\'s /v1/models when /api/tags is missing', async (t) => {
+  let gateway = false;
+  const server = await standIn((url, _body, req, res) => {
+    if (req.headers.authorization !== 'Bearer gw-key') return json(res, 401, { error: { message: 'missing key' } });
+    if (url === '/api/tags') return gateway ? json(res, 404, { error: { message: 'Not found' } })
+      : json(res, 200, { models: [{ name: 'qwen3:8b' }, { model: 'gemma4:31b-cloud' }] });
+    if (url === '/v1/models') return json(res, 200, { object: 'list', data: [{ id: 'glm-5.3-flash' }, { id: 'gemma4:31b-cloud' }, { id: 'bad name!' }, { id: 'glm-5.3-flash' }] });
+    json(res, 404, {});
+  });
+  const previous = process.env.OLLAMA_BASE_URL;
+  process.env.OLLAMA_BASE_URL = server.url;
+  t.after(async () => { if (previous === undefined) delete process.env.OLLAMA_BASE_URL; else process.env.OLLAMA_BASE_URL = previous; await server.close(); });
+  const keyed = { ...ollama, apiKey: 'gw-key' };
+  assert.deepEqual(await listModels(keyed), ['gemma4:31b-cloud', 'qwen3:8b']);
+  gateway = true;
+  assert.deepEqual(await listModels(keyed), ['gemma4:31b-cloud', 'glm-5.3-flash']);
+  assert.deepEqual(server.requests.slice(-2).map((item) => item.url), ['/api/tags', '/v1/models']);
+  await assert.rejects(listModels({ ...ollama, apiKey: 'wrong' }), (error: ProviderError) => error.kind === 'auth');
 });

@@ -57,7 +57,8 @@ A provider that takes any model name (Ollama, OpenAI-compatible servers, Azure d
 model** and any number of **further models** (up to 100, migration 045 `tenant_integrations.extra_models`). An admin
 adds them in Settings, Integrations, in the provider's drawer under "More models": typed by hand, or, for Ollama,
 picked from **Find models on the server**, which reads the saved server's `GET /api/tags` (a local server's pulled
-models, or what Ollama Cloud offers the key) through `GET /api/tenants/:id/integrations/ollama/models`. That call is
+models, or what Ollama Cloud offers the key), or, for an OpenAI-compatible gateway in front of Ollama with no
+`/api/tags`, its `GET /v1/models` (with the saved key) through `GET /api/tenants/:id/integrations/ollama/models`. That call is
 admin-only (`settings`), audited as `integration.list_models`, runs outside any transaction like the connection test,
 and saves nothing.
 
