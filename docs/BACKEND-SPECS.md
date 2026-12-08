@@ -154,6 +154,17 @@ sent to the browser (only a hint such as the last four characters).
   skips unchanged values (the tables `CHECK` old ≠ new). A new editable field must be added to the table's field
   `CHECK` list by a new migration. Values are capped at 254 characters.
 
+## Approvals (held writes)
+
+- A handler that a workspace can put under approval calls `holdForApproval` (server/approvals.ts) after validation
+  and before writing, and returns its `Held` result. The route answers **202**; nothing is written. The module
+  registers what it offers at the end of its own file (`register()` in server/approval-registry.ts). See
+  docs/27-approvals.md, "Covering a module".
+- A record with a pending request is locked: every write path for it calls `assertUnlocked` and answers 409
+  `record_locked`. Keep that true when adding a new write path to a covered record.
+- Approved changes are applied by re-running the module's handler as the requester, never by writing the tables
+  directly. Change what a handler's body means → bump the entry's `version`.
+
 ## Realtime (Ably)
 
 - Inside a transaction, call `emit(channel, name, data)` from `server/outbox.ts`. Events are collected and sent

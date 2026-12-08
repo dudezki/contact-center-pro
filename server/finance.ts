@@ -5,6 +5,8 @@
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
 import { displayName, memberNames } from './names.ts';
+import { assertUnlocked, holdForApproval } from './approvals.ts';
+import { register, values, type Gate } from './approval-registry.ts';
 
 // Each metric belongs to a track: every call, inbound service or outbound sales. New metrics start with the default
 // points below until a workspace saves its own.
@@ -211,6 +213,8 @@ async function draftFor(db: Client, tenant: string, actor: Actor, agent: { id: s
   const { rows: [existing] } = await db.query(`SELECT id, status FROM dashboard.incentive_quotes
     WHERE tenant_id = $1 AND agent_id = $2 AND period_start = $3 AND period_end = $4`, [tenant, agent.id, range.from, range.to]);
   if (existing?.status === 'approved') reject(409, 'quote_already_approved');
+  // A draft waiting on an approval (its note, its deletion) is not refreshed underneath it.
+  if (existing) await assertUnlocked(db, tenant, 'quote', existing.id);
   if (existing) {
     const { rows: [row] } = await db.query(`UPDATE dashboard.incentive_quotes SET lines = $3, total_points = $4, amount_per_point = $5, amount = $6,
         currency = $7, tier = $8, multiplier = $9, updated_at = now() WHERE tenant_id = $1 AND id = $2 RETURNING number`,
@@ -227,12 +231,16 @@ async function draftFor(db: Client, tenant: string, actor: Actor, agent: { id: s
 }
 
 // body: { agentId, from, to } for one agent, or { all: true, from, to } for every qualifying agent.
-export async function createQuotes(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+export async function createQuotes(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'finance_manage');
   const range = period(body.from, body.to);
   const all = body.all === true;
   const agents = await humanAgents(db, tenant, all ? undefined : uuid(body.agentId));
   if (!all && !agents.length) reject(404, 'agent_not_found');
+  // The whole batch is one request: priced when it is applied, with the rules and activity of that moment.
+  const held = await holdForApproval(db, tenant, actor, { entity: 'finance.quote', action: 'create', body,
+    proposed: { from: range.from, to: range.to }, label: `Quotes ${range.from} to ${range.to}` }, correlation, gate);
+  if (held) return held;
   await enterTenant(db, tenant);
   const rules = await readRules(db, tenant);
   const counts = await agentCounts(db, tenant, range);
@@ -254,12 +262,17 @@ export async function createQuotes(db: Client, tenant: string, actor: Actor, bod
 }
 
 // body: { note } on a draft, and/or { status: 'approved' } to approve it. Approved quotes do not change.
-export async function updateQuote(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+export async function updateQuote(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'finance_manage');
   const note = body.note;
   if (note !== undefined && (typeof note !== 'string' || note.length > 500)) reject(400, 'invalid_note');
   if (body.status !== undefined && body.status !== 'approved') reject(400, 'invalid_status');
   if (note === undefined && body.status === undefined) reject(400, 'nothing_to_change');
+  const proposed: Record<string, unknown> = {};
+  if (typeof note === 'string') proposed.note = note.trim();
+  if (body.status !== undefined) proposed.status = body.status;
+  const held = await holdForApproval(db, tenant, actor, { entity: 'finance.quote', action: 'update', id, body, proposed }, correlation, gate);
+  if (held) return held;
   await enterTenant(db, tenant);
   const approve = body.status === 'approved';
   const { rows: [row] } = await db.query(`UPDATE dashboard.incentive_quotes SET note = coalesce($3, note), updated_at = now(),
@@ -278,8 +291,10 @@ export async function updateQuote(db: Client, tenant: string, actor: Actor, id: 
   return { quote: named(names)(await readQuote(db, tenant, row.number)) };
 }
 
-export async function deleteQuote(db: Client, tenant: string, actor: Actor, id: string, correlation: string) {
+export async function deleteQuote(db: Client, tenant: string, actor: Actor, id: string, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'finance_manage');
+  const held = await holdForApproval(db, tenant, actor, { entity: 'finance.quote', action: 'delete', id, body: {} }, correlation, gate);
+  if (held) return held;
   await enterTenant(db, tenant);
   const { rowCount } = await db.query("DELETE FROM dashboard.incentive_quotes WHERE tenant_id = $1 AND id = $2 AND status = 'draft'", [tenant, id]);
   if (!rowCount) reject(404, 'quote_not_found');
@@ -312,7 +327,7 @@ export function readTiers(value: unknown): Tier[] {
 
 // body: { currency, amountPerPoint, minPoints, rules: [{ metric, points, active }], tiers?: [{ name, minPoints, multiplier }] }.
 // Existing quotes keep their own snapshot.
-export async function saveRules(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+export async function saveRules(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'finance_manage');
   const currency = body.currency;
   const rate = body.amountPerPoint;
@@ -331,6 +346,11 @@ export async function saveRules(db: Client, tenant: string, actor: Actor, body: 
     seen.add(rule.metric as string);
   }
   const tiers = body.tiers === undefined ? undefined : readTiers(body.tiers);
+  // One set of point rules per workspace: the locked record is the workspace itself.
+  const proposed: Record<string, unknown> = { currency, amountPerPoint: money(rate as number), minPoints: min, rules: list };
+  if (tiers) proposed.tiers = tiers;
+  const held = await holdForApproval(db, tenant, actor, { entity: 'finance.rules', action: 'update', id: tenant, body, proposed }, correlation, gate);
+  if (held) return held;
   await enterTenant(db, tenant);
   await db.query(`INSERT INTO dashboard.finance_settings (tenant_id, currency, amount_per_point, min_points, updated_by, updated_at, tiers)
     VALUES ($1, $2, $3, $4, $5, now(), coalesce($6::jsonb, '[]')) ON CONFLICT (tenant_id) DO UPDATE SET currency = excluded.currency,
@@ -346,3 +366,36 @@ export async function saveRules(db: Client, tenant: string, actor: Actor, body: 
   await enterTenant(db, tenant);
   return { canManage: true, metrics, ...await readRules(db, tenant) };
 }
+
+// What this module offers to approval rules (server/approval-registry.ts, docs/27-approvals.md).
+register(
+  {
+    entity: 'finance.quote', version: 1, module: 'Finance', label: 'Incentive quote', actions: ['create', 'update', 'delete'], readAction: 'finance', lock: 'quote',
+    async link(db, tenant, id) {
+      await enterTenant(db, tenant);
+      const { rows: [row] } = await db.query('SELECT number FROM dashboard.incentive_quotes WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+      return row ? `quotes/inc-${row.number}` : null;
+    },
+    fields: [{ key: 'note', label: 'Note' }, { key: 'status', label: 'Status' }],
+    async current(db, tenant, id) {
+      await enterTenant(db, tenant);
+      const { rows: [row] } = await db.query(`SELECT number, note, status, amount, currency, to_char(period_start, 'YYYY-MM-DD') AS "from",
+          to_char(period_end, 'YYYY-MM-DD') AS "to" FROM dashboard.incentive_quotes WHERE tenant_id = $1 AND id = $2`, [tenant, id]);
+      return row ? { label: `INC-${row.number}`, values: values(row, ['note', 'status', 'amount', 'currency', 'from', 'to']) } : null;
+    },
+    apply: (db, tenant, actor, action, id, body, correlation, gate) => action === 'create' ? createQuotes(db, tenant, actor, body, correlation, gate)
+      : action === 'delete' ? deleteQuote(db, tenant, actor, id!, correlation, gate) : updateQuote(db, tenant, actor, id!, body, correlation, gate)
+  },
+  {
+    // One set of point rules per workspace: the record is the workspace itself.
+    entity: 'finance.rules', version: 1, module: 'Finance', label: 'Point rules', actions: ['update'], readAction: 'finance', lock: 'finance_rules',
+    fields: [{ key: 'currency', label: 'Currency' }, { key: 'amountPerPoint', label: 'Amount per point' }, { key: 'minPoints', label: 'Minimum points' },
+      { key: 'rules', label: 'Point values', format: 'list' }, { key: 'tiers', label: 'Tiers', format: 'list' }],
+    async current(db, tenant) {
+      await enterTenant(db, tenant);
+      const rules = await readRules(db, tenant) as unknown as Record<string, unknown>;
+      return { label: 'Point rules', values: values(rules, ['currency', 'amountPerPoint', 'minPoints', 'rules', 'tiers']) };
+    },
+    apply: (db, tenant, actor, _action, _id, body, correlation, gate) => saveRules(db, tenant, actor, body, correlation, gate)
+  }
+);

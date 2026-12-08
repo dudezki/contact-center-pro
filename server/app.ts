@@ -49,6 +49,8 @@ import { hrRoute } from './hr.ts';
 import { displayName } from './names.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 import { analytics } from './analytics.ts';
+import { approvalDetail, approvalProfile, approvals, approvalSettings, approvalSummary, cancel as cancelApproval, decide as decideApproval,
+  deleteFlow, deleteGroup, deleteRule, Held, lockState, saveFlow, saveGroup, saveRule } from './approvals.ts';
 
 // Runs the same request handler locally (server/index.ts) and as a Vercel function (server/vercel.ts).
 const serverless = Boolean(process.env.VERCEL);
@@ -525,6 +527,33 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
       if (page === 'rules' && method === 'PUT' && !child) return saveRules(db, tenant, actor, body, correlation);
     }
 
+    // Approvals (server/approvals.ts, docs/27-approvals.md): the inbox (approvals, approvals/:id, its decide and cancel),
+    // the sidebar count (approvals/summary), a record's lock (approvals/lock?kind=&id=), and the workspace's setup
+    // (approval-settings, approval-groups, approval-flows, which are the approval profiles, and approval-rules).
+    const approvalPath = /^\/api\/tenants\/([^/]+)\/(approvals|approval-settings|approval-groups|approval-flows|approval-rules)(?:\/([^/]+))?(?:\/(decide|cancel))?$/.exec(path);
+    if (approvalPath) {
+      const [, id, page, child, verb] = approvalPath;
+      const tenant = uuid(id);
+      const query = new URL(req.url ?? '/', origin).searchParams;
+      if (page === 'approvals' && !verb) {
+        if (method === 'GET' && !child) return approvals(db, tenant, actor, query);
+        if (method === 'GET' && child === 'summary') return approvalSummary(db, tenant, actor);
+        if (method === 'GET' && child === 'lock') return lockState(db, tenant, actor, query);
+        if (method === 'GET' && child) return approvalDetail(db, tenant, actor, uuid(child));
+      }
+      if (page === 'approvals' && child && method === 'POST' && verb === 'decide') return decideApproval(db, tenant, actor, uuid(child), body, correlation);
+      if (page === 'approvals' && child && method === 'POST' && verb === 'cancel') return cancelApproval(db, tenant, actor, uuid(child), correlation);
+      if (page === 'approval-settings' && method === 'GET' && !child && !verb) return approvalSettings(db, tenant, actor);
+      if (!verb) {
+        const save = { 'approval-groups': saveGroup, 'approval-flows': saveFlow, 'approval-rules': saveRule }[page];
+        const remove = { 'approval-groups': deleteGroup, 'approval-flows': deleteFlow, 'approval-rules': deleteRule }[page];
+        if (page === 'approval-flows' && method === 'GET' && child) return approvalProfile(db, tenant, actor, uuid(child));
+        if (save && method === 'POST' && !child) return save(db, tenant, actor, null, body, correlation);
+        if (save && method === 'PATCH' && child) return save(db, tenant, actor, uuid(child), body, correlation);
+        if (remove && method === 'DELETE' && child) return remove(db, tenant, actor, uuid(child), correlation);
+      }
+    }
+
     // Customer ratings (server/ratings.ts): POST /ratings, GET /ratings/call/:id or /ratings/conversation/:id.
     const ratingPath = /^\/api\/tenants\/([^/]+)\/ratings(?:\/(call|conversation)\/([^/]+))?$/.exec(path);
     if (ratingPath) {
@@ -701,6 +730,8 @@ function announce(path: string, method: string) {
   if (!realtimeEnabled) return;
   if (module === 'campaigns' || module === 'teams' || module === 'hr-teams') emit(channels.all(tenant), 'campaigns');
   if (module === 'conversations') emit(channels.all(tenant), 'conversations');
+  // A decision, a cancel or a setup change moves requests between inboxes and changes record locks.
+  if (module === 'approvals' || module.startsWith('approval-')) emit(channels.all(tenant), 'approvals');
   if (module === 'calls' && (child === 'state' || suffix === 'barge')) background(transaction((db) => publishFloor(db, tenant)));
   // Membership, plan and settings changes make every open browser re-read what it may see.
   if (['members', 'settings', 'subscription', 'invitations'].includes(module)) emit(channels.all(tenant), 'context');
@@ -822,7 +853,8 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
       }
       if (serverless) background(catchUp());
       const value = await api(req, res, path, correlation);
-      if (!res.writableEnded) json(res, 200, value);
+      // A write held for approval (server/approvals.ts) was accepted but not applied.
+      if (!res.writableEnded) json(res, value instanceof Held ? 202 : 200, value);
       return;
     }
     if (req.method !== 'GET') reject(404, 'route_not_found');

@@ -46,6 +46,8 @@ if (users) {
   // Company details and ideal customer profiles for the demo companies (migration 045); fills only what is empty.
   const icp = await (await import('./seed-icp.ts')).seedIcp(db);
   if (icp) console.log(`vercel-db: filled ${icp} demo company details and ideal customer profiles.`);
+  // The demo approval setup (migration 048): groups, profiles and switched-off rules, added once.
+  if (await (await import('./seed-approvals.ts')).seedApprovals(db)) console.log('vercel-db: added the demo approval profiles.');
 }
 await db.end();
 if (users === 0) {
