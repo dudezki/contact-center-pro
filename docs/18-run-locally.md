@@ -13,7 +13,9 @@ A local copy for development and demos: Postgres in Docker, the app on the host.
 - `./serve.sh` fetches the latest `origin/main` and runs it in `.claude/worktrees/main-local` (git-ignored), so your own branch and uncommitted changes stay as they are. That worktree is reset to main on every run, so do not edit there. It shares this checkout's database container, `.env` and `.local/` (through symlinks), so both modes use one database and one set of sign-ins.
 - `./serve.sh --here` runs this checkout as it is.
 
-It refuses to start when the port in `.env` (default 4173) is already in use. Stop with Ctrl+C. Both modes migrate the same database, so a branch behind main runs against main's newer schema; migrations only add, but `npm run local:reset` gives a clean start.
+It shows each step with its time (checks, code, dependencies, database, setup, build, server); a failed step prints the end of its output. In a terminal it then switches to a live dashboard, refreshed every second: status and uptime, the server's pid, memory and `/api/config` response time, the database's health, the code being run, demo sign-ins, features from `.env` (simulator, self-serve), which services are configured (by key name only, never values) and the server's errors since start. Keys: `o` opens the browser, `r` restarts the server, `l` opens the server log, `q` (or Ctrl+C) stops it. Without a terminal (piped, CI, or `NO_COLOR` for no colour) it prints the same steps as plain lines and keeps the server in the foreground. Step output and the server log are in `.local/serve/`.
+
+It refuses to start when the port in `.env` (default 4173) is already in use. Both modes migrate the same database, so a branch behind main runs against main's newer schema; migrations only add, but `npm run local:reset` gives a clean start.
 
 The same without the script:
 
