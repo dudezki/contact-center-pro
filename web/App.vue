@@ -29,6 +29,8 @@ import EnrichPanel from './EnrichPanel.vue';
 import LeadPage from './LeadPage.vue';
 import MemberPage from './MemberPage.vue';
 import Hr from './Hr.vue';
+import Attendance from './Attendance.vue';
+import Payroll from './Payroll.vue';
 import CampaignSetup from './CampaignSetup.vue';
 import Integrations from './Integrations.vue';
 import SystemLogs from './SystemLogs.vue';
@@ -178,7 +180,7 @@ const bootstrapId = ref('');
 // The overview module opens no page of its own any more: it is the base workspace permission behind the Command
 // Center, whose live figures (and Analytics) replaced the old Overview page. /overview redirects (retiredPage below).
 const moduleSections: Record<string, string[]> = { overview: [], crm: ['contacts', 'companies', 'prospecting', 'leads'], calls: ['calls', 'call-records'] };
-const sectionOrder = ['command', 'agents', 'messages', 'conversations', 'analytics', 'exports', 'contacts', 'companies', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'members', 'general', 'integrations', 'system-logs'];
+const sectionOrder = ['command', 'agents', 'messages', 'time-clock', 'conversations', 'analytics', 'exports', 'contacts', 'companies', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'attendance', 'pay-periods', 'hr-rules', 'members', 'general', 'integrations', 'system-logs'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 // Whole days left in a self-serve trial, counting today; null for a workspace that is not on a trial.
 const trialDays = computed(() => current.value?.trialEndsAt
@@ -194,10 +196,18 @@ const sections = computed(() => [
   ...(current.value?.permissions.includes('members') ? ['members'] : []),
   // HR basics (web/Hr.vue): the directory, team signing and the weekly schedule.
   ...(current.value?.permissions.includes('hr') ? hrSections : []),
+  // Attendance (web/Attendance.vue, web/Payroll.vue, docs/27): everyone's own clock, the floor for leads and HR,
+  // pay periods for payroll, and the labor rules for HR.
+  ...(current.value?.permissions.includes('timeclock') ? ['time-clock'] : []),
+  ...(current.value?.permissions.includes('attendance') ? ['attendance'] : []),
+  ...(current.value?.permissions.includes('payroll') ? ['pay-periods'] : []),
+  ...(current.value?.permissions.includes('hr') ? ['hr-rules'] : []),
   // Tenant admins configure their own workspace under Settings.
   ...(current.value?.permissions.includes('settings') ? ['general', 'integrations', 'system-logs'] : [])
 ].sort((a, b) => sectionOrder.indexOf(a) - sectionOrder.indexOf(b)));
 const hrSections = ['directory', 'teams', 'schedule'];
+const attendanceSections = ['time-clock', 'attendance'];
+const payrollSections = ['pay-periods', 'hr-rules'];
 // Records with a full profile open their own page at /workspaces/:workspace/:section/:slug, for example
 // /contacts/ana-cruz. Campaigns render here; contacts, leads and members have their own page components.
 const itemId = ref('');
@@ -234,7 +244,7 @@ function readPage(match: RegExpExecArray | null) {
   if (section.value === 'integrations') integrationTab.value = isIntegrationTab(part) ? part : 'assistant';
   return !part || !!itemId.value || (section.value === 'integrations' && isIntegrationTab(part));
 }
-const detailSections = ['directory', 'campaigns', 'contacts', 'companies', 'leads', 'members', 'messages', 'agents', 'quotes'];
+const detailSections = ['directory', 'pay-periods', 'campaigns', 'contacts', 'companies', 'leads', 'members', 'messages', 'agents', 'quotes'];
 const profile = computed(() => !!itemId.value && ['contacts', 'companies', 'leads', 'members', 'agents'].includes(section.value));
 const crumb = ref('');
 const settingsDrawer = ref(false);
@@ -1195,6 +1205,7 @@ const lockedModules = computed(() => modulesInCatalog.filter((item) => current.v
 // overview is a plan module, not a page: it is the base access that opens the Command Center.
 const sectionLabels: Record<string, string> = { overview: 'Command Center', command: 'Command Center', agents: 'Assistants', calls: 'Call dashboard', 'call-records': 'Call records', performance: 'Team performance', crm: 'CRM',
   points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules', 'system-logs': 'System Logs',
+  'time-clock': 'My time', 'pay-periods': 'Pay periods', 'hr-rules': 'HR rules',
   'campaigns/inbound': 'Inbound', 'campaigns/outbound': 'Outbound' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
 const moduleNames: Record<string, string> = { calls: 'Call dashboard', crm: 'CRM', performance: 'Team performance', exports: 'Reports' };
@@ -1430,7 +1441,7 @@ const navGroups = [
   { key: 'campaigns', label: 'Campaigns', icon: 'campaigns', items: ['campaigns/inbound', 'campaigns/outbound'] },
   { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'call-records', 'quality', 'performance'] },
   { key: 'finance', label: 'Finance', icon: 'finance', items: ['points', 'quotes', 'rules'] },
-  { key: 'hr', label: 'HR', icon: 'hr', items: hrSections },
+  { key: 'hr', label: 'HR', icon: 'hr', items: [...hrSections, 'attendance', 'pay-periods', 'hr-rules'] },
   { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations', 'system-logs'] }
 ];
 const navSection = (item: string) => item.split('/')[0]!;
@@ -1712,7 +1723,7 @@ onBeforeUnmount(() => {
           :mode-label="modeLabels[detail.campaign.direction][detail.campaign.agentMode] + (detail.campaign.aiAgent ? ` · ${detail.campaign.aiAgent}` : '')"
           :dirty="dirty" :back-url="campaignListUrl(detail.campaign.direction)" @navigate="navigate" @drawer="(open) => settingsDrawer = open" @team="openCampaignTab('team')"
           :status-busy="campaignStatusBusy" @status="onDetailStatus" />
-        <div v-else-if="!profile && section !== 'command' && section !== 'companies' && !hrSections.includes(section)" class="page-head">
+        <div v-else-if="!profile && section !== 'command' && section !== 'companies' && !hrSections.includes(section) && !attendanceSections.includes(section) && !payrollSections.includes(section)" class="page-head">
           <div>
             <p v-if="detail" class="back"><a :href="campaignListUrl(detail.campaign.direction)" @click.prevent="navigate(campaignListUrl(detail!.campaign.direction))">← {{ label('campaigns/' + detail.campaign.direction) }} campaigns</a></p>
             <h1>{{ detail ? detail.campaign.name : campaignView ? label('campaigns/' + campaignView) + ' campaigns' : label(section) }}</h1>
@@ -1762,6 +1773,8 @@ onBeforeUnmount(() => {
         <div v-if="loadingSection" class="skeleton" role="status"><span class="sr-only">Loading {{ section }}…</span><i></i><i></i><i></i></div>
 
         <Hr v-else-if="hrSections.includes(section)" :tenant="current.id" :page="section as 'directory' | 'teams' | 'schedule'" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
+        <Attendance v-else-if="attendanceSections.includes(section)" :tenant="current.id" :page="section as 'time-clock' | 'attendance'" @drawer="(open) => settingsDrawer = open" />
+        <Payroll v-else-if="payrollSections.includes(section)" :tenant="current.id" :page="section as 'pay-periods' | 'hr-rules'" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
         <Messages v-else-if="section === 'messages'" :tenant="current.id" :slug="itemId" @navigate="navigate" />
         <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :first-name="person?.firstName || person?.name || ''" :sections="sections" @navigate="navigate" />
 

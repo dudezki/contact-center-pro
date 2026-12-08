@@ -56,7 +56,7 @@ function mayDecide(workspace: Workspace, actor: string, member: Member | undefin
 
 // The workspace's rules, or the defaults. Runs as the tenant role.
 export async function settings(db: Client, tenant: string): Promise<Settings> {
-  const { rows: [row] } = await db.query(`SELECT timezone, grace_minutes AS "graceMinutes", to_char(night_start, 'HH24:MI') AS "nightStart",
+  const { rows: [row] } = await db.query(`SELECT timezone, grace_minutes AS "graceMinutes", ot_minimum_minutes AS "otMinimumMinutes", to_char(night_start, 'HH24:MI') AS "nightStart",
       to_char(night_end, 'HH24:MI') AS "nightEnd", night_rate::float AS "nightRate", ot_rate::float AS "otRate", rest_day_rate::float AS "restDayRate",
       nd_on_ot AS "ndOnOt", ot_requires_approval AS "otRequiresApproval", pay_frequency AS "payFrequency", period_anchor::text AS "periodAnchor",
       pay_mode AS "payMode", currency, leave_allowances AS "leaveAllowances"
@@ -578,7 +578,7 @@ export async function hrRules(db: Client, tenant: string, actor: Actor) {
 
 const isTime = (value: unknown): value is string => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 const rate = (value: unknown, max: number) => {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > max) return reject(400, 'invalid_rate');
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > max) return reject(400, 'invalid_premium');
   return Math.round(value * 10_000) / 10_000;
 };
 
@@ -595,6 +595,10 @@ export async function saveHrRules(db: Client, tenant: string, actor: Actor, body
   if (body.graceMinutes !== undefined) {
     if (!Number.isInteger(body.graceMinutes) || (body.graceMinutes as number) < 0 || (body.graceMinutes as number) > 60) reject(400, 'invalid_grace');
     next.graceMinutes = body.graceMinutes as number;
+  }
+  if (body.otMinimumMinutes !== undefined) {
+    if (!Number.isInteger(body.otMinimumMinutes) || (body.otMinimumMinutes as number) < 0 || (body.otMinimumMinutes as number) > 240) reject(400, 'invalid_ot_minimum');
+    next.otMinimumMinutes = body.otMinimumMinutes as number;
   }
   for (const key of ['nightStart', 'nightEnd'] as const) {
     if (body[key] !== undefined) { if (!isTime(body[key])) reject(400, 'invalid_night_window'); next[key] = body[key] as string; }
@@ -627,15 +631,15 @@ export async function saveHrRules(db: Client, tenant: string, actor: Actor, body
     next.leaveAllowances = Object.fromEntries(entries) as Record<string, number>;
   }
   await db.query(`INSERT INTO dashboard.hr_settings (tenant_id, timezone, grace_minutes, night_start, night_end, night_rate, ot_rate, rest_day_rate, nd_on_ot,
-      ot_requires_approval, pay_frequency, period_anchor, pay_mode, currency, leave_allowances, updated_by, updated_at)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
+      ot_requires_approval, pay_frequency, period_anchor, pay_mode, currency, leave_allowances, updated_by, updated_at, ot_minimum_minutes)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now(), $17)
     ON CONFLICT (tenant_id) DO UPDATE SET timezone = excluded.timezone, grace_minutes = excluded.grace_minutes, night_start = excluded.night_start,
       night_end = excluded.night_end, night_rate = excluded.night_rate, ot_rate = excluded.ot_rate, rest_day_rate = excluded.rest_day_rate,
       nd_on_ot = excluded.nd_on_ot, ot_requires_approval = excluded.ot_requires_approval, pay_frequency = excluded.pay_frequency,
       period_anchor = excluded.period_anchor, pay_mode = excluded.pay_mode, currency = excluded.currency, leave_allowances = excluded.leave_allowances,
-      updated_by = excluded.updated_by, updated_at = now()`,
+      updated_by = excluded.updated_by, updated_at = now(), ot_minimum_minutes = excluded.ot_minimum_minutes`,
     [tenant, next.timezone, next.graceMinutes, next.nightStart, next.nightEnd, next.nightRate, next.otRate, next.restDayRate, next.ndOnOt,
-     next.otRequiresApproval, next.payFrequency, next.periodAnchor, next.payMode, next.currency, JSON.stringify(next.leaveAllowances), actor.id]);
+     next.otRequiresApproval, next.payFrequency, next.periodAnchor, next.payMode, next.currency, JSON.stringify(next.leaveAllowances), actor.id, next.otMinimumMinutes]);
   await enterControl(db);
   await audit(db, actor.id, tenant, 'hr.rules', correlation);
   return { rules: next };
@@ -685,7 +689,7 @@ export async function setRate(db: Client, tenant: string, actor: Actor, user: st
   await context(db, tenant, actor.id, 'payroll_manage');
   if (!(await members(db, tenant)).some((member) => member.id === user)) reject(404, 'employee_not_found');
   const value = body.hourlyRate;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1_000_000) return reject(400, 'invalid_rate');
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1_000_000) return reject(400, 'invalid_pay_rate');
   if (!isDate(body.effectiveFrom)) return reject(400, 'invalid_date');
   await enterTenant(db, tenant);
   await db.query(`INSERT INTO dashboard.hr_pay_rates (tenant_id, user_id, effective_from, hourly_rate, set_by) VALUES ($1, $2, $3, $4, $5)

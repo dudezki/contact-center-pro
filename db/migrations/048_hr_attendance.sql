@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS dashboard.hr_settings (
     tenant_id uuid PRIMARY KEY REFERENCES dashboard.tenants,
     timezone text NOT NULL DEFAULT 'Asia/Manila' CHECK (length(timezone) BETWEEN 1 AND 64),
     grace_minutes integer NOT NULL DEFAULT 5 CHECK (grace_minutes BETWEEN 0 AND 60),
+    ot_minimum_minutes integer NOT NULL DEFAULT 30 CHECK (ot_minimum_minutes BETWEEN 0 AND 240),
     night_start time NOT NULL DEFAULT '22:00',
     night_end time NOT NULL DEFAULT '06:00',
     night_rate numeric(5,4) NOT NULL DEFAULT 0.10 CHECK (night_rate BETWEEN 0 AND 2),

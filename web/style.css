@@ -3884,3 +3884,52 @@ a.mp-link:hover { text-decoration: underline; }
   .analytics-chart-head { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { .analytics { transition: none; } }
+
+/* Attendance and pay (web/Attendance.vue, web/Payroll.vue, docs/27). The time clock is one quiet card with a
+   single primary action; tables reuse .inbox and collapse to cards on phones like the other HR pages. */
+.section-title { margin-bottom: 10px; }
+.clock-card { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; padding: 20px 22px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.clock-state { display: flex; align-items: flex-start; gap: 14px; min-width: 0; }
+.clock-state h2 { font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+.clock-state p { margin-top: 4px; }
+.clock-dot { width: 12px; height: 12px; margin-top: 7px; border-radius: 50%; flex: none; background: var(--slate-soft); box-shadow: inset 0 0 0 2px var(--muted); }
+.clock-dot.is-working { background: var(--pine); box-shadow: 0 0 0 4px var(--pine-soft); }
+.clock-dot.is-break { background: var(--amber); box-shadow: 0 0 0 4px var(--amber-soft); }
+.clock-actions { display: flex; gap: 8px; }
+.clock-actions button { min-width: 120px; min-height: 42px; }
+.dtr-table td.mono { white-space: nowrap; }
+.att-requests { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
+.att-requests .hint { margin-bottom: 8px; }
+.att-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.att-list li { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.att-list li > span:first-child { min-width: 0; }
+.att-list .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 2px; color: var(--muted); font-size: 12.5px; }
+.att-list-end { display: flex; align-items: center; gap: 8px; flex: none; }
+.att-date { width: auto; min-height: 36px; }
+.att-decide-col { width: 1%; white-space: nowrap; text-align: right; }
+.att-decide { display: inline-flex; gap: 6px; }
+.pair.pair-even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pair-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.kpi dd.kpi-money { font-size: 26px; }
+.rules-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 40px; border: 0; padding: 0; margin: 0; }
+.rules-grid section { display: grid; gap: 12px; align-content: start; }
+.rules-grid h2 { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.rules-grid .check { display: flex; gap: 8px; align-items: center; font-weight: 500; }
+.rules-grid .check input, .side-form .check input { width: 18px; height: 18px; min-height: 0; padding: 0; }
+@media (max-width: 720px) {
+  .att-requests, .rules-grid, .pair-three { grid-template-columns: minmax(0, 1fr); }
+  .clock-card { padding: 16px; }
+  .clock-actions { width: 100%; }
+  .clock-actions button { flex: 1; }
+  .att-decide-col { text-align: left; }
+}
+.weekday-picks { display: flex; flex-wrap: wrap; gap: 6px 14px; border: 0; padding: 0; margin: 0; }
+.weekday-picks legend { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+.weekday-picks .check { display: flex; gap: 6px; align-items: center; font-weight: 500; }
+.att-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.att-bar > .filters { margin-bottom: 0; }
+.dtr-table td:first-child { white-space: nowrap; }
+.att-bar > .ui-select { width: 200px; }
+@media (max-width: 720px) { .att-bar > .ui-select { width: 100%; } }
+.shift-kind .next-day { margin-left: 1px; font-size: 9px; font-weight: 700; line-height: 1; }

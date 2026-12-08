@@ -691,7 +691,9 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
   if (path === '/api/sign-out') res.setHeader('Set-Cookie', `cc_session=; ${cookieAttributes}; Max-Age=0`);
   if (typeof result === 'string') {
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="contact-center-report.csv"');
+    // Pay-period timesheets name their period; the key was validated as two dates before any CSV was made.
+    const period = /\/pay-periods\/(\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})\/export$/.exec(path);
+    res.setHeader('Content-Disposition', `attachment; filename="${period ? `timesheets-${period[1]}-to-${period[2]}` : 'contact-center-report'}.csv"`);
     res.end(result);
     return;
   }

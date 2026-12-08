@@ -69,9 +69,24 @@ test('an overnight shift across midnight: night hours split from regular ones', 
   assert.equal(result.regularMinutes, 480);
   // 22:00–06:00 is 8 hours, minus the hour's break inside it.
   assert.equal(result.ndMinutes, 420);
-  // The two minutes before 22:00 are outside the shift and outside the night window.
-  assert.equal(result.otWorkedMinutes, 2);
+  // The two minutes before 22:00 are under the overtime minimum, so they are not overtime at all.
+  assert.equal(result.otWorkedMinutes, 0);
   assert.equal(result.ndOtMinutes, 0);
+  // With no minimum they count, outside the night window.
+  const strict = evaluateDay(night, rules({ otRequiresApproval: false, otMinimumMinutes: 0 }));
+  assert.deepEqual([strict.otWorkedMinutes, strict.otMinutes, strict.ndOtMinutes], [2, 2, 0]);
+});
+
+test('overtime under the minimum is neither paid nor sent for approval', () => {
+  const input = day({
+    shifts: [{ ...span('2026-12-08T09:00', '2026-12-08T18:00'), breakMinutes: 60 }],
+    work: [span('2026-12-08T08:40', '2026-12-08T18:00')]
+  });
+  const short = evaluateDay(input, rules());
+  assert.deepEqual([short.otWorkedMinutes, short.otPendingMinutes, short.regularMinutes], [0, 0, 480]);
+  const longer = evaluateDay({ ...input, work: [span('2026-12-08T08:40', '2026-12-08T18:30')] }, rules());
+  // 20 minutes early plus 30 late reach the 30-minute minimum together.
+  assert.deepEqual([longer.otWorkedMinutes, longer.otPendingMinutes], [50, 50]);
 });
 
 test('night overtime follows the overtime share', () => {

@@ -7,8 +7,11 @@ export type Span = { start: number; end: number };
 export type Rules = {
   graceMinutes: number; nightRate: number; otRate: number; restDayRate: number;
   ndOnOt: boolean; otRequiresApproval: boolean;
+  // Work outside the schedule shorter than this in a day is not overtime (early clock-ins, a few minutes past the
+  // end): it is neither paid nor sent for approval.
+  otMinimumMinutes: number;
 };
-export const defaultRules: Rules = { graceMinutes: 5, nightRate: 0.1, otRate: 0.25, restDayRate: 0.3, ndOnOt: true, otRequiresApproval: true };
+export const defaultRules: Rules = { graceMinutes: 5, nightRate: 0.1, otRate: 0.25, restDayRate: 0.3, ndOnOt: true, otRequiresApproval: true, otMinimumMinutes: 30 };
 
 export type DayInput = {
   date: string;
@@ -85,7 +88,8 @@ export function evaluateDay(input: DayInput, rules: Rules): DayResult {
   const inside = intersect(net, shifts);
   const outside = subtract(net, shifts);
   const regular = Math.min(minutes(length(inside)), scheduled);
-  const otWorked = minutes(length(outside));
+  const outsideMinutes = minutes(length(outside));
+  const otWorked = outsideMinutes >= rules.otMinimumMinutes ? outsideMinutes : 0;
   let otCounted = otWorked;
   if (rules.otRequiresApproval) otCounted = typeof input.overtime === 'number' ? Math.min(input.overtime, otWorked) : 0;
   const otPending = rules.otRequiresApproval && input.overtime === null ? otWorked : 0;
