@@ -1,8 +1,41 @@
-# Handoff (2026-11-30)
+# Handoff (2026-12-09)
 
 This is where the project stands, how it is built, and what is left. Production deploys from `main` at https://contact-center-pro.vercel.app.
 
 Two standing references sit beside this file: [docs/UI-STANDARDS.md](docs/UI-STANDARDS.md) (Lucky's UI conventions) and [docs/BACKEND-SPECS.md](docs/BACKEND-SPECS.md) (provider-agnostic architecture, RBAC, migrations, people model, field audit, realtime, how to add a provider adapter).
+
+## Handover to OpenCode (2026-12-09 to 2026-12-10)
+
+Claude Code is paused until its usage resets on **2026-12-10**. OpenCode carries the work until then; this section is what it needs, and Claude picks up from it afterwards. Lucky is the owner and the only one who approves merges.
+
+**Where things stand (2026-12-09)**
+
+- Production (`main`, https://contact-center-pro.vercel.app) runs everything up to #74: configurable approvals (#71, #72, migration 048), HR attendance, DTR, shifts, night differential and pay periods (#70, migration 049), `serve.sh` with its terminal dashboard (#73, #74). Demo logins are emailed through Gmail SMTP (#68, #69).
+- **#75 is open:** approval notices in the header bell (migration **050**). Requests opened by SQL (seed, demo copies, HR backfill) never notified anyone, so the bell stayed empty while the Approvals inbox showed them. Merge it only when Lucky says so. After it merges, the next free migration is **051**.
+- No other PR is open.
+
+**How to work here**
+
+- **Never work in the main checkout** (`/Volumes/MACBAK/Projects/contact-center-pro`). It sits on an older branch (`codex/ollama-models`) with someone else's uncommitted edits (AGENTS.md, CLAUDE.md, docs/README.md, web/ContactPage.vue, web/style.css, docs/CHARTER.md, docs/PLANNER.md and untracked folders). Do not edit, commit, stash or switch branches there.
+- Start each task in its own worktree from the latest main: `git fetch origin main && git worktree add -b codex/<topic> .claude/worktrees/<topic> origin/main`. Push the branch and open a PR with `gh pr create`. **Merge only on Lucky's explicit word**, then wait for the production status on the merge commit (`gh api repos/dudezki/contact-center-pro/commits/<sha>/statuses --jq '.[0].state'`) and check `https://contact-center-pro.vercel.app/api/config` returns 200.
+- Preview builds migrate the **production** database: choose the migration number before the first push, never rename a pushed one, keep every migration re-runnable.
+- Never type, ask for or print secrets (API keys, passwords, `.env` values, `.local/demo-accounts.json`). Lucky sets them.
+- Run it: `./serve.sh` (latest main, in `.claude/worktrees/main-local`) or `./serve.sh --here`. Port 4173 may already be in use by Lucky's own run; then test on another port: `PORT=4176 APP_ORIGIN=http://127.0.0.1:4176 node --env-file-if-exists=.env server/index.ts` after `npm ci && npm run build`, with `.env` and `.local` symlinked from the main checkout so the database password matches.
+- Full check, in a clean environment (the shell otherwise inherits the running app's database and demo settings): `npm run typecheck && npm run build`, then `env -i PATH="$PATH" HOME="$HOME" USER="$USER" LANG=C.UTF-8 LC_ALL=en_US.UTF-8 TMPDIR="${TMPDIR:-/tmp}" CHECK_PORT=4177 scripts/check-local.sh`. Without the locale the temporary Postgres refuses to start; without `USER` the seed fails. Three tests already fail on main (call center modules, live updates, voice agent); anything else is new.
+- macOS writes `._*` files on this external volume. Inside `.git` they make git print "non-monotonic index"; delete them with `find .git -name '._*' -delete`.
+
+**Context: graphify**
+
+- A code knowledge graph is in `graphify-out/` (git-ignored) in the main checkout: about 4,600 nodes from the code, docs and SQL migrations. Git hooks rebuild it after each commit, checkout, merge and rebase in any worktree (code only, no AI calls).
+- Before grepping or reading files for a codebase question, ask the graph: `graphify query "<question>"`, `graphify explain "<symbol or file>"`, `graphify path "<A>" "<B>"`, `graphify affected "<symbol>"`. Then read only the lines it points to. In a fresh worktree, run `graphify update .` first.
+- OpenCode has the graphify skill (`~/.config/opencode/skills/graphify`), its rules in `~/.config/opencode/AGENTS.md`, and a plugin (`.opencode/plugins/graphify.js` in the main checkout) that reminds you of the graph before the first shell command.
+
+**Known gaps worth knowing before you touch approvals or HR**
+
+- A pending request whose module's data shape changes closes as outdated; there is no upgrade hook (docs/27-approvals.md).
+- Bell notices for HR kinds read "asked to add a leave" / "asked to add an overtime", the engine's generic wording. Better per-kind wording needs a title hook in `registerKind` and the same change in migration 050's SQL function.
+- Ably returns `realtime_publish_failed 401` in production: the key needs checking by Lucky. Without live updates the bell polls every 30 seconds.
+- `RESEND_API_KEY` and `EMAIL_FROM` are unused since email moved to Gmail SMTP; removing them is Lucky's call.
 
 ## Current state and open PRs
 
@@ -19,30 +52,23 @@ Two standing references sit beside this file: [docs/UI-STANDARDS.md](docs/UI-STA
 
 Merged to `main` on 2026-11-30: sidebar plan card and first-name user menu (#38), HR basics (#39), contact page inline edit, field history and overflow tabs (#40), Finance incentives (#41), HR profile and the central `persons` table (#42), plus Codex's Vapi assistants, call samples, Quality clips and Call records (direct commits).
 
-Open, none touches migrations. Merge in this order, each after pulling `main`:
-
-1. **#43** Edit and clear profile fields in an anchored popover (`web/ContactField.vue`, `web/style.css`).
-2. **#44** Assistants: one list of agents, voice agents as rows (removes `web/VoiceGatekeeper.vue`; edits HANDOFF.md).
-3. **This docs PR** (HANDOFF.md, AGENTS.md, docs/UI-STANDARDS.md, docs/BACKEND-SPECS.md). If HANDOFF.md conflicts with #44, keep this PR's version: it already includes #44's HANDOFF notes.
-
-Codex merges; Claude threads only push branches and open PRs.
+Everything above is merged to `main` except where a PR is named as open in the handover section.
 
 ## Run it
 
 ```sh
-npm ci
-npm run local        # Docker Postgres on 127.0.0.1:55432, writes .env, migrates, seeds once, builds, starts
+./serve.sh           # latest main in a worktree, live dashboard; --here runs this checkout
 ```
 
 Open http://127.0.0.1:4173. Sign-ins are in `.local/demo-accounts.json`. `npm run local:reset` wipes the database. Details: [docs/18-run-locally.md](docs/18-run-locally.md). Manual setup without Docker: README, "By hand".
 
-Checks: `npx vue-tsc --noEmit`, then `npm run build && CHECK_BROWSER=1 scripts/check-local.sh` (26 tests, temporary Postgres cluster, headless Chrome). **check-local.sh does not build the web app**: without `npm run build` first it tests a stale `dist/` and fails on unrelated browser steps. initdb refuses root, so run it as a normal user with a UTF-8 locale (`LANG=C.UTF-8`).
+Checks: `npm run typecheck`, then `npm run build && CHECK_BROWSER=1 scripts/check-local.sh` (in a clean environment, see the handover section) (26 tests, temporary Postgres cluster, headless Chrome). **check-local.sh does not build the web app**: without `npm run build` first it tests a stale `dist/` and fails on unrelated browser steps. initdb refuses root, so run it as a normal user with a UTF-8 locale (`LANG=C.UTF-8`).
 
 ## Stack
 
 - Vue 3 + Vite + Tailwind (`web/`), no Pinia: state lives in components and `web/api.ts`. No native `<select>`: use `web/UiSelect.vue`.
 - Node 24 TypeScript API run directly by node (`server/*.ts`, no build step on the server). `server/app.ts` is the router; `server/vercel.ts` wraps it for Vercel.
-- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **050** (048 `approvals`, 049 `hr_attendance`; 047 `demo_requests`, requested demos on the public site with a two-hour copy of Northstar, docs/26-demo-requests.md; 046 `record_photos`; 045 `integration_models`, any number of further models per connected provider, docs/14-model-providers.md; 044 `voice_session_history`, the conversation a browser call continues; 043 `companies`, company records linked to contacts with one primary each, docs/24-companies.md; 042 `industries`, each workspace's pick-list for a contact's Industry, docs/09-quick-view.md; 041 Ollama as the assistants' agent chat backend or fallback; 040 self-serve accounts and trials, docs/23; 037 direct message payloads; 038 `campaigns.archived_at` for archiving from the campaign lists; 039 `campaigns.demo_loop` keeps the seeded collections campaigns dialing) (027 configures the Vapi SIP bridge; 028 adds temporary persona fields; 029 consolidates behavior into one shared assistant instruction and removes Vapi prompt modes; 030 adds the unified AI and platform log, `dashboard.runs`; 031 campaign knowledge and documents; 032 agent avatars; 033 agent nicknames; 034 names the Northstar admin demo account, Lucky John Faderon; 035 adds the MQL lead stage, `lead_stage_events`, `customer_ratings` and incentive tiers; 036 reserves the campaign slugs `inbound` and `outbound` for the Campaigns Inbound and Outbound lists). `db/schema.sql` is the full schema after the last migration: regenerate it with `npm run db:snapshot` after adding one. Open PRs #43 and #44 add none. Shared prefixes are fine; never renumber a pushed one.
+- PostgreSQL 16 with row-level security (`db/migrations/NNN_*.sql`, applied in filename order by `scripts/migrate.ts`). Next free migration: **050**, or **051** once #75 (`050_approval_request_notices`) merges (048 `approvals`, 049 `hr_attendance`; 047 `demo_requests`, requested demos on the public site with a two-hour copy of Northstar, docs/26-demo-requests.md; 046 `record_photos`; 045 `integration_models`, any number of further models per connected provider, docs/14-model-providers.md; 044 `voice_session_history`, the conversation a browser call continues; 043 `companies`, company records linked to contacts with one primary each, docs/24-companies.md; 042 `industries`, each workspace's pick-list for a contact's Industry, docs/09-quick-view.md; 041 Ollama as the assistants' agent chat backend or fallback; 040 self-serve accounts and trials, docs/23; 037 direct message payloads; 038 `campaigns.archived_at` for archiving from the campaign lists; 039 `campaigns.demo_loop` keeps the seeded collections campaigns dialing) (027 configures the Vapi SIP bridge; 028 adds temporary persona fields; 029 consolidates behavior into one shared assistant instruction and removes Vapi prompt modes; 030 adds the unified AI and platform log, `dashboard.runs`; 031 campaign knowledge and documents; 032 agent avatars; 033 agent nicknames; 034 names the Northstar admin demo account, Lucky John Faderon; 035 adds the MQL lead stage, `lead_stage_events`, `customer_ratings` and incentive tiers; 036 reserves the campaign slugs `inbound` and `outbound` for the Campaigns Inbound and Outbound lists). `db/schema.sql` is the full schema after the last migration: regenerate it with `npm run db:snapshot` after adding one. Open PRs #43 and #44 add none. Shared prefixes are fine; never renumber a pushed one.
 - Voice worker: `agent/` (LiveKit Agents for Node, its own package and Dockerfile).
 
 ## Architecture
@@ -108,4 +134,4 @@ Vercel project `contact-center-pro` (team lucky-john-faderons-projects) builds e
 - UI: follow [docs/UI-STANDARDS.md](docs/UI-STANDARDS.md) (tables, mobile cards, dropdowns, sidebar and user menu, More tabs, profile layout, drawers, hover overlays, popovers, floating windows, the Assistants list).
 - Backend: follow [docs/BACKEND-SPECS.md](docs/BACKEND-SPECS.md).
 - Docs live in `docs/NN-*.md`; update the relevant one with each change.
-- Codex commits straight to `main` as Lucky. Pull `main` before starting.
+- Work on a branch from the latest `main` and open a PR; Lucky approves every merge.
