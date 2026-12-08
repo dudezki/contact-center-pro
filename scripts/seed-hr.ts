@@ -17,15 +17,22 @@ const people: [subject: string, name: string, title: string, status: string, ste
   ['leo.tan', 'Leo Tan', 'Billing specialist', 'on_leave', ['contract', 'identity', 'equipment', 'systems', 'training', 'team'], 150],
   ['ana.cruz', 'Ana Cruz', 'Care agent (new hire)', 'onboarding', ['identity', 'equipment'], 3]
 ];
-// Monday to Sunday templates: a [start, end] per day, or null for a day off.
-const patterns: Record<string, ([string, string] | null)[]> = {
-  early: [['07:00', '15:00'], ['07:00', '15:00'], ['07:00', '15:00'], ['07:00', '15:00'], ['07:00', '15:00'], null, null],
-  middle: [['10:00', '18:00'], ['10:00', '18:00'], null, ['10:00', '18:00'], ['10:00', '18:00'], ['09:00', '13:00'], null],
-  late: [null, ['14:00', '22:00'], ['14:00', '22:00'], ['14:00', '22:00'], ['14:00', '22:00'], ['12:00', '20:00'], null],
-  office: [['09:00', '17:00'], ['09:00', '17:00'], ['09:00', '17:00'], ['09:00', '17:00'], ['09:00', '17:00'], null, null]
+// Monday to Sunday templates: a [start, end] per day, or null for a day off. A shift of six hours or more includes
+// an unpaid hour (break_minutes, migration 048), so nine-hour shifts are eight paid hours. The night pattern ends
+// the next morning.
+export const patterns: Record<string, ([string, string] | null)[]> = {
+  early: [['06:00', '15:00'], ['06:00', '15:00'], ['06:00', '15:00'], ['06:00', '15:00'], ['06:00', '15:00'], null, null],
+  middle: [['10:00', '19:00'], ['10:00', '19:00'], null, ['10:00', '19:00'], ['10:00', '19:00'], ['09:00', '13:00'], null],
+  late: [null, ['14:00', '23:00'], ['14:00', '23:00'], ['14:00', '23:00'], ['14:00', '23:00'], ['12:00', '21:00'], null],
+  office: [['09:00', '18:00'], ['09:00', '18:00'], ['09:00', '18:00'], ['09:00', '18:00'], ['09:00', '18:00'], null, null],
+  night: [['22:00', '07:00'], ['22:00', '07:00'], ['22:00', '07:00'], ['22:00', '07:00'], null, null, ['22:00', '07:00']]
 };
-const assigned: Record<string, keyof typeof patterns> = {
-  'ns-agent': 'early', 'maya.reyes': 'middle', 'ana.cruz': 'late', 'ns-manager': 'office', 'ns-quality': 'office', 'ns-hr': 'office'
+export const assigned: Record<string, keyof typeof patterns> = {
+  'ns-agent': 'early', 'maya.reyes': 'night', 'ana.cruz': 'late', 'ns-manager': 'office', 'ns-quality': 'office', 'ns-hr': 'office'
+};
+export const breakFor = ([starts, ends]: [string, string]) => {
+  const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+  return (minutes(ends) - minutes(starts) + 1440) % 1440 >= 360 ? 60 : 0;
 };
 
 // Real addresses for demo accounts that have one (migration 034); the others get a made-up work address.
@@ -95,8 +102,8 @@ export async function seedHr(db: pg.Client | pg.PoolClient) {
         if (!slot) continue;
         // The new hire trains on Tuesday of the first week.
         const kind = subject === 'ana.cruz' && offset === 0 && day === 1 ? 'training' : 'shift';
-        await db.query(`INSERT INTO dashboard.hr_shifts (tenant_id, user_id, day, starts, ends, kind) VALUES ($1, $2, $3::date + $4::int, $5, $6, $7)`,
-          [ns, id, week, day, slot[0], slot[1], kind]);
+        await db.query(`INSERT INTO dashboard.hr_shifts (tenant_id, user_id, day, starts, ends, kind, break_minutes) VALUES ($1, $2, $3::date + $4::int, $5, $6, $7, $8)`,
+          [ns, id, week, day, slot[0], slot[1], kind, breakFor(slot)]);
         shifts++;
       }
     }

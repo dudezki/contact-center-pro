@@ -144,8 +144,8 @@ How it behaves:
   closes as failed with that code and nothing it wrote is kept. `reject` runs when the request is rejected (with the
   reason) or cancelled. The hook gets `{ id, tenant, entity, recordId, recordLabel, requestedBy, subjectUser, data,
   decidedBy, reason, correlation }`.
-- **Approvers need the `approvals` permission to open the inbox.** Every role has it except `hr`, which the HR
-  module adds when it registers its kinds (its tests pin that role's permissions).
+- **Approvers need the `approvals` permission to open the inbox.** Every role has it, `hr` included since HR
+  registered its kinds (docs/28-attendance-payroll.md, "Approvals").
 - `submitRequest` does no permission check of its own; the module's handler does that first.
 
 Tested in `tests/approvals-kinds.test.ts`: a kind's `apply` runs once on final approval, `reject` on rejection and
@@ -180,8 +180,10 @@ cancel, and neither the requester nor the subject can approve.
 | Members | Member | Edit (role, active) | holds after the last-active-admin check |
 | Campaigns | Campaign, Campaign setup | Add, Edit | archive, staffing and contact lists respect the lock |
 
-Not covered yet: **HR** (it plugs in after this merges, as request kinds: leave, DTR corrections, overtime; see "Request kinds"),
-deletes in CRM and Campaigns (archive is not a delete), and a lock notice on each record page (the API is there:
+HR uses request kinds (`hr.leave`, `hr.dtr_correction`, `hr.overtime`; docs/28-attendance-payroll.md, "Approvals"): they
+always wait for a decision, by default the person's manager or HR.
+
+Not covered yet: deletes in CRM and Campaigns (archive is not a delete), and a lock notice on each record page (the API is there:
 `GET approvals/lock?kind=&id=`).
 
 ## Demo data
