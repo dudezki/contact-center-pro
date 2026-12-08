@@ -5,6 +5,19 @@ A local copy for development and demos: Postgres in Docker, the app on the host.
 ## Start
 
 ```sh
+./serve.sh
+```
+
+`serve.sh` is the one-command start. It checks for Node.js 24+ and a running Docker, installs packages when `package-lock.json` changed, waits for the database to be healthy, then runs `npm run local`:
+
+- `./serve.sh` fetches the latest `origin/main` and runs it in `.claude/worktrees/main-local` (git-ignored), so your own branch and uncommitted changes stay as they are. That worktree is reset to main on every run, so do not edit there. It shares this checkout's database container, `.env` and `.local/` (through symlinks), so both modes use one database and one set of sign-ins.
+- `./serve.sh --here` runs this checkout as it is.
+
+It refuses to start when the port in `.env` (default 4173) is already in use. Stop with Ctrl+C. Both modes migrate the same database, so a branch behind main runs against main's newer schema; migrations only add, but `npm run local:reset` gives a clean start.
+
+The same without the script:
+
+```sh
 npm ci
 npm run local
 ```

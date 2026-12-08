@@ -9,3 +9,5 @@ dist/
 graphify-out/
 .vercel/
 .local/
+# Worktrees, including the one ./serve.sh runs main in
+.claude/worktrees/
