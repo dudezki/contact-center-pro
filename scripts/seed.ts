@@ -10,6 +10,7 @@ import { seedAttendance } from './seed-attendance.ts';
 import { seedCampaigns } from './seed-campaigns.ts';
 import { seedNames } from './seed-names.ts';
 import { seedIcp } from './seed-icp.ts';
+import { seedApprovals } from './seed-approvals.ts';
 
 const identities = ['jordan', 'atlas-agent', 'atlas-admin', 'beacon-admin', 'provisioner', 'subscription-admin', 'platform-admin', 'invitee',
   'ns-admin', 'ns-manager', 'ns-quality', 'ns-agent'];
@@ -297,6 +298,7 @@ try {
   // The demo contacts' company names become companies, linked as each contact's primary one (migration 043).
   await db.query('SELECT dashboard.companies_from_contacts()');
   await seedIcp(db);
+  await seedApprovals(db);
   await db.query('SELECT dashboard.link_call_samples()');
   await db.query('COMMIT');
   console.log(JSON.stringify(credentials, null, 2));

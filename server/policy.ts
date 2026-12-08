@@ -9,26 +9,28 @@ export const uuid = (value: unknown): string => {
 
 // Each role lists the actions it may take. An action also needs its module in the tenant's plan.
 const roles = {
-  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'settings', 'ai_manage', 'hr', 'hr_manage', 'finance', 'finance_manage',
+  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'settings', 'ai_manage', 'hr', 'hr_manage', 'finance', 'finance_manage', 'approvals', 'approvals_manage',
     'timeclock', 'attendance', 'attendance_approve', 'payroll', 'payroll_manage'],
-  manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'hr',
+  manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'hr', 'approvals',
     'timeclock', 'attendance', 'attendance_approve'],
-  supervisor: ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'timeclock', 'attendance', 'attendance_approve'],
+  supervisor: ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'approvals', 'timeclock', 'attendance', 'attendance_approve'],
   // Quality analysts and agents read Analytics at their own level: scorecards, or their own work (server/analytics.ts).
-  quality: ['overview', 'conversations', 'analytics', 'calls', 'quality', 'evaluate', 'timeclock'],
+  quality: ['overview', 'conversations', 'analytics', 'calls', 'quality', 'evaluate', 'approvals', 'timeclock'],
   // HR onboards and signs agents to teams, keeps the directory and sets shift schedules.
   // Attendance, rosters and pay periods too (server/attendance.ts).
   hr: ['overview', 'hr', 'hr_manage', 'timeclock', 'attendance', 'attendance_approve', 'payroll', 'payroll_manage'],
-  agent: ['overview', 'conversations', 'update', 'analytics', 'calls', 'presence', 'campaigns', 'quality', 'timeclock'],
-  viewer: ['overview', 'conversations', 'analytics'],
+  agent: ['overview', 'conversations', 'update', 'analytics', 'calls', 'presence', 'campaigns', 'quality', 'approvals', 'timeclock'],
+  viewer: ['overview', 'conversations', 'analytics', 'approvals'],
   // Finance reads agents' qualifying points and prices, approves and deletes incentive quotes (server/finance.ts).
   // Finance also reads pay periods and exports them; HR locks them.
-  finance: ['overview', 'finance', 'finance_manage', 'timeclock', 'payroll']
+  finance: ['overview', 'finance', 'finance_manage', 'approvals', 'timeclock', 'payroll']
 } as const;
 
 type Role = keyof typeof roles;
 export type Action = (typeof roles)[Role][number];
 export const isRole = (value: unknown): value is Role => typeof value === 'string' && Object.hasOwn(roles, value);
+// Whether a role holds an action, before plan modules (an approver must be able to read what they approve).
+export const roleCan = (role: unknown, action: Action) => isRole(role) && (roles[role] as readonly Action[]).includes(action);
 export const canExport = (role: unknown) => isRole(role) && (roles[role] as readonly Action[]).includes('exports');
 
 const requiredModule: Record<Action, string | null> = {
@@ -39,7 +41,9 @@ const requiredModule: Record<Action, string | null> = {
   hr: null, hr_manage: null,
   // Attendance and pay periods, like HR, are on every plan for now. Managers and supervisors approve and read only
   // their direct reports (memberships.reports_to); server/attendance.ts enforces that.
-  timeclock: null, attendance: null, attendance_approve: null, payroll: null, payroll_manage: null
+  timeclock: null, attendance: null, attendance_approve: null, payroll: null, payroll_manage: null,
+  // Approvals (server/approvals.ts): everyone sees their own requests and the ones they decide; admins set them up.
+  approvals: null, approvals_manage: null
 };
 
 export async function platform(db: Client, actor: string, role: string) {

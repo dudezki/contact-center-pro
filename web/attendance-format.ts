@@ -1,5 +1,5 @@
 // Formatting shared by the attendance pages (web/Attendance.vue, web/Payroll.vue). Times show in the workspace's
-// HR time zone, not the browser's, so a supervisor abroad reads the same DTR as the floor (docs/27).
+// HR time zone, not the browser's, so a supervisor abroad reads the same DTR as the floor (docs/28).
 
 export const statusLabels: Record<string, string> = {
   present: 'Present', on_clock: 'On the clock', on_break: 'On break', absent: 'Absent', not_in: 'Not in yet', upcoming: 'Upcoming',

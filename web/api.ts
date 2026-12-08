@@ -324,6 +324,22 @@ export type Grant = { subject: string; name: string; role: string; active: boole
 export type Catalog = { id: string; displayName: string; plan: string | null; status: string | null; revision: number };
 
 const messages: Record<string,string> = {
+  approval_pending: 'Sent for approval.',
+  // Approvals (server/approvals.ts, docs/27-approvals.md)
+  record_locked: 'This record is locked while a change to it waits for approval.',
+  no_approver: 'Nobody can approve this change yet. Ask an admin to check the approval profile.',
+  self_approval: 'You asked for this change, so someone else has to approve it.',
+  not_approver: 'This step is waiting on other approvers.',
+  already_decided: 'You have already decided this step.',
+  approval_closed: 'This request has already been decided or cancelled.',
+  approval_flow_too_long: 'This change would need more than 30 approval steps. Ask an admin to simplify the profiles.',
+  group_in_use: 'A profile uses this group. Take it out of the profile first.',
+  flow_in_use: 'Rules use this profile. Point them at another profile first.',
+  rule_exists: 'A rule for that record, action and field already exists.',
+  group_exists: 'A group with that name already exists.',
+  flow_exists: 'A profile with that name already exists.',
+  invalid_profile_owner: 'Pick an active member as the owner.',
+  invalid_steps: 'Each step needs a name and one approver group or person.',
   // Global dialer (server/dialer.ts)
   insufficient_credit: 'Not enough credit for this call. Ask an admin to add credit.',
   international_not_allowed: 'International calls are not turned on for you.',
@@ -486,7 +502,7 @@ const messages: Record<string,string> = {
   invalid_objections: 'Each objection needs what the caller says and the answer, up to 12.',
   invalid_script: 'The call script can be up to 8,000 characters.',
   team_exists: 'A team with that name already exists.',
-  // Attendance, DTR and pay periods (server/attendance.ts, docs/27)
+  // Attendance, DTR and pay periods (server/attendance.ts, docs/28)
   already_clocked_in: 'You are already clocked in.',
   not_clocked_in: 'You are not clocked in.',
   already_on_break: 'You are already on a break.',
@@ -512,7 +528,7 @@ const messages: Record<string,string> = {
   entry_gone: 'That entry has changed since the request. Ask for a new correction.',
   still_on_clock: 'They are still on the clock that day. Decide once they clock out.',
   no_overtime: 'There is no overtime on that day.',
-  already_decided: 'Someone has already decided this request.',
+  request_decided: 'Someone has already decided this request.',
   leave_overlaps: 'You already have leave requested for some of those days.',
   allowance_exceeded: 'That is more days than are left of this year’s allowance.',
   invalid_span: 'The end must come after the start, within 24 hours, near the work date.',
@@ -612,6 +628,19 @@ export class ApiError extends Error {
   readonly code: string;
 }
 
+// A save an approval rule held (202, server/approvals.ts): it was sent for approval, not applied. api() throws it so
+// every caller treats the value as not saved, exactly like a failed save; toast.error stays quiet for it because
+// api() has already said what happened (web/approvals.ts).
+export type HeldApproval = { id: string; entity: string; action: 'create' | 'update' | 'delete'; steps: number; fields: string[] };
+export class HeldError extends ApiError {
+  readonly approval: HeldApproval;
+  constructor(approval: HeldApproval) {
+    super(202, 'approval_pending');
+    this.approval = approval;
+  }
+}
+export const heldListeners = new Set<(held: HeldError) => void>();
+
 export async function api<T>(path: string, method = 'GET', body = {}, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
     method, signal,
@@ -623,6 +652,12 @@ export async function api<T>(path: string, method = 'GET', body = {}, signal?: A
   if (!response.ok) {
     const { code } = await response.json().catch(() => ({ code: '' }));
     throw new ApiError(response.status, code);
+  }
+  if (response.status === 202) {
+    const { approval } = await response.json();
+    const held = new HeldError(approval);
+    for (const listener of heldListeners) listener(held);
+    throw held;
   }
   return response.json() as Promise<T>;
 }

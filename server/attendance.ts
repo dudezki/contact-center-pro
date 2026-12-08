@@ -1,4 +1,4 @@
-// Attendance and pay periods (docs/27-attendance-payroll.md): the time clock, each person's daily time record (DTR),
+// Attendance and pay periods (docs/28-attendance-payroll.md): the time clock, each person's daily time record (DTR),
 // corrections, overtime and leave approvals, the workspace's HR rules and shift templates, pay rates, and pay periods
 // that HR locks into timesheet snapshots. The arithmetic lives in attendance-rules.ts; this module reads and writes.
 //
@@ -458,7 +458,7 @@ export async function decideCorrection(db: Client, tenant: string, actor: Actor,
       ended_at AS "endedAt", status FROM dashboard.hr_dtr_corrections WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenant, id]);
   if (!row) return reject(404, 'correction_not_found');
   mayDecide(workspace, actor.id, list.find((member) => member.id === row.userId));
-  if (row.status !== 'pending') reject(409, 'already_decided');
+  if (row.status !== 'pending') reject(409, 'request_decided');
   await assertOpen(db, tenant, row.workDate);
   if (status === 'approved') await applyCorrection(db, tenant, actor.id, row.userId, row.workDate, row);
   await db.query(`UPDATE dashboard.hr_dtr_corrections SET status = $3, decided_by = $4, decided_at = now(), decision_note = $5,
@@ -545,7 +545,7 @@ export async function decideLeave(db: Client, tenant: string, actor: Actor, id: 
   if (!row) return reject(404, 'leave_not_found');
   if (status === 'cancelled') { if (row.userId !== actor.id) reject(404, 'leave_not_found'); }
   else mayDecide(workspace, actor.id, list.find((member) => member.id === row.userId));
-  if (row.status !== 'pending') reject(409, 'already_decided');
+  if (row.status !== 'pending') reject(409, 'request_decided');
   if (status === 'approved') {
     await assertOpen(db, tenant, row.starts);
     // Leave blocks on the schedule, one per day, linked to the request.

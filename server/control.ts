@@ -2,6 +2,8 @@ import { hash, token } from './auth.ts';
 import { audit, enterControl, enterTenant, lockTenant, reject, type Actor, type Client } from './db.ts';
 import { canExport, context, isRole, platform, uuid } from './policy.ts';
 import { displayName } from './names.ts';
+import { holdForApproval } from './approvals.ts';
+import { register, values, type Gate } from './approval-registry.ts';
 
 export type Input = Record<string, unknown>;
 
@@ -145,7 +147,7 @@ export async function accept(db: Client, actor: Actor, body: Input, correlation:
   return { tenantId: tenant };
 }
 
-export async function membership(db: Client, actor: Actor, tenant: string, user: string, body: Input, correlation: string) {
+export async function membership(db: Client, actor: Actor, tenant: string, user: string, body: Input, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'members');
   const role = body.role;
   const active = body.active;
@@ -159,6 +161,10 @@ export async function membership(db: Client, actor: Actor, tenant: string, user:
       WHERE tenant_id=$1 AND user_id<>$2 AND role='admin' AND active LIMIT 1`, [tenant,user]);
     if (!rowCount) reject(409, 'final_admin');
   }
+  // Returns under the control role, which the writes below use.
+  const held = await holdForApproval(db, tenant, actor, { entity: 'members.member', action: 'update', id: user, body,
+    proposed: { role, active } }, correlation, gate);
+  if (held) return held;
   await db.query('UPDATE dashboard.memberships SET role=$3,active=$4 WHERE tenant_id=$1 AND user_id=$2', [tenant,user,role,active]);
   if (!active || !canExport(role)) await invalidateExports(db, tenant, user);
   await db.query("INSERT INTO dashboard.policy_changes (tenant_id,user_id,kind) VALUES ($1,$2,'membership')", [tenant,user]);
@@ -200,3 +206,24 @@ export async function updateSettings(db: Client, actor: Actor, tenant: string, b
   await audit(db, actor.id, tenant, 'tenant.settings.update', correlation);
   return { displayName: name };
 }
+
+// What this module offers to approval rules (server/approval-registry.ts, docs/27-approvals.md).
+register(
+  {
+    // The membership's role and whether it is active. Memberships and names are read under the control role.
+    entity: 'members.member', version: 1, module: 'Members', label: 'Member', actions: ['update'], readAction: 'members', lock: 'member',
+    async link(db, tenant, id) {
+      await enterControl(db);
+      const { rows: [row] } = await db.query('SELECT slug FROM dashboard.memberships WHERE tenant_id = $1 AND user_id = $2', [tenant, id]);
+      return row?.slug ? `members/${row.slug}` : null;
+    },
+    fields: [{ key: 'role', label: 'Role' }, { key: 'active', label: 'Active', format: 'boolean' }],
+    async current(db, tenant, id) {
+      await enterControl(db);
+      const { rows: [row] } = await db.query(`SELECT m.role, m.active, ${displayName()} AS name FROM dashboard.memberships m
+        JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1 AND m.user_id = $2`, [tenant, id]);
+      return row ? { label: row.name, values: values(row, ['role', 'active']) } : null;
+    },
+    apply: (db, tenant, actor, _action, id, body, correlation, gate) => membership(db, actor, tenant, id!, body, correlation, gate)
+  }
+);

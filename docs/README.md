@@ -27,13 +27,14 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Backend specs](BACKEND-SPECS.md) | Provider-agnostic architecture and adapter registries, RBAC, migrations, people model, field audit, realtime, adding a provider |
 | [Finance incentives](19-finance-incentives.md) | Agent qualifying points, incentive quotes and point rules |
 | [HR basics](19-hr.md) | Directory, onboarding and signing, team signing, weekly schedules, HR profile and the persons model |
-| [Attendance and pay periods](27-attendance-payroll.md) | Time clock and DTR, late/undertime/overtime, night differential, corrections and leave with approval, shift templates and rosters (overnight), configurable rules, pay periods and timesheets |
+| [Attendance and pay periods](28-attendance-payroll.md) | Time clock and DTR, late/undertime/overtime, night differential, corrections and leave with approval, shift templates and rosters (overnight), configurable rules, pay periods and timesheets |
 | [Vapi assistants](19-vapi.md) | Vapi assistant linking, shared assistant instructions, bridge setup and webhook security |
 | [Public home page and sign-up](22-public-site.md) | Signed-out home page at `/`, `/login`, `/signup?plan=`, public plan copy, what registration still needs |
 | [Analytics](25-analytics.md) | Live call, campaign, lead, quality and conversation figures, levelled by role on the server; filters, chart and table view |
 | [Companies](24-companies.md) | Company records linked to contacts (many per contact, one primary), the company page, moving free-text names, company enrichment |
 | [Self-serve sign-up and trials](23-self-serve-signup.md) | Email accounts, verification, 14-day trial workspaces, password reset (`SELF_SERVE=1`); sales inbox and Stripe billing still to build |
 | [Requested demos](26-demo-requests.md) | `DEMO_SITE_MODE=demo` on the public site: visitors request a demo and get emailed logins to a private two-hour copy of Northstar; `dev` keeps the account picker |
+| [Approvals](27-approvals.md) | Per-workspace sign-off on chosen changes: rules by module and field, approval profiles with ordered steps, groups, the inbox, record locks, and how modules register their records |
 | [System Logs](21-system-logs.md) | The unified AI and platform log: LangSmith-style traces, triggers, retention, privacy |
 | [Codex kickoff prompt](05-codex-kickoff.md) | Paste-ready instructions for beginning implementation |
 

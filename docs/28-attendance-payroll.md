@@ -2,7 +2,7 @@
 
 Extends [HR basics](19-hr.md) with an in-app time clock, a daily time record (DTR) per person, lateness, undertime, overbreak, overtime and night differential, corrections and leave with approval, shift templates and rosters (overnight shifts included), and pay periods with timesheets. Rules are configurable per workspace; the defaults follow the Philippine Labor Code.
 
-Not built yet: a holiday calendar and holiday premiums, gross-to-net payroll (SSS, PhilHealth, Pag-IBIG, withholding tax), payslips, and a general approval engine across modules (proposed as its own piece of work; the approvals here stay local to HR and are shaped so such an engine can absorb them).
+Not built yet: a holiday calendar and holiday premiums, gross-to-net payroll (SSS, PhilHealth, Pag-IBIG, withholding tax), payslips, and routing HR's approvals through the workspace approval engine ([Approvals](27-approvals.md)): corrections, overtime and leave are still decided here, by the person's manager, supervisor or HR, and are shaped so the engine can take them over.
 
 ## Pages and who sees them
 
@@ -91,7 +91,7 @@ Every write is audited (`hr.clock_*`, `hr.dtr_request`, `hr.dtr_edit`, `hr.dtr_*
 
 ## Data
 
-Migration `048_hr_attendance.sql` (forward-only, idempotent): `hr_settings`, `hr_shift_templates`, `hr_leave_requests`, `hr_time_entries` (one open work and one open break entry per person, at most 24 hours each), `hr_dtr_corrections`, `hr_overtime_approvals`, `hr_pay_rates`, `hr_pay_periods`, `hr_timesheets`, each with tenant RLS, the `_scope` policy and minimal grants. `hr_shifts` gains `template_id`, `break_minutes` and `leave_id`, and its `ends > starts` check becomes `ends <> starts` so shifts can cross midnight. The migration also re-creates `dashboard.create_demo_tenant` so requested demos (docs/26) copy the new tables. Isolation tests: `db/tests/attendance_isolation.sql`.
+Migration `049_hr_attendance.sql` (forward-only, idempotent): `hr_settings`, `hr_shift_templates`, `hr_leave_requests`, `hr_time_entries` (one open work and one open break entry per person, at most 24 hours each), `hr_dtr_corrections`, `hr_overtime_approvals`, `hr_pay_rates`, `hr_pay_periods`, `hr_timesheets`, each with tenant RLS, the `_scope` policy and minimal grants. `hr_shifts` gains `template_id`, `break_minutes` and `leave_id`, and its `ends > starts` check becomes `ends <> starts` so shifts can cross midnight. The migration also re-creates `dashboard.create_demo_tenant` so requested demos (docs/26) copy the new tables. Isolation tests: `db/tests/attendance_isolation.sql`.
 
 ## Demo data
 

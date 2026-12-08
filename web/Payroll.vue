@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Pay periods and HR rules (docs/27-attendance-payroll.md). /pay-periods lists open and locked periods; a period
+// Pay periods and HR rules (docs/28-attendance-payroll.md). /pay-periods lists open and locked periods; a period
 // opens at /pay-periods/<starts>-to-<ends> with one timesheet row per person (hours, and amounts when the
 // workspace pays by amounts). /hr-rules holds the configurable labor rules and the shift templates. The server
 // checks payroll, payroll_manage, hr and hr_manage on every call; the flags here only decide which controls show.

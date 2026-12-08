@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Attendance (docs/27-attendance-payroll.md): /time-clock is everyone's own clock, DTR and requests; /attendance is
+// Attendance (docs/28-attendance-payroll.md): /time-clock is everyone's own clock, DTR and requests; /attendance is
 // the floor for HR, managers and supervisors (today's board and the approvals inbox). The server decides scope:
 // managers and supervisors see their direct reports, HR and admins everyone, and nobody decides their own request.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';

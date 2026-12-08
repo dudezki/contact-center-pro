@@ -187,6 +187,13 @@ Two tiers, both through `confirmAction` (`web/confirm.ts`). The result afterward
     an empty field says "Not set", and "Last activity" is the newest item in their activity (there is no sign-in
     tracking). The server returns the latest 40 of each kind (`memberProfile` in server/details.ts).
 
+## Held for approval
+
+- A save may answer 202 (docs/27-approvals.md): `api()` throws a `HeldError`, so the caller's normal error path keeps
+  the old value and the form open. `web/approvals.ts` already shows the "sent for approval" toast, and
+  `toast.error` ignores the held message, so callers need no extra code. Never show a held value as saved.
+- A 409 `record_locked` reads "This record is locked while a change to it waits for approval.". Show it like any other error.
+
 ## Windows and chat
 
 - **Floating chat-style windows.** Chats, the agent simulator and similar side tasks open as docked windows at the

@@ -1,4 +1,4 @@
-// Attendance demo data for Northstar (docs/27-attendance-payroll.md): HR rules, shift templates, the last two weeks of
+// Attendance demo data for Northstar (docs/28-attendance-payroll.md): HR rules, shift templates, the last two weeks of
 // shifts and clocked time with some lateness, undertime, overbreaks and overtime, a few requests waiting for a
 // decision, hourly rates, and the previous pay period locked. Safe on every deploy (scripts/vercel-db.ts): settings,
 // templates, rates and requests are added once, shifts only for a week that has none, clocked time only for shifts

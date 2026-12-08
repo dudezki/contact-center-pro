@@ -1,4 +1,4 @@
-// The attendance rules (docs/27-attendance-payroll.md): one person's day from their schedule and their clocked time,
+// The attendance rules (docs/28-attendance-payroll.md): one person's day from their schedule and their clocked time,
 // and pay periods. Pure: no database, no clock, no time zones. The caller turns the workspace's local wall times into
 // instants in SQL (AT TIME ZONE), so shifts and night windows arrive here as millisecond spans and daylight-saving
 // changes are already accounted for. Everything is counted in whole minutes.

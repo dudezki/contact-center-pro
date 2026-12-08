@@ -101,7 +101,7 @@ test('HR: directory, signing, team signing and shifts, with server-side role che
   assert.equal((await call(T + '/hr-shifts/' + added.data.id, hr, 'DELETE')).status, 404);
 });
 
-// Attendance and pay periods (docs/27-attendance-payroll.md): the clock, DTR access, corrections and their approval,
+// Attendance and pay periods (docs/28-attendance-payroll.md): the clock, DTR access, corrections and their approval,
 // overtime, leave, overnight shifts and rosters, HR rules, pay rates and locking pay periods.
 test('Attendance: clock, DTR, approvals, overnight shifts, rosters and pay periods', async () => {
   const hr = await signIn('ns-hr');

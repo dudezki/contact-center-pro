@@ -5,6 +5,8 @@
 // The company page itself is assembled in details.ts, beside the contact page.
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
+import { assertUnlocked, holdForApproval } from './approvals.ts';
+import { register, slugLink, values, type Field, type Gate } from './approval-registry.ts';
 import { memberNames } from './names.ts';
 import { industryName, industryNames, listedIndustry } from './industries.ts';
 import { firms, fitTargets, scoreFit, targetInfo } from './icp.ts';
@@ -56,6 +58,11 @@ const editable: Record<string, [string, (value: unknown) => unknown]> = {
   xUrl: ['x_url', optional(200, xPattern, 'invalid_company_x')]
 };
 const stored = (value: unknown) => value === null || value === undefined ? null : String(value);
+// Validated [column, value] pairs back in request-key form, the names approval rules use (server/approvals.ts).
+const proposedOf = (pairs: [string, unknown][]) => Object.fromEntries(Object.entries(editable).flatMap(([key, [column]]) => {
+  const pair = pairs.find(([name]) => name === column);
+  return pair ? [[key, pair[1]]] : [];
+}));
 async function checkIndustry(db: Client, tenant: string, changes: [string, unknown][]) {
   const industry = changes.find(([column]) => column === 'industry');
   if (industry?.[1]) industry[1] = await listedIndustry(db, tenant, industry[1] as string) ?? reject(400, 'unknown_industry');
@@ -136,12 +143,16 @@ export async function companies(db: Client, tenant: string, actor: Actor, fit?: 
   };
 }
 
-export async function createCompany(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+export async function createCompany(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'crm_manage');
   if (!('name' in body)) reject(400, 'invalid_company');
   const values: [string, unknown][] = Object.entries(editable).filter(([key]) => key in body).map(([key, [column, check]]) => [column, check(body[key])]);
   await enterTenant(db, tenant);
   await checkIndustry(db, tenant, values);
+  const held = await holdForApproval(db, tenant, actor, { entity: 'crm.company', action: 'create', body, label: String(values.find(([column]) => column === 'name')?.[1] ?? ''),
+    proposed: proposedOf(values) }, correlation, gate);
+  if (held) return held;
+  await enterTenant(db, tenant);
   const columns = values.map(([column]) => column);
   const { rows: [row] } = await db.query<{ id: string; slug: string; name: string }>(`INSERT INTO dashboard.companies (tenant_id, created_by, ${columns.join(', ')})
     VALUES ($1, $2, ${columns.map((_, index) => '$' + (index + 3)).join(', ')}) RETURNING id, slug, name`,
@@ -154,12 +165,15 @@ export async function createCompany(db: Client, tenant: string, actor: Actor, bo
 // Inline edits on the company page. Every field is optional but at least one must be sent; sending null or ''
 // clears an optional field (the name cannot be cleared). Renaming keeps the slug, so links still work. Each field
 // that changed is recorded in company_field_changes, in the same transaction.
-export async function updateCompany(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+export async function updateCompany(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'crm_manage');
   const changes: [string, unknown][] = Object.entries(editable).filter(([key]) => key in body).map(([key, [column, check]]) => [column, check(body[key])]);
   if (!changes.length) reject(400, 'invalid_company');
   await enterTenant(db, tenant);
   await checkIndustry(db, tenant, changes);
+  const held = await holdForApproval(db, tenant, actor, { entity: 'crm.company', action: 'update', id, body, proposed: proposedOf(changes) }, correlation, gate);
+  if (held) return held;
+  await enterTenant(db, tenant);
   const { rows: [before] } = await db.query(`SELECT ${changes.map(([column]) => column).join(', ')} FROM dashboard.companies
     WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenant, id]);
   if (!before) reject(404, 'company_not_found');
@@ -199,6 +213,9 @@ export async function linkContact(db: Client, tenant: string, actor: Actor, id: 
   if (!company) reject(404, 'company_not_found');
   const { rowCount: known } = await db.query('SELECT 1 FROM dashboard.people WHERE tenant_id = $1 AND id = $2', [tenant, person]);
   if (!known) reject(400, 'invalid_people');
+  // Linking moves the contact's company: refused while a change to either waits for approval.
+  await assertUnlocked(db, tenant, 'company', id);
+  await assertUnlocked(db, tenant, 'contact', person);
   const current = await primaryCompanyId(db, tenant, person);
   const primary = body.primary === true || !current || current === id;
   if (primary && current && current !== id) {
@@ -216,6 +233,8 @@ export async function linkContact(db: Client, tenant: string, actor: Actor, id: 
 export async function unlinkContact(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
   await context(db, tenant, actor.id, 'crm_manage');
   const person = uuid(body.personId);
+  await assertUnlocked(db, tenant, 'company', id);
+  await assertUnlocked(db, tenant, 'contact', person);
   await enterTenant(db, tenant);
   const { rows: [removed] } = await db.query<{ primary: boolean }>(`DELETE FROM dashboard.company_contacts
     WHERE tenant_id = $1 AND company_id = $2 AND person_id = $3 RETURNING is_primary AS primary`, [tenant, id, person]);
@@ -225,3 +244,25 @@ export async function unlinkContact(db: Client, tenant: string, actor: Actor, id
   await audit(db, actor.id, tenant, 'company.unlink', correlation, id);
   return { ok: true };
 }
+
+// What this module offers to approval rules (server/approval-registry.ts, docs/27-approvals.md).
+const companyFields: Field[] = [
+  { key: 'name', label: 'Name' }, { key: 'industry', label: 'Industry' }, { key: 'companySize', label: 'Company size' },
+  { key: 'website', label: 'Website' }, { key: 'location', label: 'Location' }, { key: 'linkedinUrl', label: 'LinkedIn' },
+  { key: 'facebookUrl', label: 'Facebook' }, { key: 'instagramUrl', label: 'Instagram' }, { key: 'youtubeUrl', label: 'YouTube' }, { key: 'xUrl', label: 'X' }
+];
+register(
+  {
+    entity: 'crm.company', version: 1, module: 'CRM', label: 'Company', actions: ['create', 'update'], fields: companyFields, readAction: 'crm', lock: 'company',
+    link: slugLink('companies', 'companies'),
+    async current(db, tenant, id) {
+      await enterTenant(db, tenant);
+      const { rows: [row] } = await db.query(`SELECT name, industry, company_size AS "companySize", website, location, linkedin_url AS "linkedinUrl",
+          facebook_url AS "facebookUrl", instagram_url AS "instagramUrl", youtube_url AS "youtubeUrl", x_url AS "xUrl"
+        FROM dashboard.companies WHERE tenant_id = $1 AND id = $2`, [tenant, id]);
+      return row ? { label: row.name, values: values(row, companyFields.map((field) => field.key)) } : null;
+    },
+    apply: (db, tenant, actor, action, id, body, correlation, gate) => action === 'create'
+      ? createCompany(db, tenant, actor, body, correlation, gate) : updateCompany(db, tenant, actor, id!, body, correlation, gate)
+  }
+);

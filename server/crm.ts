@@ -3,6 +3,8 @@
 // (calls, campaigns) see a masked number instead of the phone.
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
+import { holdForApproval } from './approvals.ts';
+import { register, slugLink, values, type Field, type Gate } from './approval-registry.ts';
 import { history as enrichmentHistory } from './enrichment.ts';
 import { memberNames } from './names.ts';
 import { companyName, facebookPattern, instagramPattern, primaryCompanySql, setPrimaryCompany, xPattern, youtubePattern } from './companies.ts';
@@ -43,7 +45,7 @@ export async function contacts(db: Client, tenant: string, actor: Actor) {
   };
 }
 
-export async function createContact(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+export async function createContact(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'crm_manage');
   const name = text(body.name, 120);
   const phone = text(body.phone, 30);
@@ -53,11 +55,15 @@ export async function createContact(db: Client, tenant: string, actor: Actor, bo
   if (email && !/^[^\s@]+@[^\s@]+$/.test(email)) reject(400, 'invalid_email');
   const segment = body.segment ?? 'consumer';
   if (typeof segment !== 'string' || !(segments as readonly string[]).includes(segment)) reject(400, 'invalid_segment');
+  const company = companyName(body.company);
+  // A rule may hold new contacts for approval (server/approvals.ts); then nothing is written yet.
+  const held = await holdForApproval(db, tenant, actor, { entity: 'crm.contact', action: 'create', body, label: name!,
+    proposed: { name, phone, email, title: text(body.title, 120), segment, company } }, correlation, gate);
+  if (held) return held;
   await enterTenant(db, tenant);
   const { rows: [duplicate] } = await db.query(`SELECT 1 FROM dashboard.people
     WHERE tenant_id = $1 AND regexp_replace(phone, '\\D', '', 'g') = regexp_replace($2, '\\D', '', 'g')`, [tenant, phone]);
   if (duplicate) reject(409, 'person_exists');
-  const company = companyName(body.company);
   const { rows: [row] } = await db.query(`INSERT INTO dashboard.people (tenant_id, full_name, phone, email, title, segment, owner_id)
     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
     [tenant, name, phone, email, text(body.title, 120), segment, actor.id]);
@@ -99,7 +105,7 @@ const editable: Record<string, [string, (value: unknown) => unknown]> = {
 };
 const stored = (value: unknown) => value === null || value === undefined ? null : String(value);
 
-export async function updateContact(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+export async function updateContact(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'crm_manage');
   const changes: [string, unknown][] = Object.entries(editable).filter(([key]) => key in body)
     .map(([key, [column, check]]) => [column, check(body[key])]);
@@ -108,6 +114,12 @@ export async function updateContact(db: Client, tenant: string, actor: Actor, id
   if (!changes.length && !companyChange) reject(400, 'invalid_contact');
   const phone = changes.find(([column]) => column === 'phone')?.[1] as string | undefined;
   const callable = 'doNotCall' in body;
+  // Held for approval when a rule covers this edit, and refused while an earlier change waits (server/approvals.ts).
+  const proposed: Record<string, unknown> = Object.fromEntries(Object.keys(editable).filter((key) => key in body)
+    .map((key) => [key, changes.find(([column]) => column === editable[key]![0])![1]]));
+  if (companyChange) proposed.company = company;
+  const held = await holdForApproval(db, tenant, actor, { entity: 'crm.contact', action: 'update', id, body, proposed }, correlation, gate);
+  if (held) return held;
   await enterTenant(db, tenant);
   // The values before the change, locked so two edits at once record a consistent history.
   const { rows: [before] } = await db.query(`SELECT id${changes.map(([column]) => ', ' + column).join('')} FROM dashboard.people
@@ -241,12 +253,16 @@ export async function leads(db: Client, tenant: string, actor: Actor) {
   };
 }
 
-export async function createLead(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+export async function createLead(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'crm_manage');
   const person = uuid(body.personId);
   await enterTenant(db, tenant);
-  const { rowCount: found } = await db.query('SELECT 1 FROM dashboard.people WHERE tenant_id = $1 AND id = $2', [tenant, person]);
+  const { rows: [found] } = await db.query('SELECT full_name AS name FROM dashboard.people WHERE tenant_id = $1 AND id = $2', [tenant, person]);
   if (!found) reject(404, 'person_not_found');
+  const held = await holdForApproval(db, tenant, actor, { entity: 'crm.lead', action: 'create', body, label: `${found.name} (lead)`,
+    proposed: { contact: found.name } }, correlation, gate);
+  if (held) return held;
+  await enterTenant(db, tenant);
   const { rows: [row] } = await db.query(`INSERT INTO dashboard.leads (tenant_id, person_id, source, owner_id)
     VALUES ($1, $2, 'manual', $3) ON CONFLICT (tenant_id, person_id) WHERE status IN ${openLead} DO NOTHING RETURNING id`,
     [tenant, person, actor.id]);
@@ -257,7 +273,7 @@ export async function createLead(db: Client, tenant: string, actor: Actor, body:
 }
 
 // Moves an open lead along and/or hands it to another owner. Owners are active members who can work the CRM.
-export async function updateLead(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+export async function updateLead(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   await context(db, tenant, actor.id, 'crm_manage');
   const status = body.status;
   const reassign = 'ownerId' in body;
@@ -268,6 +284,10 @@ export async function updateLead(db: Client, tenant: string, actor: Actor, id: s
     const { rows: [member] } = await db.query('SELECT role FROM dashboard.memberships WHERE tenant_id = $1 AND user_id = $2 AND active', [tenant, owner]);
     if (!member || !crmRoles.includes(member.role)) reject(400, 'invalid_owner');
   }
+  const proposed: Record<string, unknown> = status === undefined ? {} : { status };
+  if (reassign) proposed.ownerId = owner;
+  const held = await holdForApproval(db, tenant, actor, { entity: 'crm.lead', action: 'update', id, body, proposed }, correlation, gate);
+  if (held) return held;
   await enterTenant(db, tenant);
   const { rows: [lead] } = await db.query('SELECT status FROM dashboard.leads WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenant, id]);
   if (!lead) reject(404, 'lead_not_found');
@@ -284,3 +304,40 @@ export async function updateLead(db: Client, tenant: string, actor: Actor, id: s
   if (reassign) await audit(db, actor.id, tenant, 'lead.assign', correlation, id);
   return { id, status: next };
 }
+
+// What this module offers to approval rules (server/approval-registry.ts, docs/27-approvals.md).
+const contactFields: Field[] = [
+  { key: 'name', label: 'Name' }, { key: 'phone', label: 'Phone' }, { key: 'email', label: 'Email' }, { key: 'title', label: 'Job title' },
+  { key: 'segment', label: 'Segment' }, { key: 'doNotCall', label: 'Do not call', format: 'boolean' }, { key: 'company', label: 'Company' },
+  { key: 'location', label: 'Location' }, { key: 'linkedinUrl', label: 'LinkedIn' }, { key: 'facebookUrl', label: 'Facebook' },
+  { key: 'instagramUrl', label: 'Instagram' }, { key: 'youtubeUrl', label: 'YouTube' }, { key: 'xUrl', label: 'X' }
+];
+register(
+  {
+    entity: 'crm.contact', version: 1, module: 'CRM', label: 'Contact', actions: ['create', 'update'], fields: contactFields, readAction: 'crm', lock: 'contact',
+    link: slugLink('contacts', 'people'),
+    async current(db, tenant, id) {
+      await enterTenant(db, tenant);
+      const { rows: [row] } = await db.query(`SELECT p.full_name AS name, p.phone, p.email, p.title, p.segment, p.do_not_call AS "doNotCall",
+          ${primaryCompanySql('p')} AS company, p.location, p.linkedin_url AS "linkedinUrl", p.facebook_url AS "facebookUrl",
+          p.instagram_url AS "instagramUrl", p.youtube_url AS "youtubeUrl", p.x_url AS "xUrl"
+        FROM dashboard.people p WHERE p.tenant_id = $1 AND p.id = $2`, [tenant, id]);
+      return row ? { label: row.name, values: values(row, contactFields.map((field) => field.key)) } : null;
+    },
+    apply: (db, tenant, actor, action, id, body, correlation, gate) => action === 'create'
+      ? createContact(db, tenant, actor, body, correlation, gate) : updateContact(db, tenant, actor, id!, body, correlation, gate)
+  },
+  {
+    entity: 'crm.lead', version: 1, module: 'CRM', label: 'Lead', actions: ['create', 'update'], readAction: 'crm', lock: 'lead',
+    link: slugLink('leads', 'leads'),
+    fields: [{ key: 'status', label: 'Stage' }, { key: 'ownerId', label: 'Owner', format: 'member' }],
+    async current(db, tenant, id) {
+      await enterTenant(db, tenant);
+      const { rows: [row] } = await db.query(`SELECT l.status, l.owner_id AS "ownerId", p.full_name AS name FROM dashboard.leads l
+        JOIN dashboard.people p ON (p.tenant_id, p.id) = (l.tenant_id, l.person_id) WHERE l.tenant_id = $1 AND l.id = $2`, [tenant, id]);
+      return row ? { label: `${row.name} (lead)`, values: values(row, ['status', 'ownerId']) } : null;
+    },
+    apply: (db, tenant, actor, action, id, body, correlation, gate) => action === 'create'
+      ? createLead(db, tenant, actor, body, correlation, gate) : updateLead(db, tenant, actor, id!, body, correlation, gate)
+  }
+);

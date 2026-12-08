@@ -6,13 +6,14 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { imageType, readImage } from './agent-avatars.ts';
 import { audit, enterControl, enterTenant, reject, transaction, type Actor, type Client } from './db.ts';
+import { assertUnlocked } from './approvals.ts';
 import { context } from './policy.ts';
 
 export type PhotoKind = 'companies' | 'contacts';
 // Table names and audit actions come from this fixed map, never from the request.
 const kinds = {
-  companies: { record: 'companies', photos: 'company_photos', key: 'company_id', audit: 'company', missing: 'company_not_found' },
-  contacts: { record: 'people', photos: 'person_photos', key: 'person_id', audit: 'person', missing: 'person_not_found' }
+  companies: { record: 'companies', photos: 'company_photos', key: 'company_id', audit: 'company', missing: 'company_not_found', lock: 'company' },
+  contacts: { record: 'people', photos: 'person_photos', key: 'person_id', audit: 'person', missing: 'person_not_found', lock: 'contact' }
 } as const;
 
 // The URL pages use: it changes with the picture, so browsers may keep each version.
@@ -27,7 +28,8 @@ export async function uploadPhoto(req: IncomingMessage, tenant: string, actor: A
   const table = kinds[kind];
   return transaction(async (db) => {
     await context(db, tenant, actor.id, 'crm_manage');
-    await enterTenant(db, tenant);
+    // A record waiting on an approval takes no other change (server/approvals.ts).
+    await assertUnlocked(db, tenant, table.lock, id);
     const { rowCount } = await db.query(`UPDATE dashboard.${table.record} SET photo_hash = $3 WHERE tenant_id = $1 AND id = $2`, [tenant, id, hash]);
     if (!rowCount) reject(404, table.missing);
     await db.query(`INSERT INTO dashboard.${table.photos} (tenant_id, ${table.key}, media_type, data, updated_by) VALUES ($1, $2, $3, $4, $5)
@@ -43,7 +45,7 @@ export async function uploadPhoto(req: IncomingMessage, tenant: string, actor: A
 export async function removePhoto(db: Client, tenant: string, actor: Actor, kind: PhotoKind, id: string, correlation: string) {
   const table = kinds[kind];
   await context(db, tenant, actor.id, 'crm_manage');
-  await enterTenant(db, tenant);
+  await assertUnlocked(db, tenant, table.lock, id);
   const { rowCount } = await db.query(`UPDATE dashboard.${table.record} SET photo_hash = NULL WHERE tenant_id = $1 AND id = $2`, [tenant, id]);
   if (!rowCount) reject(404, table.missing);
   await db.query(`DELETE FROM dashboard.${table.photos} WHERE tenant_id = $1 AND ${table.key} = $2`, [tenant, id]);

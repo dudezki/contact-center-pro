@@ -11,6 +11,9 @@ import { primaryCompanySql } from './companies.ts';
 import { context, uuid } from './policy.ts';
 import { notify } from './notifications.ts';
 import { displayName } from './names.ts';
+import { assertUnlocked, holdForApproval } from './approvals.ts';
+import { norm } from './approval-logic.ts';
+import { register, slugLink, values, type Field, type Gate } from './approval-registry.ts';
 
 const modes = ['ai', 'human', 'blended'] as const;
 const live = "('ringing', 'active', 'hold', 'wrap_up')";
@@ -109,7 +112,7 @@ export async function campaigns(db: Client, tenant: string, actor: Actor, direct
   };
 }
 
-export async function createCampaign(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
+export async function createCampaign(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   const workspace = await context(db, tenant, actor.id, 'campaign_manage');
   // Admins may name any manager; a manager always manages the campaigns they create.
   const manager = workspace.role === 'admin' && body.managerId ? uuid(body.managerId) : actor.id;
@@ -148,6 +151,10 @@ export async function createCampaign(db: Client, tenant: string, actor: Actor, b
     const { rowCount } = await db.query('SELECT 1 FROM dashboard.prospect_lists WHERE tenant_id = $1 AND id = $2', [tenant, list]);
     if (!rowCount) reject(400, 'invalid_prospect_list');
   }
+  const held = await holdForApproval(db, tenant, actor, { entity: 'campaigns.campaign', action: 'create', body,
+    proposed: { name, direction, status: 'draft' }, label: name }, correlation, gate);
+  if (held) return held;
+  await enterTenant(db, tenant);
   const { rows: [row] } = await db.query(`INSERT INTO dashboard.campaigns
       (tenant_id, name, direction, queue_id, agent_mode, number, ai_agent_id, pacing, prospect_list_id, created_by, manager_id)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, status`,
@@ -166,7 +173,7 @@ const transitions: Record<string, string[]> = {
   active: ['draft', 'paused'], paused: ['active'], completed: ['draft', 'active', 'paused']
 };
 
-export async function updateCampaign(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+export async function updateCampaign(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   const workspace = await context(db, tenant, actor.id, 'campaign_manage');
   const status = body.status;
   if (typeof status !== 'string' || !Object.hasOwn(transitions, status)) reject(400, 'invalid_status');
@@ -183,6 +190,9 @@ export async function updateCampaign(db: Client, tenant: string, actor: Actor, i
       AND direction = 'inbound' AND status = 'active' AND id <> $3`, [tenant, campaign.queue_id, id]);
     if (rowCount) reject(409, 'queue_in_use');
   }
+  const held = await holdForApproval(db, tenant, actor, { entity: 'campaigns.campaign', action: 'update', id, body, proposed: { status } }, correlation, gate);
+  if (held) return held;
+  await enterTenant(db, tenant);
   await db.query('UPDATE dashboard.campaigns SET status = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2', [tenant, id, status]);
   await enterControl(db);
   await audit(db, actor.id, tenant, 'campaign.' + status, correlation, id);
@@ -217,6 +227,7 @@ export async function duplicateCampaign(db: Client, tenant: string, actor: Actor
 export async function archiveCampaign(db: Client, tenant: string, actor: Actor, id: string, correlation: string) {
   const workspace = await context(db, tenant, actor.id, 'campaign_manage');
   await enterTenant(db, tenant);
+  await assertUnlocked(db, tenant, 'campaign', id);
   const campaign = await editable(db, tenant, actor, workspace.role, id);
   if (campaign.status === 'active') reject(409, 'campaign_running');
   await db.query('UPDATE dashboard.campaigns SET archived_at = coalesce(archived_at, now()), updated_at = now() WHERE tenant_id = $1 AND id = $2', [tenant, id]);
@@ -289,6 +300,7 @@ export async function assignCampaign(db: Client, tenant: string, actor: Actor, i
   const active = (userId: string, roles: string[]) => members.some((row) => row.id === userId && row.active && roles.includes(row.role));
   if (!agents.every((agent) => active(agent, ['agent']))) reject(400, 'invalid_agents');
   await enterTenant(db, tenant);
+  await assertUnlocked(db, tenant, 'campaign', id);
   const campaign = await editable(db, tenant, actor, workspace.role, id);
   const manager = body.managerId ? uuid(body.managerId) : campaign.manager_id;
   if (manager !== campaign.manager_id) {
@@ -326,6 +338,7 @@ export async function addCampaignContacts(db: Client, tenant: string, actor: Act
   const people = ids(body.personIds, 'invalid_people');
   if (!people.length) reject(400, 'invalid_people');
   await enterTenant(db, tenant);
+  await assertUnlocked(db, tenant, 'campaign', id);
   const campaign = await editable(db, tenant, actor, workspace.role, id);
   if (campaign.direction !== 'outbound') reject(409, 'inbound_has_no_contacts');
   if (campaign.status === 'completed') reject(409, 'invalid_transition');
@@ -470,7 +483,7 @@ function parseSetup(body: Record<string, unknown>) {
 
 // Replaces a campaign's setup. The caller sends the version they edited; a newer saved version means someone
 // else changed it meanwhile, and the save is refused so their work is not overwritten.
-export async function saveCampaignSetup(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string) {
+export async function saveCampaignSetup(db: Client, tenant: string, actor: Actor, id: string, body: Record<string, unknown>, correlation: string, gate?: Gate) {
   const workspace = await context(db, tenant, actor.id, 'campaign_manage');
   const expected = body.version;
   if (!Number.isInteger(expected) || (expected as number) < 0) reject(400, 'invalid_version');
@@ -479,6 +492,10 @@ export async function saveCampaignSetup(db: Client, tenant: string, actor: Actor
   await editable(db, tenant, actor, workspace.role, id);
   const { rows: [current] } = await db.query('SELECT version FROM dashboard.campaign_setups WHERE tenant_id = $1 AND campaign_id = $2', [tenant, id]);
   if ((current?.version ?? 0) !== expected) reject(409, 'setup_changed');
+  const held = await holdForApproval(db, tenant, actor, { entity: 'campaigns.setup', action: 'update', id, body,
+    proposed: setup as unknown as Record<string, unknown> }, correlation, gate);
+  if (held) return held;
+  await enterTenant(db, tenant);
   const values = [tenant, id, setup.objective, setup.opening, setup.script, setup.questions, JSON.stringify(setup.objections),
     setup.closing, setup.disclosure, setup.guardrails, setup.handoff, setup.industries, setup.companySizes, setup.regions,
     setup.jobTitles, setup.painPoints, setup.valueProposition, setup.disqualifiers, JSON.stringify(setup.knowledge), actor.id];
@@ -499,3 +516,43 @@ export async function saveCampaignSetup(db: Client, tenant: string, actor: Actor
   await audit(db, actor.id, tenant, 'campaign.setup', correlation, id);
   return { id, version: saved.version as number, updatedAt: saved.updatedAt as string };
 }
+
+// What this module offers to approval rules (server/approval-registry.ts, docs/27-approvals.md).
+const setupFields: Field[] = [
+  { key: 'objective', label: 'Objective' }, { key: 'opening', label: 'Opening' }, { key: 'script', label: 'Call script' },
+  { key: 'questions', label: 'Questions', format: 'list' }, { key: 'objections', label: 'Objections', format: 'list' },
+  { key: 'closing', label: 'Closing' }, { key: 'disclosure', label: 'Disclosure' }, { key: 'guardrails', label: 'Guardrails' },
+  { key: 'handoff', label: 'Handoff' }, { key: 'knowledge', label: 'Knowledge', format: 'list' },
+  { key: 'industries', label: 'Target industries', format: 'list' }, { key: 'companySizes', label: 'Target company sizes', format: 'list' },
+  { key: 'regions', label: 'Target regions', format: 'list' }, { key: 'jobTitles', label: 'Target job titles', format: 'list' },
+  { key: 'painPoints', label: 'Pain points' }, { key: 'valueProposition', label: 'Value proposition' }, { key: 'disqualifiers', label: 'Disqualifiers' }
+];
+register(
+  {
+    entity: 'campaigns.campaign', version: 1, module: 'Campaigns', label: 'Campaign', actions: ['create', 'update'], readAction: 'campaigns', lock: 'campaign',
+    link: slugLink('campaigns', 'campaigns'),
+    fields: [{ key: 'status', label: 'Status' }],
+    async current(db, tenant, id) {
+      await enterTenant(db, tenant);
+      const { rows: [row] } = await db.query('SELECT name, status FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+      return row ? { label: row.name, values: values(row, ['status']) } : null;
+    },
+    apply: (db, tenant, actor, action, id, body, correlation, gate) => action === 'create'
+      ? createCampaign(db, tenant, actor, body, correlation, gate) : updateCampaign(db, tenant, actor, id!, body, correlation, gate)
+  },
+  {
+    // A campaign's setup locks the campaign itself (same record kind), so a status change and a setup change
+    // cannot wait at the same time.
+    entity: 'campaigns.setup', version: 1, module: 'Campaigns', label: 'Campaign setup', actions: ['update'], readAction: 'campaigns', lock: 'campaign',
+    link: slugLink('campaigns', 'campaigns'),
+    fields: setupFields,
+    async current(db, tenant, id) {
+      await enterTenant(db, tenant);
+      const { rows: [campaign] } = await db.query('SELECT name FROM dashboard.campaigns WHERE tenant_id = $1 AND id = $2', [tenant, id]);
+      if (!campaign) return null;
+      const setup = await readSetup(db, tenant, id, new Map()) as unknown as Record<string, unknown>;
+      return { label: `${campaign.name} setup`, values: { ...values(setup, setupFields.map((field) => field.key)), version: norm(setup.version) } };
+    },
+    apply: (db, tenant, actor, _action, id, body, correlation, gate) => saveCampaignSetup(db, tenant, actor, id!, body, correlation, gate)
+  }
+);

@@ -1,4 +1,4 @@
--- HR attendance, rosters, night differential and pay summaries (docs/27-attendance-payroll.md).
+-- HR attendance, rosters, night differential and pay summaries (docs/28-attendance-payroll.md).
 -- Adds the workspace's HR rules, shift templates, overnight shifts, the daily time record (DTR) with corrections,
 -- overtime approvals, leave requests, pay rates, locked pay periods and their timesheet snapshots.
 -- Re-runnable and additive: preview builds migrate the shared database while production runs older code, which
@@ -238,7 +238,8 @@ DECLARE
     'hr_employees', 'hr_settings', 'hr_shift_templates', 'hr_leave_requests', 'hr_shifts', 'hr_notes',
     'hr_field_changes', 'hr_time_entries', 'hr_dtr_corrections', 'hr_overtime_approvals', 'hr_pay_rates', 'hr_pay_periods',
     'hr_timesheets', 'finance_settings', 'finance_point_rules',
-    'incentive_quotes', 'dialer_settings', 'dialer_rates', 'dialer_accounts', 'dialer_calls', 'dialer_ledger'];
+    'incentive_quotes', 'dialer_settings', 'dialer_rates', 'dialer_accounts', 'dialer_calls', 'dialer_ledger',
+    'approval_groups', 'approval_group_members', 'approval_flows', 'approval_flow_steps', 'approval_flow_events', 'approval_rules'];
   -- Columns cleared in the copy: links to the owner's Vapi account.
   cleared text[] := ARRAY['ai_layer_agents.vapi_assistant_id', 'ai_layer_agents.vapi_assistant_name'];
   -- Columns that must point at a copied row or be empty: a person record outside the copy holds a real email.

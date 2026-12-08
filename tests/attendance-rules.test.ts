@@ -1,4 +1,4 @@
-// The attendance rules (server/attendance-rules.ts, docs/27-attendance-payroll.md): pure arithmetic, no database.
+// The attendance rules (server/attendance-rules.ts, docs/28-attendance-payroll.md): pure arithmetic, no database.
 // Times are built in UTC here; the server turns the workspace's local times into instants before calling these.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
