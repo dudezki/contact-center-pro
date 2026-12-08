@@ -33,8 +33,11 @@ Rule-making is per workspace and admin-only (`approvals_manage`). Every role has
 4. Otherwise the request is stored and the API answers **202** `{ approval: { id, entity, action, steps, fields } }`.
    Nothing is written to the module's tables. Several matching rules chain their profiles' steps, each profile
    once, so every required sign-off happens.
-5. The active step's approvers get an `approval_requested` notification; the requester gets `approval_decided` when it
-   closes (approved, rejected with the reason, not applied, or failed).
+5. The active step's approvers get an `approval_requested` notification in the header bell, linking to the request;
+   the requester gets `approval_decided` when it closes (approved, rejected with the reason, not applied, or failed).
+   Requests opened outside the app (the seed, demo copies and the HR backfill, through `dashboard.open_hr_request`)
+   send the same notice from SQL: `dashboard.notify_approval_request` (migration 050), which adds one per active-step
+   approver who has none for that request yet. Migration 050 also backfilled it for every request still waiting.
 
 ## Deciding
 
