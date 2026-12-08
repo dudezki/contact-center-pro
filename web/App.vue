@@ -32,6 +32,10 @@ import Hr from './Hr.vue';
 import CampaignSetup from './CampaignSetup.vue';
 import Integrations from './Integrations.vue';
 import SystemLogs from './SystemLogs.vue';
+import ApprovalsInbox from './ApprovalsInbox.vue';
+import ApprovalSettings from './ApprovalSettings.vue';
+import ApprovalProfile from './ApprovalProfile.vue';
+import { approvalState, followApprovals, refreshApprovals } from './approvals';
 import BrandLogo from './BrandLogo.vue';
 import brandMark from '../assets/images/web/favicon-180.png';
 import { vOverlayScroll } from './overlay-scroll';
@@ -178,7 +182,7 @@ const bootstrapId = ref('');
 // The overview module opens no page of its own any more: it is the base workspace permission behind the Command
 // Center, whose live figures (and Analytics) replaced the old Overview page. /overview redirects (retiredPage below).
 const moduleSections: Record<string, string[]> = { overview: [], crm: ['contacts', 'companies', 'prospecting', 'leads'], calls: ['calls', 'call-records'] };
-const sectionOrder = ['command', 'agents', 'messages', 'conversations', 'analytics', 'exports', 'contacts', 'companies', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'members', 'general', 'integrations', 'system-logs'];
+const sectionOrder = ['command', 'agents', 'messages', 'conversations', 'analytics', 'exports', 'contacts', 'companies', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'members', 'approvals', 'general', 'integrations', 'approval-rules', 'approval-profiles', 'system-logs'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 // Whole days left in a self-serve trial, counting today; null for a workspace that is not on a trial.
 const trialDays = computed(() => current.value?.trialEndsAt
@@ -195,7 +199,10 @@ const sections = computed(() => [
   // HR basics (web/Hr.vue): the directory, team signing and the weekly schedule.
   ...(current.value?.permissions.includes('hr') ? hrSections : []),
   // Tenant admins configure their own workspace under Settings.
-  ...(current.value?.permissions.includes('settings') ? ['general', 'integrations', 'system-logs'] : [])
+  ...(current.value?.permissions.includes('settings') ? ['general', 'integrations', 'system-logs'] : []),
+  // Approvals (web/ApprovalsInbox.vue): everyone's inbox; admins set rules and approval profiles up under Settings.
+  ...(current.value?.permissions.includes('approvals') ? ['approvals'] : []),
+  ...(current.value?.permissions.includes('approvals_manage') ? ['approval-rules', 'approval-profiles'] : [])
 ].sort((a, b) => sectionOrder.indexOf(a) - sectionOrder.indexOf(b)));
 const hrSections = ['directory', 'teams', 'schedule'];
 // Records with a full profile open their own page at /workspaces/:workspace/:section/:slug, for example
@@ -234,8 +241,8 @@ function readPage(match: RegExpExecArray | null) {
   if (section.value === 'integrations') integrationTab.value = isIntegrationTab(part) ? part : 'assistant';
   return !part || !!itemId.value || (section.value === 'integrations' && isIntegrationTab(part));
 }
-const detailSections = ['directory', 'campaigns', 'contacts', 'companies', 'leads', 'members', 'messages', 'agents', 'quotes'];
-const profile = computed(() => !!itemId.value && ['contacts', 'companies', 'leads', 'members', 'agents'].includes(section.value));
+const detailSections = ['directory', 'campaigns', 'contacts', 'companies', 'leads', 'members', 'messages', 'agents', 'quotes', 'approvals', 'approval-profiles', 'approval-rules'];
+const profile = computed(() => !!itemId.value && ['contacts', 'companies', 'leads', 'members', 'agents', 'approval-profiles'].includes(section.value));
 const crumb = ref('');
 const settingsDrawer = ref(false);
 const detail = ref<CampaignDetail>();
@@ -1132,6 +1139,7 @@ function stopLive() {
   liveStops.forEach((stop) => stop()); liveStops = []; liveKey = '';
   window.clearTimeout(reloadTimer); reloadTimer = undefined;
   unfollow(); unfollowDms(); disconnect();
+  approvalState.tenant = ''; approvalState.toReview = 0;
 }
 function startLive(workspace: Context, me: Identity) {
   const key = [workspace.id, me.id, workspace.role, workspace.permissions.join()].join('|');
@@ -1142,10 +1150,14 @@ function startLive(workspace: Context, me: Identity) {
   liveKey = key;
   follow(workspace.id);
   followDms(workspace.id, me.id);
+  followApprovals(workspace.id);
   liveStops.push(
     listen(channel.all(), 'context', () => { void reauthorize(); void recheckAccess(); }),
     listen(channel.all(), 'campaigns', () => liveReload(['campaigns'])),
     listen(channel.all(), 'conversations', () => liveReload(['conversations'])),
+    listen(channel.all(), 'approvals', () => { void refreshApprovals(approvalState.tenant); }),
+    // A request reaching you, or a decision on yours, arrives as a notification.
+    listen(channel.user(), 'notification', (note: { kind?: string }) => { if (note.kind?.startsWith('approval_')) void refreshApprovals(approvalState.tenant); }),
     listen(channel.user(), 'exports', () => liveReload(['exports'])),
     onResume(() => { void recheckAccess(); void reloadSection(); }),
   );
@@ -1194,7 +1206,7 @@ const modulesInCatalog = ['overview', 'conversations', 'analytics', 'exports', '
 const lockedModules = computed(() => modulesInCatalog.filter((item) => current.value && !(current.value.planModules ?? current.value.modules).includes(item)));
 // overview is a plan module, not a page: it is the base access that opens the Command Center.
 const sectionLabels: Record<string, string> = { overview: 'Command Center', command: 'Command Center', agents: 'Assistants', calls: 'Call dashboard', 'call-records': 'Call records', performance: 'Team performance', crm: 'CRM',
-  points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules', 'system-logs': 'System Logs',
+  points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules', 'system-logs': 'System Logs', 'approval-rules': 'Approvals', 'approval-profiles': 'Approval profile',
   'campaigns/inbound': 'Inbound', 'campaigns/outbound': 'Outbound' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
 const moduleNames: Record<string, string> = { calls: 'Call dashboard', crm: 'CRM', performance: 'Team performance', exports: 'Reports' };
@@ -1431,14 +1443,15 @@ const navGroups = [
   { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'call-records', 'quality', 'performance'] },
   { key: 'finance', label: 'Finance', icon: 'finance', items: ['points', 'quotes', 'rules'] },
   { key: 'hr', label: 'HR', icon: 'hr', items: hrSections },
-  { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations', 'system-logs'] }
+  { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations', 'approval-rules', 'system-logs'] }
 ];
 const navSection = (item: string) => item.split('/')[0]!;
-const grouped = navGroups.flatMap((group) => group.items.map(navSection));
+// A profile page has no sidebar entry of its own: it belongs to Settings › Approvals.
+const grouped = [...navGroups.flatMap((group) => group.items.map(navSection)), 'approval-profiles'];
 const visibleGroups = computed(() => navGroups.map((group) => ({ ...group, items: group.items.filter((item) => sections.value.includes(navSection(item))) }))
   .filter((group) => group.items.length));
 // The sidebar entry for the open page: a campaign's own page marks the list of its direction.
-const navPage = computed(() => section.value !== 'campaigns' ? section.value
+const navPage = computed(() => section.value === 'approval-profiles' ? 'approval-rules' : section.value !== 'campaigns' ? section.value
   : campaignView.value ? 'campaigns/' + campaignView.value : detail.value ? 'campaigns/' + detail.value.campaign.direction : section.value);
 const groupsOpen = ref<Record<string, boolean>>({ crm: true, campaigns: true, operations: true, finance: true, hr: true, settings: true });
 // The plan card is for the people who manage the workspace; other roles cannot change the plan.
@@ -1651,7 +1664,7 @@ onBeforeUnmount(() => {
       </nav>
       <nav v-else v-overlay-scroll aria-label="Workspace">
         <a v-for="item in sections.filter((entry) => !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
-          @click.prevent="item === 'messages' ? showChats() : navigate('/workspaces/' + current.id + '/' + item)" :title="iconRail ? label(item) : undefined"><Icon :name="item" /><span class="nav-label">{{ label(item) }}</span><span v-if="item === 'messages' && dms.unread" class="nav-count" :aria-label="dms.unread + ' unread'">{{ dms.unread > 99 ? '99+' : dms.unread }}</span></a>
+          @click.prevent="item === 'messages' ? showChats() : navigate('/workspaces/' + current.id + '/' + item)" :title="iconRail ? label(item) : undefined"><Icon :name="item" /><span class="nav-label">{{ label(item) }}</span><span v-if="item === 'messages' && dms.unread" class="nav-count" :aria-label="dms.unread + ' unread'">{{ dms.unread > 99 ? '99+' : dms.unread }}</span><span v-if="item === 'approvals' && approvalState.toReview" class="nav-count" :aria-label="approvalState.toReview + ' waiting on you'">{{ approvalState.toReview > 99 ? '99+' : approvalState.toReview }}</span></a>
         <template v-for="group in visibleGroups" :key="group.key">
         <div class="nav-group">
           <button type="button" class="nav-group-toggle" :class="{ 'has-current': group.items.some((item) => navSection(item) === section), 'flyout-open': flyout?.key === group.key }"
@@ -1725,6 +1738,8 @@ onBeforeUnmount(() => {
             <p v-else-if="section === 'general'" class="subtitle">The workspace name and what its plan includes.</p>
             <p v-else-if="section === 'agents'" class="subtitle">{{ current.permissions.includes('ai_manage') ? 'Agents the Command Center can hand tasks to. They read only what the person asking may see.' : 'Agents the Command Center can hand your questions to. They read only what you can see.' }}</p>
             <p v-else-if="section === 'integrations'" class="subtitle">{{ integrationSubtitle }}</p>
+            <p v-else-if="section === 'approvals'" class="subtitle">Changes waiting for your sign-off, and the ones you asked for.</p>
+            <p v-else-if="section === 'approval-rules'" class="subtitle">Choose which changes need sign-off before they apply, and who signs off. Anything without a rule applies at once.</p>
             <p v-else-if="section === 'system-logs'" class="subtitle">Every AI run and platform action in this workspace, as traces you can open step by step.</p>
             <p v-else-if="section === 'call-records'" class="subtitle">{{ current.role === 'agent' ? 'A record of every call you handled.' : 'A record of every call: who, when, how long, how it ended and what it cost.' }}</p>
             <p v-else-if="section === 'calls'" class="subtitle">{{ current.role === 'agent' ? 'Your live calls and the state of the floor.' : 'Every live call, agent and queue. ' + (live.status === 'live' ? 'Updates live.' : 'Refreshes every 5 seconds.') }}</p>
@@ -2280,6 +2295,9 @@ onBeforeUnmount(() => {
         <AiLayer v-else-if="section === 'agents'" :tenant="current.id" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <Finance v-else-if="section === 'points' || section === 'quotes' || section === 'rules'" :tenant="current.id" :page="section" :item="itemId" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <SystemLogs v-else-if="section === 'system-logs'" :tenant="current.id" @navigate="navigate" />
+        <ApprovalsInbox v-else-if="section === 'approvals'" :key="'approvals-' + current.id" :tenant="current.id" :request="itemId" :url="pageUrl" @navigate="navigate" />
+        <ApprovalSettings v-else-if="section === 'approval-rules'" :key="'approval-rules-' + current.id" :tenant="current.id" :tab="itemId" :url="pageUrl" @navigate="navigate" />
+        <ApprovalProfile v-else-if="profile && section === 'approval-profiles'" :key="'approval-profile-' + itemId" :tenant="current.id" :id="itemId" :url="pageUrl" @navigate="navigate" @title="(name) => crumb = name" />
         <Integrations v-else-if="section === 'integrations'" :tenant="current.id" :tab="integrationTab" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
 
         <template v-else-if="section === 'members'">

@@ -315,11 +315,17 @@ export async function apply(db: Client, tenant: string, actor: Actor, id: string
   const changed = new Set<string>();
   const companies = new Set<string>();
   const counts = { applied: 0, kept: 0, stale: 0 };
+  // A contact waiting on an approval takes no other change (server/approvals.ts): its picks count as stale.
+  const { rows: lockedRows } = await db.query<{ id: string }>(`SELECT record_id AS id FROM dashboard.approval_requests
+    WHERE tenant_id = $1 AND record_kind = 'contact' AND status = 'pending' AND record_id = ANY($2::uuid[])`,
+    [tenant, [...new Set(proposals.map((item) => item.person))]]);
+  const locked = new Set(lockedRows.map((row) => row.id));
   // A contact's company goes first, so its industry, size and website land on the company it was just linked to.
   proposals.sort((a, b) => Number(b.field === 'company') - Number(a.field === 'company'));
   for (const item of proposals) {
     let decision: 'applied' | 'kept' | 'stale' = 'kept';
-    if (accepted.has(item.person + '|' + item.field)) {
+    if (accepted.has(item.person + '|' + item.field) && locked.has(item.person)) decision = 'stale';
+    else if (accepted.has(item.person + '|' + item.field)) {
       decision = await applyField(db, tenant, actor.id, item, correlation, companies) ? 'applied' : 'stale';
       if (decision === 'applied') changed.add(item.person);
     }

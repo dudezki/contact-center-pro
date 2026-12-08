@@ -50,9 +50,13 @@ function announce(kind: ToastKind, text: string) {
   window.requestAnimationFrame(() => { toasts[key] = text; });
 }
 
+export const heldText = 'Sent for approval.';
+
 export const toast = {
   success: (text: string) => show('success', text),
-  error: (text: string) => show('error', text),
+  // A save held for approval reaches the caller as an error (web/api.ts HeldError) but is not one: web/approvals.ts
+  // has already shown what happened.
+  error: (text: string) => { if (text !== heldText) show('error', text); },
   info: (text: string) => show('info', text),
 };
 

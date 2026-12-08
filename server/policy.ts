@@ -9,22 +9,24 @@ export const uuid = (value: unknown): string => {
 
 // Each role lists the actions it may take. An action also needs its module in the tenant's plan.
 const roles = {
-  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'settings', 'ai_manage', 'hr', 'hr_manage', 'finance', 'finance_manage'],
-  manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'hr'],
-  supervisor: ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality'],
+  admin: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'members', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'settings', 'ai_manage', 'hr', 'hr_manage', 'finance', 'finance_manage', 'approvals', 'approvals_manage'],
+  manager: ['overview', 'conversations', 'update', 'assign', 'analytics', 'exports', 'crm', 'crm_manage', 'calls', 'barge', 'campaigns', 'campaign_manage', 'quality', 'evaluate', 'performance', 'hr', 'approvals'],
+  supervisor: ['overview', 'conversations', 'analytics', 'exports', 'crm', 'calls', 'campaigns', 'quality', 'approvals'],
   // Quality analysts and agents read Analytics at their own level: scorecards, or their own work (server/analytics.ts).
-  quality: ['overview', 'conversations', 'analytics', 'calls', 'quality', 'evaluate'],
+  quality: ['overview', 'conversations', 'analytics', 'calls', 'quality', 'evaluate', 'approvals'],
   // HR onboards and signs agents to teams, keeps the directory and sets shift schedules.
   hr: ['overview', 'hr', 'hr_manage'],
-  agent: ['overview', 'conversations', 'update', 'analytics', 'calls', 'presence', 'campaigns', 'quality'],
-  viewer: ['overview', 'conversations', 'analytics'],
+  agent: ['overview', 'conversations', 'update', 'analytics', 'calls', 'presence', 'campaigns', 'quality', 'approvals'],
+  viewer: ['overview', 'conversations', 'analytics', 'approvals'],
   // Finance reads agents' qualifying points and prices, approves and deletes incentive quotes (server/finance.ts).
-  finance: ['overview', 'finance', 'finance_manage']
+  finance: ['overview', 'finance', 'finance_manage', 'approvals']
 } as const;
 
 type Role = keyof typeof roles;
 export type Action = (typeof roles)[Role][number];
 export const isRole = (value: unknown): value is Role => typeof value === 'string' && Object.hasOwn(roles, value);
+// Whether a role holds an action, before plan modules (an approver must be able to read what they approve).
+export const roleCan = (role: unknown, action: Action) => isRole(role) && (roles[role] as readonly Action[]).includes(action);
 export const canExport = (role: unknown) => isRole(role) && (roles[role] as readonly Action[]).includes('exports');
 
 const requiredModule: Record<Action, string | null> = {
@@ -32,7 +34,9 @@ const requiredModule: Record<Action, string | null> = {
   analytics: 'analytics', exports: 'exports', members: null, settings: null, ai_manage: null, finance: null, finance_manage: null,
   calls: 'calls', presence: 'calls', barge: 'calls', campaigns: 'campaigns', campaign_manage: 'campaigns', crm: 'crm', crm_manage: 'crm', quality: 'quality', evaluate: 'quality', performance: 'performance',
   // HR basics are on every plan for now (demo); give them a plan module when plans are priced.
-  hr: null, hr_manage: null
+  hr: null, hr_manage: null,
+  // Approvals (server/approvals.ts): everyone sees their own requests and the ones they decide; admins set them up.
+  approvals: null, approvals_manage: null
 };
 
 export async function platform(db: Client, actor: string, role: string) {
