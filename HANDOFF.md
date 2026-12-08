@@ -28,7 +28,7 @@ Claude Code is paused until its usage resets on **2026-12-10**. OpenCode carries
 
 - A code knowledge graph is in `graphify-out/` (git-ignored) in the main checkout: about 4,600 nodes from the code, docs and SQL migrations. Git hooks rebuild it after each commit, checkout, merge and rebase in any worktree (code only, no AI calls).
 - Before grepping or reading files for a codebase question, ask the graph: `graphify query "<question>"`, `graphify explain "<symbol or file>"`, `graphify path "<A>" "<B>"`, `graphify affected "<symbol>"`. Then read only the lines it points to. In a fresh worktree, run `graphify update .` first.
-- OpenCode has the graphify skill (`~/.config/opencode/skills/graphify`), its rules in `~/.config/opencode/AGENTS.md`, and a plugin (`.opencode/plugins/graphify.js` in the main checkout) that reminds you of the graph before the first shell command.
+- OpenCode has the graphify skill (`~/.config/opencode/skills/graphify`), its rules in `~/.config/opencode/AGENTS.md`, and a plugin (`.opencode/plugins/graphify.js` in the main checkout) that reminds you of the graph before the first shell command. The impeccable and graphify skills are also pinned in `.opencode/skills/` (committed, project scope), which takes precedence over the global copies; the graphify skill is version-managed by its CLI, so refresh the pinned copy when it updates.
 
 **Known gaps worth knowing before you touch approvals or HR**
 
