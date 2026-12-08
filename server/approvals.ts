@@ -401,7 +401,7 @@ export async function approvals(db: Client, tenant: string, actor: Actor, query:
       r.decided_at AS "decidedAt", (SELECT s.name FROM dashboard.approval_request_steps s
         WHERE (s.tenant_id, s.request_id, s.position) = (r.tenant_id, r.id, r.current_step)) AS "stepName"
     FROM dashboard.approval_requests r WHERE r.tenant_id = $1 AND ${filter}${state}
-    ORDER BY r.requested_at DESC LIMIT 500`, [tenant, actor.id]);
+    ORDER BY r.requested_at DESC LIMIT 500`, view === 'all' ? [tenant] : [tenant, actor.id]); // "all" names no $2, and pg refuses an unused one
   const counts = await reviewCount(db, tenant, actor.id);
   return {
     canManage: manage,
@@ -468,8 +468,10 @@ export async function approvalDetail(db: Client, tenant: string, actor: Actor, i
   const names = await memberNames(db, tenant);
   const request = await visibleRequest(db, tenant, actor, manage, id);
   const item = entry(request.entity);
-  const { rows: steps } = await db.query(`SELECT position, name, mode, status FROM dashboard.approval_request_steps
-    WHERE tenant_id = $1 AND request_id = $2 ORDER BY position`, [tenant, id]);
+  // Each step's profile by name (a deleted profile leaves its frozen steps without one).
+  const { rows: steps } = await db.query(`SELECT s.position, s.name, s.mode, s.status, f.name AS profile FROM dashboard.approval_request_steps s
+    LEFT JOIN dashboard.approval_flows f ON (f.tenant_id, f.id) = (s.tenant_id, s.flow_id)
+    WHERE s.tenant_id = $1 AND s.request_id = $2 ORDER BY s.position`, [tenant, id]);
   const { rows: approvers } = await db.query(`SELECT position, user_id AS "user" FROM dashboard.approval_request_approvers
     WHERE tenant_id = $1 AND request_id = $2`, [tenant, id]);
   const { rows: decisions } = await db.query(`SELECT position, user_id AS "user", decision, reason, created_at AS at FROM dashboard.approval_decisions
@@ -491,6 +493,11 @@ export async function approvalDetail(db: Client, tenant: string, actor: Actor, i
     id, entity: request.entity, action: request.action, module: item?.module ?? '', entityLabel: item?.label ?? request.entity,
     recordLabel: request.recordLabel, recordId: request.recordId, resultId: request.resultId, status: request.status,
     currentStep: request.currentStep, stepCount: request.stepCount, requestedBy: names.get(request.requestedBy) ?? 'Former member',
+    youAsked: request.requestedBy === actor.id,
+    // A request kind may be about someone other than the requester (HR leave asked for by a manager); they never decide it.
+    subject: request.payload.subject && request.payload.subject !== request.requestedBy ? names.get(request.payload.subject) ?? 'Former member' : null,
+    youAreSubject: request.payload.subject === actor.id && request.requestedBy !== actor.id,
+    profiles: [...new Set(steps.map((step) => step.profile as string | null).filter((name): name is string => !!name))],
     requestedAt: request.requestedAt, decidedBy: request.decidedBy ? names.get(request.decidedBy) ?? 'Former member' : null,
     decidedAt: request.decidedAt, reason: request.reason, error: request.errorCode, changes,
     // The record's page: the one changed, or the one an approved create made.
@@ -498,7 +505,7 @@ export async function approvalDetail(db: Client, tenant: string, actor: Actor, i
       ? await item.link(db, tenant, (request.recordId ?? request.resultId)!) : null,
     changedSince: current ? changes.some((row) => row.before !== row.current) : false,
     steps: steps.map((step) => ({
-      position: step.position, name: step.name, mode: step.mode, status: step.status,
+      position: step.position, name: step.name, mode: step.mode, status: step.status, profile: step.profile ?? null,
       approvers: approvers.filter((row) => row.position === step.position).map((row) => {
         const made = decisions.find((decision) => decision.position === step.position && decision.user === row.user);
         return { name: names.get(row.user) ?? 'Former member', you: row.user === actor.id, decision: made?.decision ?? null, reason: made?.reason ?? null, at: made?.at ?? null };

@@ -24,11 +24,12 @@ export type ApprovalList = { canManage: boolean; toReview: number; requests: App
 export type ApprovalDetail = {
   id: string; entity: string; action: ApprovalAction; module: string; entityLabel: string; recordLabel: string; recordId: string | null;
   resultId: string | null; status: ApprovalStatus; currentStep: number; stepCount: number; requestedBy: string; requestedAt: string;
+  youAsked: boolean; subject: string | null; youAreSubject: boolean; profiles: string[];
   decidedBy: string | null; decidedAt: string | null; reason: string | null; error: string | null; link: string | null;
   changes: { field: string; label: string; before: string | null; current: string | null; proposed: string | null }[];
   // The record no longer holds what the request saw (it will close as not applied when approved).
   changedSince: boolean;
-  steps: { position: number; name: string; mode: 'any' | 'all'; status: 'waiting' | 'active' | 'approved' | 'rejected';
+  steps: { position: number; name: string; mode: 'any' | 'all'; status: 'waiting' | 'active' | 'approved' | 'rejected'; profile: string | null;
     approvers: { name: string; decision: 'approve' | 'reject' | null; reason: string | null; at: string | null; you: boolean }[] }[];
   canDecide: boolean; canCancel: boolean;
 };
