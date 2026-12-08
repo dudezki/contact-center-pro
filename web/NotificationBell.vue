@@ -71,7 +71,7 @@ onBeforeUnmount(() => close(false));
             </button>
           </li>
         </ul>
-        <p v-else class="bell-empty">Nothing yet. New messages, reports, assignments and scorecards show up here.</p>
+        <p v-else class="bell-empty">Nothing yet. New messages, approvals, reports, assignments and scorecards show up here.</p>
       </div>
     </Transition>
   </div>
