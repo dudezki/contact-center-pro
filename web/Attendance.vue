@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // Attendance (docs/28-attendance-payroll.md): /time-clock is everyone's own clock, DTR and requests; /attendance is
-// the floor for HR, managers and supervisors (today's board and the approvals inbox). The server decides scope:
-// managers and supervisors see their direct reports, HR and admins everyone, and nobody decides their own request.
+// the floor for HR, managers and supervisors (today's board). The server decides scope: managers and supervisors see
+// their direct reports, HR and admins everyone. Leave, corrections and overtime are decided in the approvals inbox
+// (docs/27-approvals.md); a request answers 202 (HeldError) and web/approvals.ts says it was sent.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
 import UiSelect, { type SelectOption } from './UiSelect.vue';
-import { api, ApiError } from './api';
+import { api, ApiError, HeldError } from './api';
+import { approvalState } from './approvals';
 import { roleLabel } from './labels';
 import { toast } from './toasts';
 import { channel, listen } from './realtime';
@@ -18,12 +20,13 @@ type Day = {
   scheduledMinutes: number; workedMinutes: number; breakMinutes: number; regularMinutes: number; lateMinutes: number; undertimeMinutes: number; overbreakMinutes: number;
   otWorkedMinutes: number; otMinutes: number; otPendingMinutes: number; ndMinutes: number; ndOtMinutes: number; leaveMinutes: number; leavePaid: boolean;
   shifts: { id: string; kind: string; label: string; breakMinutes: number }[]; entries: Entry[]; overtime: { minutes: number; status: string } | null; locked: boolean;
+  otRequested: boolean;
 };
 type Totals = { days: number; absentDays: number; lateDays: number; workedMinutes: number; regularMinutes: number; lateMinutes: number; undertimeMinutes: number;
   overbreakMinutes: number; otMinutes: number; restDayMinutes: number; otPendingMinutes: number; ndMinutes: number; ndOtMinutes: number; ndRestDayMinutes: number;
   paidLeaveMinutes: number; unpaidLeaveMinutes: number };
-type Correction = { id: string; workDate: string; action: string; kind: string; startedAt: string | null; endedAt: string | null; reason: string; status: string; decisionNote?: string };
-type Leave = { id: string; type: string; starts: string; ends: string; days: number; paid: boolean; reason: string; status: string };
+type Correction = { id: string; workDate: string; action: string; kind: string; startedAt: string | null; endedAt: string | null; reason: string; status: string; decisionNote?: string; approvalId?: string | null };
+type Leave = { id: string; type: string; starts: string; ends: string; days: number; paid: boolean; reason: string; status: string; approvalId: string | null };
 type Clock = {
   timezone: string; today: string; period: { starts: string; ends: string }; graceMinutes: number; status: 'off' | 'working' | 'break'; since: string | null;
   workDate: string | null; todayDay: Day | null; days: Day[]; totals: Totals; corrections: Correction[]; leave: Leave[];
@@ -32,24 +35,18 @@ type Clock = {
 type BoardRow = { id: string; name: string; slug: string | null; role: string; status: string; shift: string | null; firstIn: string | null; lastOut: string | null;
   lateMinutes: number; workedMinutes: number; otPendingMinutes: number; ndMinutes: number };
 type Board = { date: string; timezone: string; rows: BoardRow[]; counts: { scheduled: number; onClock: number; onBreak: number; late: number; absent: number; notIn: number; leave: number } };
-type Approvals = { timezone: string;
-  corrections: (Correction & { userId: string; name: string; canDecide: boolean; current: { kind: string; startedAt: string; endedAt: string | null } | null })[];
-  leave: (Leave & { userId: string; name: string; canDecide: boolean })[];
-  overtime: { userId: string; name: string; workDate: string; minutes: number; restDay: boolean; canDecide: boolean }[] };
-type Dtr = { employee: { id: string; name: string; role: string } | null; timezone: string; from: string; to: string; canDecide: boolean; canEdit: boolean;
+type Dtr = { employee: { id: string; name: string; role: string } | null; timezone: string; from: string; to: string; canEdit: boolean;
   days: Day[]; totals: Totals; corrections: Correction[] };
 
 const props = defineProps<{ tenant: string; page: 'time-clock' | 'attendance' }>();
-const emit = defineEmits<{ drawer: [open: boolean] }>();
+const emit = defineEmits<{ drawer: [open: boolean]; navigate: [url: string] }>();
 
 const base = computed(() => `/api/tenants/${props.tenant}`);
 const describe = (reason: unknown) => reason instanceof ApiError ? reason.message : 'Connection interrupted. Try again.';
 const mine = ref<Clock>();
 const board = ref<Board>();
-const inbox = ref<Approvals>();
 const problem = ref('');
 const busy = ref(false);
-const tab = ref<'today' | 'approvals'>('today');
 const boardDate = ref('');
 let controller = new AbortController();
 
@@ -60,12 +57,9 @@ async function load() {
     if (props.page === 'time-clock') {
       mine.value = await api<Clock>(`${base.value}/time-clock`, 'GET', {}, signal);
     } else {
-      const queue = api<Approvals>(`${base.value}/attendance-approvals`, 'GET', {}, signal);
-      // The board opens on the workspace's own today, which the approvals answer does not carry: ask for the
-      // browser's date first, then follow the server's date from then on.
+      // The board opens on the workspace's own today: ask for the browser's date first, then follow the server's.
       board.value = await api<Board>(`${base.value}/attendance/${boardDate.value || zonedDate(new Date().toISOString(), board.value?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)}`, 'GET', {}, signal);
       if (!boardDate.value) boardDate.value = board.value.date;
-      inbox.value = await queue;
     }
     problem.value = '';
   } catch (reason) {
@@ -83,11 +77,17 @@ onMounted(() => {
 onBeforeUnmount(() => { controller.abort(); clearInterval(timer); stop?.(); });
 watch(() => props.page, () => { problem.value = ''; void load(); });
 
-const tz = computed(() => mine.value?.timezone ?? board.value?.timezone ?? inbox.value?.timezone ?? 'UTC');
+const tz = computed(() => mine.value?.timezone ?? board.value?.timezone ?? 'UTC');
 const at = (iso: string | null | undefined) => clockTime(iso, tz.value);
 const span = (startedAt: string | null, endedAt: string | null) => `${at(startedAt)}–${endedAt ? at(endedAt) : 'now'}`;
 const shiftText = (day: Day) => day.shifts.filter((shift) => shift.kind !== 'leave').map((shift) => shift.label).join(', ') || (day.status === 'leave' ? 'Leave' : 'Rest day');
-const ot = (day: Day) => day.otPendingMinutes ? `${duration(day.otMinutes) === '–' ? '' : duration(day.otMinutes) + ' + '}${duration(day.otPendingMinutes)} pending` : duration(day.otMinutes);
+// Overtime counts once approved; until then it shows as waiting (sent) or not sent yet.
+const ot = (day: Day) => day.otPendingMinutes
+  ? `${duration(day.otMinutes) === '–' ? '' : duration(day.otMinutes) + ' + '}${duration(day.otPendingMinutes)} ${day.otRequested ? 'waiting' : 'not sent'}`
+  : duration(day.otMinutes);
+const canAskOvertime = (day: Day) => day.otPendingMinutes > 0 && !day.otRequested && !day.open && !day.locked;
+// A request the server holds for approval comes back as HeldError: sent, not failed (web/approvals.ts says so).
+const sent = (reason: unknown) => reason instanceof HeldError;
 
 // ---------- My time ----------
 const clockLabel = computed(() => {
@@ -108,9 +108,9 @@ const presenceNote: Record<string, string> = { available: 'Your status is Availa
 async function punch(action: 'in' | 'break_start' | 'break_end' | 'out') {
   busy.value = true;
   try {
-    await api(`${base.value}/time-clock`, 'POST', { action });
+    const result = await api<{ overtime: string | null }>(`${base.value}/time-clock`, 'POST', { action });
     const done = { in: 'Clocked in.', break_start: 'Break started.', break_end: 'Break ended. Welcome back.', out: 'Clocked out. See you next shift.' }[action];
-    toast.success(done);
+    toast.success(result.overtime ? 'Clocked out. Your overtime was sent for approval.' : done);
     busy.value = false;
     await load();
   } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
@@ -159,11 +159,16 @@ async function sendCorrection() {
     await api(`${base.value}/dtr-corrections`, 'POST', {
       ...(form.userId ? { userId: form.userId, apply: form.apply } : {}), workDate: form.workDate, action: form.action, kind: form.kind,
       ...(form.action !== 'add' ? { entryId: form.entryId } : {}), ...(form.action !== 'remove' ? { startedAt, endedAt } : {}), reason: form.reason });
-    toast.success(form.apply ? `Updated ${form.name}’s record.` : 'Correction sent for approval.');
+    toast.success(`Updated ${form.name}’s record.`);
     correction.value = undefined;
     if (dtrView.value) await openDtr(dtrView.value.employee!);
     await load();
-  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
+  } catch (reason) {
+    if (!sent(reason)) { toast.error(describe(reason)); return; }
+    correction.value = undefined;
+    busy.value = false;
+    await load();
+  } finally { busy.value = false; }
 }
 
 // Leave drawer
@@ -182,21 +187,39 @@ async function sendLeave() {
   if (!form) return;
   busy.value = true;
   try {
-    const result = await api<{ days: number }>(`${base.value}/leave`, 'POST', { type: form.type, starts: form.starts, ends: form.ends, reason: form.reason });
-    toast.success(`Leave requested: ${result.days} ${result.days === 1 ? 'day' : 'days'}.`);
+    await api(`${base.value}/leave`, 'POST', { type: form.type, starts: form.starts, ends: form.ends, reason: form.reason });
+  } catch (reason) {
+    if (!sent(reason)) { toast.error(describe(reason)); busy.value = false; return; }
     leaveForm.value = undefined;
+    busy.value = false;
+    await load();
+  } finally { busy.value = false; }
+}
+// Withdraws one's own waiting request through the approvals engine.
+async function withdraw(approvalId: string, what: string) {
+  busy.value = true;
+  try {
+    await api(`${base.value}/approvals/${approvalId}/cancel`, 'POST');
+    toast.success(`${what} cancelled.`);
+    busy.value = false;
     await load();
   } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
-async function cancelLeave(item: Leave) {
+async function askOvertime(day: Day) {
   busy.value = true;
-  try { await api(`${base.value}/leave/${item.id}/decide`, 'POST', { status: 'cancelled' }); toast.success('Leave request cancelled.'); busy.value = false; await load(); }
-  catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
+  try {
+    await api(`${base.value}/overtime`, 'POST', { workDate: day.date });
+  } catch (reason) {
+    if (!sent(reason)) { toast.error(describe(reason)); busy.value = false; return; }
+    busy.value = false;
+    await load();
+  } finally { busy.value = false; }
 }
+const requestLabels: Record<string, string> = { pending: 'Waiting', approved: 'Approved', rejected: 'Rejected', cancelled: 'Cancelled' };
 const correctionText = (item: Correction) => item.action === 'remove' ? `Remove ${item.kind} ${span(item.startedAt, item.endedAt)}`
   : `${item.action === 'add' ? 'Add' : 'Change to'} ${item.kind} ${span(item.startedAt, item.endedAt)}`;
 
-// ---------- Attendance board and approvals ----------
+// ---------- Attendance board ----------
 const boardFilter = ref('all');
 const boardFilters: SelectOption[] = [{ value: 'all', label: 'Everyone' }, { value: 'working', label: 'On the clock' }, { value: 'late', label: 'Late' },
   { value: 'missing', label: 'Absent or not in' }, { value: 'leave', label: 'On leave' }];
@@ -207,28 +230,9 @@ const boardRows = computed(() => (board.value?.rows ?? []).filter((row) => {
   if (boardFilter.value === 'leave') return row.status === 'leave';
   return true;
 }).sort((a, b) => Number(!a.shift && !a.firstIn) - Number(!b.shift && !b.firstIn) || a.name.localeCompare(b.name)));
-const pendingCount = computed(() => (inbox.value?.corrections.length ?? 0) + (inbox.value?.leave.length ?? 0) + (inbox.value?.overtime.length ?? 0));
 function moveDay(days: number) { boardDate.value = days ? addDays(boardDate.value, days) : ''; void load(); }
 function pickDay(event: Event) { const value = (event.target as HTMLInputElement).value; if (value) { boardDate.value = value; void load(); } }
-const tabs = ['today', 'approvals'] as const;
-function selectTab(index: number, event: KeyboardEvent) {
-  const target = event.key === 'ArrowLeft' || event.key === 'ArrowRight' ? (index + 1) % 2 : event.key === 'Home' ? 0 : event.key === 'End' ? 1 : -1;
-  if (target < 0) return;
-  event.preventDefault();
-  tab.value = tabs[target]!;
-  document.getElementById('att-tab-' + tabs[target])?.focus();
-}
-
-async function decide(kind: 'correction' | 'leave' | 'overtime', item: { id?: string; userId: string; workDate?: string; name: string }, status: 'approved' | 'rejected') {
-  busy.value = true;
-  try {
-    if (kind === 'overtime') await api(`${base.value}/overtime`, 'POST', { userId: item.userId, workDate: item.workDate, status });
-    else await api(`${base.value}/${kind === 'leave' ? 'leave' : 'dtr-corrections'}/${item.id}/decide`, 'POST', { status });
-    toast.success(`${status === 'approved' ? 'Approved' : 'Rejected'} ${item.name}’s ${kind === 'correction' ? 'correction' : kind}.`);
-    busy.value = false;
-    await load();
-  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
-}
+const inboxUrl = computed(() => `/workspaces/${props.tenant}/approvals`);
 
 // One person's DTR in a drawer: the last two weeks, with HR's direct edit.
 const dtrView = ref<Dtr>();
@@ -297,7 +301,7 @@ watch(() => !!(correction.value || leaveForm.value || dtrView.value), (open) => 
           <td class="numeric mono">{{ duration(day.workedMinutes) }}</td>
           <td class="numeric mono" :class="{ 'danger-text': day.lateMinutes }">{{ duration(day.lateMinutes) }}</td>
           <td class="numeric mono hide-sm">{{ duration(day.undertimeMinutes) }}</td>
-          <td class="numeric mono">{{ ot(day) }}</td>
+          <td class="numeric mono">{{ ot(day) }}<button v-if="canAskOvertime(day)" class="text-action att-ask" type="button" :disabled="busy" @click="askOvertime(day)">Send for approval</button></td>
           <td class="numeric mono hide-sm">{{ duration(day.ndMinutes + day.ndOtMinutes) }}</td>
           <td><span class="status" :class="statusClass[day.status]">{{ statusLabels[day.status] }}</span><span v-if="day.locked" class="muted"> · locked</span></td>
           <td class="view-col"><button v-if="!day.locked && day.status !== 'upcoming'" class="view-button" type="button" :aria-label="'Request a correction for ' + dayLabel(day.date)" data-tip="Request correction" @click="openCorrection(day)"><Icon name="edit" /></button></td>
@@ -311,7 +315,10 @@ watch(() => !!(correction.value || leaveForm.value || dtrView.value), (open) => 
           <ul v-else class="att-list">
             <li v-for="item in mine.corrections" :key="item.id">
               <span><strong>{{ dayLabel(item.workDate) }}</strong> <span class="mono">{{ correctionText(item) }}</span><span class="meta"><span>{{ item.reason }}</span><span v-if="item.decisionNote">Note: {{ item.decisionNote }}</span></span></span>
-              <span class="status" :class="requestClass[item.status]">{{ item.status === 'pending' ? 'Waiting' : item.status === 'approved' ? 'Approved' : 'Rejected' }}</span>
+              <span class="att-list-end">
+                <button v-if="item.approvalId" class="ghost small" type="button" :disabled="busy" @click="withdraw(item.approvalId, 'Correction request')">Cancel</button>
+                <span class="status" :class="requestClass[item.status]">{{ requestLabels[item.status] ?? item.status }}</span>
+              </span>
             </li>
           </ul>
         </section>
@@ -324,8 +331,8 @@ watch(() => !!(correction.value || leaveForm.value || dtrView.value), (open) => 
               <span><strong>{{ leaveLabels[item.type] }}</strong> {{ item.starts === item.ends ? dayLabel(item.starts) : rangeLabel(item.starts, item.ends) }}
                 <span class="meta"><span>{{ item.days }} {{ item.days === 1 ? 'day' : 'days' }}{{ item.paid ? '' : ', unpaid' }}</span><span v-if="item.reason">{{ item.reason }}</span></span></span>
               <span class="att-list-end">
-                <button v-if="item.status === 'pending'" class="ghost small" type="button" :disabled="busy" @click="cancelLeave(item)">Cancel</button>
-                <span class="status" :class="requestClass[item.status]">{{ item.status === 'pending' ? 'Waiting' : item.status[0]!.toUpperCase() + item.status.slice(1) }}</span>
+                <button v-if="item.approvalId" class="ghost small" type="button" :disabled="busy" @click="withdraw(item.approvalId, 'Leave request')">Cancel</button>
+                <span class="status" :class="requestClass[item.status]">{{ requestLabels[item.status] ?? item.status }}</span>
               </span>
             </li>
           </ul>
@@ -334,14 +341,14 @@ watch(() => !!(correction.value || leaveForm.value || dtrView.value), (open) => 
     </template>
   </template>
 
-  <!-- Attendance: today's board and approvals -->
+  <!-- Attendance: today's board; requests are decided in the approvals inbox -->
   <template v-else>
     <div class="page-head">
       <div>
         <h1>Attendance</h1>
-        <p class="subtitle">{{ board ? `${dayLabel(board.date, true)} · times in ${board.timezone}` : 'Who is in, who is late, and what waits for a decision.' }}</p>
+        <p class="subtitle">{{ board ? `${dayLabel(board.date, true)} · times in ${board.timezone}` : 'Who is in, who is late, and who is on leave.' }}</p>
       </div>
-      <div v-if="tab === 'today'" class="actions">
+      <div class="actions">
         <button class="ghost" type="button" aria-label="Previous day" @click="moveDay(-1)"><Icon name="back" /></button>
         <input class="att-date" type="date" :value="boardDate" aria-label="Day" @change="pickDay">
         <button class="ghost" type="button" aria-label="Next day" @click="moveDay(1)"><Icon name="arrow" /></button>
@@ -349,17 +356,13 @@ watch(() => !!(correction.value || leaveForm.value || dtrView.value), (open) => 
       </div>
     </div>
     <div class="att-bar">
-    <div class="filters quality-tabs" role="tablist" aria-label="Attendance views">
-      <button v-for="(name, index) in tabs" :id="'att-tab-' + name" :key="name" type="button" class="filter" role="tab" :aria-selected="tab === name"
-        :aria-controls="'att-panel-' + name" :tabindex="tab === name ? 0 : -1" @click="tab = name" @keydown="selectTab(index, $event)">
-        {{ name === 'today' ? 'Board' : 'Approvals' }}<span v-if="name === 'approvals' && pendingCount" class="tab-count">{{ pendingCount }}</span></button>
-    </div>
-    <UiSelect v-if="tab === 'today'" v-model="boardFilter" label="Filter people" :options="boardFilters" />
+      <UiSelect v-model="boardFilter" label="Filter people" :options="boardFilters" />
+      <a class="text-action" :href="inboxUrl" @click.prevent="emit('navigate', inboxUrl)">Leave, corrections and overtime are in Approvals<template v-if="approvalState.toReview"> · {{ approvalState.toReview }} waiting on you</template></a>
     </div>
     <p v-if="problem" class="alert" role="alert">{{ problem }} <button class="ghost small" @click="load">Retry</button></p>
     <div v-if="!board && !problem" class="skeleton" role="status"><span class="sr-only">Loading attendance…</span><i></i><i></i><i></i></div>
 
-    <section v-if="board" v-show="tab === 'today'" id="att-panel-today" role="tabpanel" aria-labelledby="att-tab-today">
+    <section v-if="board" aria-label="Attendance board">
       <dl class="kpis">
         <div class="kpi"><dt>On the clock</dt><dd>{{ board.counts.onClock }}</dd><span class="kpi-note">{{ board.counts.onBreak }} on break · {{ board.counts.scheduled }} scheduled</span></div>
         <div class="kpi"><dt>Late</dt><dd>{{ board.counts.late }}</dd><span class="kpi-note">past the grace period</span></div>
@@ -384,59 +387,6 @@ watch(() => !!(correction.value || leaveForm.value || dtrView.value), (open) => 
       </table></div>
     </section>
 
-    <section v-if="inbox" v-show="tab === 'approvals'" id="att-panel-approvals" role="tabpanel" aria-labelledby="att-tab-approvals">
-      <p v-if="!pendingCount" class="empty">Nothing waits for a decision.</p>
-      <template v-if="inbox.corrections.length">
-        <h2 class="section-title">Corrections</h2>
-        <div class="table-wrap bleed"><table v-cards class="inbox" aria-label="Correction requests">
-          <thead><tr><th scope="col">Person</th><th scope="col">Day</th><th scope="col">Now</th><th scope="col">Requested</th><th scope="col" class="hide-sm">Reason</th><th scope="col" class="att-decide-col"><span class="sr-only">Decision</span></th></tr></thead>
-          <tbody><tr v-for="item in inbox.corrections" :key="item.id">
-            <td><strong>{{ item.name }}</strong></td>
-            <td>{{ dayLabel(item.workDate) }}</td>
-            <td class="mono">{{ item.current ? item.current.kind + ' ' + span(item.current.startedAt, item.current.endedAt) : 'No entry' }}</td>
-            <td class="mono">{{ correctionText(item) }}</td>
-            <td class="hide-sm">{{ item.reason }}</td>
-            <td class="att-decide-col"><span v-if="item.canDecide" class="att-decide">
-              <button class="ghost small" type="button" :disabled="busy" @click="decide('correction', item, 'rejected')">Reject</button>
-              <button class="primary small" type="button" :disabled="busy" @click="decide('correction', item, 'approved')">Approve</button></span>
-              <span v-else class="muted">Someone else decides</span></td>
-          </tr></tbody>
-        </table></div>
-      </template>
-      <template v-if="inbox.overtime.length">
-        <h2 class="section-title section-gap">Overtime</h2>
-        <div class="table-wrap bleed"><table v-cards class="inbox" aria-label="Overtime waiting for approval">
-          <thead><tr><th scope="col">Person</th><th scope="col">Day</th><th scope="col" class="numeric">Outside the shift</th><th scope="col">Kind</th><th scope="col" class="att-decide-col"><span class="sr-only">Decision</span></th></tr></thead>
-          <tbody><tr v-for="item in inbox.overtime" :key="item.userId + item.workDate">
-            <td><strong>{{ item.name }}</strong></td>
-            <td>{{ dayLabel(item.workDate) }}</td>
-            <td class="numeric mono">{{ duration(item.minutes) }}</td>
-            <td>{{ item.restDay ? 'Rest-day work' : 'Overtime' }}</td>
-            <td class="att-decide-col"><span v-if="item.canDecide" class="att-decide">
-              <button class="ghost small" type="button" :disabled="busy" @click="decide('overtime', item, 'rejected')">Reject</button>
-              <button class="primary small" type="button" :disabled="busy" @click="decide('overtime', item, 'approved')">Approve</button></span>
-              <span v-else class="muted">Someone else decides</span></td>
-          </tr></tbody>
-        </table></div>
-      </template>
-      <template v-if="inbox.leave.length">
-        <h2 class="section-title section-gap">Leave</h2>
-        <div class="table-wrap bleed"><table v-cards class="inbox" aria-label="Leave requests">
-          <thead><tr><th scope="col">Person</th><th scope="col">Type</th><th scope="col">Dates</th><th scope="col" class="numeric">Days</th><th scope="col" class="hide-sm">Reason</th><th scope="col" class="att-decide-col"><span class="sr-only">Decision</span></th></tr></thead>
-          <tbody><tr v-for="item in inbox.leave" :key="item.id">
-            <td><strong>{{ item.name }}</strong></td>
-            <td>{{ leaveLabels[item.type] }}{{ item.paid ? '' : ' (unpaid)' }}</td>
-            <td>{{ item.starts === item.ends ? dayLabel(item.starts) : rangeLabel(item.starts, item.ends) }}</td>
-            <td class="numeric mono">{{ item.days }}</td>
-            <td class="hide-sm">{{ item.reason || '–' }}</td>
-            <td class="att-decide-col"><span v-if="item.canDecide" class="att-decide">
-              <button class="ghost small" type="button" :disabled="busy" @click="decide('leave', item, 'rejected')">Reject</button>
-              <button class="primary small" type="button" :disabled="busy" @click="decide('leave', item, 'approved')">Approve</button></span>
-              <span v-else class="muted">Someone else decides</span></td>
-          </tr></tbody>
-        </table></div>
-      </template>
-    </section>
   </template>
 
   <Teleport to="body">
@@ -455,7 +405,7 @@ watch(() => !!(correction.value || leaveForm.value || dtrView.value), (open) => 
             </div>
             <p v-if="correction.action !== 'remove'" class="hint">Times in {{ tz }}. An end before the start runs past midnight.</p>
             <label>Reason<textarea v-model="correction.reason" required maxlength="500" rows="3" placeholder="For example: forgot to clock out after the team huddle"></textarea></label>
-            <p v-if="!correction.apply" class="hint">Your manager or HR decides. Your record changes once it is approved.</p>
+            <p v-if="!correction.apply" class="hint">Your manager or HR decides in Approvals. Your record changes once it is approved.</p>
           </form>
           <template #footer><span class="foot-spacer"></span><button class="primary" type="submit" form="att-correction" :disabled="busy">{{ correction.apply ? 'Save to record' : 'Send request' }}</button></template>
         </QuickView>

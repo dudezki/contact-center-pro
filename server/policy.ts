@@ -18,7 +18,7 @@ const roles = {
   quality: ['overview', 'conversations', 'analytics', 'calls', 'quality', 'evaluate', 'approvals', 'timeclock'],
   // HR onboards and signs agents to teams, keeps the directory and sets shift schedules.
   // Attendance, rosters and pay periods too (server/attendance.ts).
-  hr: ['overview', 'hr', 'hr_manage', 'timeclock', 'attendance', 'attendance_approve', 'payroll', 'payroll_manage'],
+  hr: ['overview', 'approvals', 'hr', 'hr_manage', 'timeclock', 'attendance', 'attendance_approve', 'payroll', 'payroll_manage'],
   agent: ['overview', 'conversations', 'update', 'analytics', 'calls', 'presence', 'campaigns', 'quality', 'approvals', 'timeclock'],
   viewer: ['overview', 'conversations', 'analytics', 'approvals'],
   // Finance reads agents' qualifying points and prices, approves and deletes incentive quotes (server/finance.ts).

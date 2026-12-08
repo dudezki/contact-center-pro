@@ -7,7 +7,7 @@
 import type pg from 'pg';
 import { assigned, breakFor, patterns } from './seed-hr.ts';
 import { addDays, amounts, openPeriods, periodFor, sumDays } from '../server/attendance-rules.ts';
-import { computeRange, settings, type Settings } from '../server/attendance.ts';
+import { computeRange, overtimeKey, settings, type Settings } from '../server/attendance.ts';
 import { weekStart } from '../server/hr.ts';
 import type { Client } from '../server/db.ts';
 
@@ -104,6 +104,7 @@ export async function seedAttendance(client: pg.Client | pg.PoolClient) {
   const seen = new Map<string, number>();
   const period = periodFor(today, config.payFrequency, config.periodAnchor);
   let entries = 0;
+  const waitingOvertime: { user: string; day: string }[] = [];
   for (const shift of shifts) {
     const start = Number(shift.start), end = Number(shift.end);
     if (end > Date.now() - 30 * minute) continue;
@@ -133,6 +134,7 @@ export async function seedAttendance(client: pg.Client | pg.PoolClient) {
       await db.query(`INSERT INTO dashboard.hr_overtime_approvals (tenant_id, user_id, work_date, minutes, decided_by, note)
         VALUES ($1, $2, $3, $4, $5, 'Queue spike after the outage.') ON CONFLICT DO NOTHING`, [ns, shift.userId, shift.day, overtime, hr]);
     }
+    if (overtime && twist.overtimeDecision === 'pending') waitingOvertime.push({ user: shift.userId, day: shift.day });
     if (twist.correction && pendingAllowed) {
       await db.query(`INSERT INTO dashboard.hr_dtr_corrections (tenant_id, user_id, work_date, entry_id, action, kind, started_at, ended_at, reason, requested_by)
         VALUES ($1, $2, $3, $4, 'change', 'work', to_timestamp($5 / 1000.0), to_timestamp($6 / 1000.0), $7, $2)`,
@@ -149,6 +151,17 @@ export async function seedAttendance(client: pg.Client | pg.PoolClient) {
       await db.query(`INSERT INTO dashboard.hr_leave_requests (tenant_id, user_id, type, starts, ends, days, paid, reason, requested_by)
         VALUES ($1, $2, 'vacation', $3, $4, 2, true, 'Moving to a new apartment.', $2)`, [ns, ana, starts, addDays(starts, 1)]);
     }
+  }
+
+  // The waiting requests go to the approvals inbox (docs/27-approvals.md): the correction and Ana's leave from their
+  // rows, and the overtime of the days seeded with it, as the person's own request.
+  await db.query('SELECT dashboard.open_hr_requests($1)', [ns]);
+  for (const { user, day } of waitingOvertime) {
+    const minutes = (await computeRange(db, ns, day, day, [user], config)).days.get(user)![0]!.otWorkedMinutes;
+    await db.query(`SELECT dashboard.open_hr_request($1::uuid, 'hr.overtime', 'hr_overtime', $5::uuid,
+        (SELECT coalesce(p.full_name, 'Employee') FROM dashboard.users u LEFT JOIN dashboard.persons p ON p.id = u.person_id WHERE u.id = $2::uuid) || ', ' || $3::text,
+        $2::uuid, $2::uuid, jsonb_build_object('userId', $6::text, 'workDate', $3::text), jsonb_build_object('workDate', $3::text, 'overtime', $4::text))`,
+      [ns, user, day, `${(minutes / 60).toFixed(2)} h`, overtimeKey(ns, user, day), user]);
   }
 
   // The previous pay period, locked with its timesheets, so Pay periods shows a finished one.

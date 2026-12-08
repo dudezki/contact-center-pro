@@ -15,7 +15,12 @@ async function call(path: string, cookie = '', method = 'GET', body = {}) {
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
   return { status: res.status, data, cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' };
 }
+// One session per account for the whole file: sign-in allows 20 attempts a minute per address, shared with the other
+// test files running at the same time.
+const sessions = new Map<string, string>();
 async function signIn(user: string) {
+  const known = sessions.get(user);
+  if (known) return known;
   const account = credentials.find((item) => item.user === user);
   assert.ok(account, `no seeded account ${user}`);
   let result = await call('/sign-in', '', 'POST', account);
@@ -24,6 +29,7 @@ async function signIn(user: string) {
     result = await call('/sign-in', '', 'POST', account);
   }
   assert.equal(result.status, 200, JSON.stringify(result.data));
+  sessions.set(user, result.cookie);
   return result.cookie;
 }
 
@@ -38,7 +44,7 @@ test('HR: directory, signing, team signing and shifts, with server-side role che
 
   const context = (await call(T + '/context', hr)).data;
   assert.equal(context.role, 'hr');
-  assert.deepEqual([...context.permissions].sort(), ['attendance', 'attendance_approve', 'hr', 'hr_manage', 'overview', 'payroll', 'payroll_manage', 'timeclock']);
+  assert.deepEqual([...context.permissions].sort(), ['approvals', 'attendance', 'attendance_approve', 'hr', 'hr_manage', 'overview', 'payroll', 'payroll_manage', 'timeclock']);
 
   // Read: HR and managers; agents are refused.
   const directory = (await call(T + '/hr-employees', hr)).data;
@@ -162,53 +168,80 @@ test('Attendance: clock, DTR, approvals, overnight shifts, rosters and pay perio
     : { startedAt: `${plus(day, -1)}T16:10:00Z`, endedAt: `${plus(day, -1)}T17:10:00Z` };
   const nightMinutes = usePast ? 30 : 60;
   assert.equal((await call(T + '/dtr-corrections', agent, 'POST', { workDate: day, action: 'add', ...evening })).status, 400);
+  // Requests wait in the approvals inbox (docs/27-approvals.md): 202 with the request, decided there.
+  const decide = (request: string, who: string, decision: 'approve' | 'reject', reason?: string) =>
+    call(`${T}/approvals/${request}/decide`, who, 'POST', { decision, reason });
   const asked = await call(T + '/dtr-corrections', agent, 'POST', { workDate: day, action: 'add', reason: 'Covered the late queue.', ...evening });
-  assert.equal(asked.status, 200, JSON.stringify(asked.data));
-  assert.equal((await call(`${T}/dtr-corrections/${asked.data.id}/decide`, agent, 'POST', { status: 'approved' })).status, 403);
+  assert.equal(asked.status, 202, JSON.stringify(asked.data));
+  assert.equal(asked.data.approval.entity, 'hr.dtr_correction');
+  const askedId = asked.data.approval.id as string;
+  assert.equal((await decide(askedId, agent, 'approve')).status, 403);
   // Someone else's request: an agent may not file it; HR may, and may not approve their own.
   assert.equal((await call(T + '/dtr-corrections', agent, 'POST', { userId: maya, workDate: day, action: 'add', reason: 'x', ...evening })).status, 403);
   const forAna = await call(T + '/dtr-corrections', hr, 'POST', { userId: ana, workDate: day, action: 'add', reason: 'Forgot to clock in.', ...evening });
-  assert.equal(forAna.status, 200);
-  assert.equal((await call(`${T}/dtr-corrections/${forAna.data.id}/decide`, manager, 'POST', { status: 'approved' })).status, 404);
+  assert.equal(forAna.status, 202);
+  // Ana does not report to the manager, so they are not asked to approve it.
+  assert.equal((await decide(forAna.data.approval.id, manager, 'approve')).status, 404);
   const own = await call(T + '/dtr-corrections', hr, 'POST', { workDate: day, action: 'add', reason: 'Mine.', ...evening });
-  assert.equal((await call(`${T}/dtr-corrections/${own.data.id}/decide`, hr, 'POST', { status: 'approved' })).status, 403);
+  assert.equal(own.status, 202);
+  assert.equal((await decide(own.data.approval.id, hr, 'approve')).status, 403);
   assert.equal((await call(T + '/dtr-corrections', hr, 'POST', { workDate: day, action: 'add', reason: 'Mine.', apply: true, ...evening })).status, 403);
-  // The manager approves their report's request; the entry appears and the day has overtime waiting.
-  const pending = (await call(T + '/attendance-approvals', manager)).data;
-  assert.ok(pending.corrections.some((item: { id: string; canDecide: boolean }) => item.id === asked.data.id && item.canDecide));
-  assert.ok(!pending.corrections.some((item: { id: string }) => item.id === forAna.data.id));
-  assert.equal((await call(`${T}/dtr-corrections/${asked.data.id}/decide`, manager, 'POST', { status: 'approved', note: 'OK' })).status, 200);
-  assert.equal((await call(`${T}/dtr-corrections/${asked.data.id}/decide`, manager, 'POST', { status: 'approved' })).status, 409);
+  // HR withdraws their own request; the correction reads as cancelled.
+  assert.equal((await call(`${T}/approvals/${own.data.approval.id}/cancel`, hr, 'POST')).status, 200);
+  // The manager approves their report's request from the inbox; the entry appears and the day has overtime waiting.
+  const inbox = (await call(T + '/approvals?view=review', manager)).data;
+  assert.ok(inbox.requests.some((item: { id: string }) => item.id === askedId));
+  assert.ok(!inbox.requests.some((item: { id: string }) => item.id === forAna.data.approval.id));
+  assert.equal((await call(T + '/attendance-approvals', manager)).status, 404);
+  const mine = (await call(T + '/time-clock', agent)).data;
+  assert.equal(mine.corrections.find((item: { approvalId: string | null }) => item.approvalId === askedId)?.status, 'pending');
+  assert.equal((await decide(askedId, manager, 'approve', 'OK')).status, 200);
+  assert.equal((await decide(askedId, manager, 'approve')).status, 409);
   const dtr = (await call(`${T}/dtr/${sam}/${day}~${day}`, manager)).data;
   assert.ok(dtr.days[0].entries.some((entry: { source: string }) => entry.source === 'correction'));
   assert.ok(dtr.days[0].otPendingMinutes >= 60);
-  assert.equal((await call(T + '/overtime', agent, 'POST', { userId: sam, workDate: day, status: 'approved' })).status, 403);
-  assert.equal((await call(T + '/overtime', manager, 'POST', { userId: sam, workDate: day, status: 'rejected' })).status, 200);
+  assert.equal(dtr.corrections.find((item: { reason: string }) => item.reason === 'Covered the late queue.')?.status, 'approved');
+  // The agent sends the day's overtime for approval; only one request per day waits; the manager rejects it.
+  assert.equal((await call(T + '/overtime', agent, 'POST', { userId: maya, workDate: day })).status, 403);
+  const askOt = await call(T + '/overtime', agent, 'POST', { workDate: day });
+  assert.equal(askOt.status, 202, JSON.stringify(askOt.data));
+  assert.equal((await call(T + '/overtime', agent, 'POST', { workDate: day })).status, 409);
+  assert.equal((await call(`${T}/dtr/${sam}/${day}~${day}`, agent)).data.days[0].otRequested, true);
+  assert.equal((await decide(askOt.data.approval.id, manager, 'reject')).status, 400);
+  assert.equal((await decide(askOt.data.approval.id, manager, 'reject', 'Not authorised in advance.')).status, 200);
+  assert.equal((await call(`${T}/dtr/${sam}/${day}~${day}`, agent)).data.days[0].overtime.status, 'rejected');
   // Overtime and night differential, exactly: ns-finance has no schedule, so an hour HR enters for them is rest-day
-  // work. Only HR approves it (they report to nobody), and the part in the night window earns night differential.
+  // work. They report to nobody, so HR approves it, and the part in the night window earns night differential.
   const fin = id('ns-finance');
   assert.equal((await call(T + '/dtr-corrections', hr, 'POST', { userId: fin, workDate: day, action: 'add', reason: 'Quarter-end close.', apply: true, ...evening })).status, 200);
   assert.equal((await call(`${T}/dtr/${fin}/${day}~${day}`, finance)).data.days[0].otPendingMinutes, 60);
-  assert.equal((await call(T + '/overtime', manager, 'POST', { userId: fin, workDate: day, status: 'approved' })).status, 404);
-  const ot = await call(T + '/overtime', hr, 'POST', { userId: fin, workDate: day, status: 'approved' });
+  const finOt = await call(T + '/overtime', finance, 'POST', { workDate: day });
+  assert.equal(finOt.status, 202, JSON.stringify(finOt.data));
+  assert.equal((await decide(finOt.data.approval.id, manager, 'approve')).status, 404);
+  const ot = await decide(finOt.data.approval.id, hr, 'approve');
   assert.equal(ot.status, 200, JSON.stringify(ot.data));
-  assert.equal(ot.data.minutes, 60);
   const rest = (await call(`${T}/dtr/${fin}/${day}~${day}`, finance)).data.days[0];
-  assert.deepEqual([rest.restDay, rest.otMinutes, rest.ndOtMinutes, rest.otPendingMinutes], [true, 60, nightMinutes, 0]);
+  assert.deepEqual([rest.restDay, rest.otMinutes, rest.ndOtMinutes, rest.otPendingMinutes, rest.overtime.minutes], [true, 60, nightMinutes, 0, 60]);
   // HR fixes a DTR directly: applied at once, recorded as an approved correction.
   const fixed = await call(T + '/dtr-corrections', hr, 'POST', { userId: maya, workDate: day, action: 'add', reason: 'Entered from the paper log.', apply: true,
     startedAt: `${day}T01:00:00Z`, endedAt: `${day}T02:00:00Z` });
   assert.equal(fixed.data.status, 'approved');
 
-  // Leave: request, overlap refused, allowance enforced, manager approves, the schedule shows it.
+  // Leave: request, overlap refused, allowance enforced, the manager approves, the schedule shows it. A request the
+  // agent cancels frees its days.
   const leaveDay = plus(today, 20);
   assert.equal((await call(T + '/leave', agent, 'POST', { type: 'sick', starts: plus(today, 30), ends: plus(today, 35) })).status, 409);
   const leave = await call(T + '/leave', agent, 'POST', { type: 'vacation', starts: leaveDay, ends: leaveDay, reason: 'Clinic visit.' });
-  assert.equal(leave.status, 200, JSON.stringify(leave.data));
+  assert.equal(leave.status, 202, JSON.stringify(leave.data));
   assert.equal((await call(T + '/leave', agent, 'POST', { type: 'unpaid', starts: leaveDay, ends: leaveDay })).status, 409);
-  assert.equal((await call(`${T}/leave/${leave.data.id}/decide`, manager, 'POST', { status: 'approved' })).status, 200);
+  assert.equal((await decide(leave.data.approval.id, manager, 'approve')).status, 200);
   const leaveWeek = (await call(T + '/hr-shifts/' + leaveDay, hr)).data;
   assert.ok(leaveWeek.people.find((person: { id: string }) => person.id === sam).shifts.some((shift: { day: string; kind: string }) => shift.day === leaveDay && shift.kind === 'leave'));
+  const later = await call(T + '/leave', agent, 'POST', { type: 'unpaid', starts: plus(leaveDay, 1), ends: plus(leaveDay, 1) });
+  assert.equal(later.status, 202);
+  assert.equal((await call(`${T}/approvals/${later.data.approval.id}/cancel`, agent, 'POST')).status, 200);
+  const cancelled = (await call(T + '/time-clock', agent)).data.leave.find((item: { starts: string }) => item.starts === plus(leaveDay, 1));
+  assert.deepEqual([cancelled.status, cancelled.approvalId], ['cancelled', null]);
 
   // Overnight shifts and their overlap across midnight.
   const sunday = plus((await call(T + '/hr-shifts/' + today, hr)).data.week, 13);

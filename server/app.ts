@@ -564,8 +564,8 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     }
 
     // Attendance and pay periods (server/attendance.ts): the time clock, DTR and its corrections, overtime and leave
-    // approvals, HR rules and shift templates, pay rates and pay periods (2026-12-01~2026-12-15).
-    const attendancePath = /^\/api\/tenants\/([^/]+)\/(time-clock|attendance|attendance-approvals|dtr|dtr-corrections|overtime|leave|hr-rules|hr-templates|pay-rates|pay-periods)(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(path);
+    // requests (decided in the approvals inbox), HR rules and shift templates, pay rates and pay periods (2026-12-01~2026-12-15).
+    const attendancePath = /^\/api\/tenants\/([^/]+)\/(time-clock|attendance|dtr|dtr-corrections|overtime|leave|hr-rules|hr-templates|pay-rates|pay-periods)(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(path);
     if (attendancePath) {
       const [, id, module, child, suffix] = attendancePath;
       const handled = await attendanceRoute(db, uuid(id), actor, method!, module!, child, suffix, body, correlation);

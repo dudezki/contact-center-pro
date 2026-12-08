@@ -88,7 +88,8 @@ export function followApprovals(tenant: string) {
   void refreshApprovals(tenant);
 }
 
-const fieldWords = (held: HeldError) => held.approval.fields.length ? 'Your change' : held.approval.action === 'create' ? 'The new record' : held.approval.action === 'delete' ? 'The deletion' : 'Your change';
+// HR requests (leave, corrections, overtime) are requests, not changes to a record.
+const fieldWords = (held: HeldError) => held.approval.entity.startsWith('hr.') ? 'Your request' : held.approval.fields.length ? 'Your change' : held.approval.action === 'create' ? 'The new record' : held.approval.action === 'delete' ? 'The deletion' : 'Your change';
 
 heldListeners.add((held) => {
   const steps = held.approval.steps > 1 ? ` It has ${held.approval.steps} approval steps.` : '';

@@ -2,7 +2,9 @@
 -- Adds the workspace's HR rules, shift templates, overnight shifts, the daily time record (DTR) with corrections,
 -- overtime approvals, leave requests, pay rates, locked pay periods and their timesheet snapshots.
 -- Re-runnable and additive: preview builds migrate the shared database while production runs older code, which
--- never writes the new columns and still validates ends > starts itself.
+-- never writes the new columns and still validates ends > starts itself. An earlier copy of this file ran as
+-- 048_hr_attendance on preview databases; every statement here also runs cleanly over what that copy created.
+-- Requests (leave, corrections, overtime) are decided through the approvals engine (048_approvals).
 BEGIN;
 
 -- One row per workspace; a workspace without one uses the defaults below (Philippine Labor Code values).
@@ -29,6 +31,9 @@ CREATE TABLE IF NOT EXISTS dashboard.hr_settings (
     updated_at timestamptz NOT NULL DEFAULT now(),
     CHECK (night_start <> night_end)
 );
+-- Databases that ran an earlier copy of this migration (as 048_hr_attendance) lack this column.
+ALTER TABLE dashboard.hr_settings ADD COLUMN IF NOT EXISTS ot_minimum_minutes integer NOT NULL DEFAULT 30
+    CHECK (ot_minimum_minutes BETWEEN 0 AND 240);
 
 -- Reusable shifts. ends <= starts means the shift ends the next day (overnight).
 CREATE TABLE IF NOT EXISTS dashboard.hr_shift_templates (
@@ -146,6 +151,14 @@ CREATE TABLE IF NOT EXISTS dashboard.hr_dtr_corrections (
     CHECK (action = 'remove' OR (started_at IS NOT NULL AND ended_at IS NOT NULL AND ended_at > started_at))
 );
 CREATE INDEX IF NOT EXISTS hr_dtr_corrections_pending ON dashboard.hr_dtr_corrections (tenant_id, status, work_date);
+-- A correction is decided through the approvals engine (docs/27-approvals.md), where its requester may also cancel it.
+DO $$
+BEGIN
+  ALTER TABLE dashboard.hr_dtr_corrections DROP CONSTRAINT IF EXISTS hr_dtr_corrections_status_check;
+  IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname = 'hr_dtr_corrections_state' AND conrelid = 'dashboard.hr_dtr_corrections'::regclass) THEN
+    ALTER TABLE dashboard.hr_dtr_corrections ADD CONSTRAINT hr_dtr_corrections_state CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled'));
+  END IF;
+END $$;
 
 -- Overtime decisions per person and date (minutes outside their shift, or on a rest day).
 CREATE TABLE IF NOT EXISTS dashboard.hr_overtime_approvals (
@@ -225,8 +238,92 @@ GRANT SELECT, INSERT, DELETE ON dashboard.hr_timesheets TO dashboard_tenant;
 -- A roster replaces leave blocks and links shifts to their template.
 GRANT UPDATE ON dashboard.hr_shifts TO dashboard_tenant;
 
--- Demo copies (migration 047) now include the HR tables above. Same function, longer allow-list; shift templates
--- and leave requests come before hr_shifts, which points at them.
+-- Opens an HR request in the approvals engine (048_approvals) for rows written outside the app: the seed, demo copies
+-- and the backfill below. It mirrors submitRequest in server/approvals.ts with the HR kinds' default approvers from
+-- server/attendance.ts: the subject's manager when their role approves attendance (admin, hr, manager, supervisor),
+-- and every active admin and HR member; never the requester or the subject; the admins when nobody is left. Does
+-- nothing when a request for the record already waits. Owner-only: no runtime role may call it.
+CREATE OR REPLACE FUNCTION dashboard.open_hr_request(p_tenant uuid, p_entity text, p_lock text, p_record uuid, p_label text,
+  p_by uuid, p_subject uuid, p_body jsonb, p_proposed jsonb) RETURNS uuid
+LANGUAGE plpgsql SET search_path = pg_catalog, dashboard AS $$
+DECLARE
+  approvers uuid[];
+  request uuid;
+BEGIN
+  IF EXISTS (SELECT FROM dashboard.approval_requests WHERE tenant_id = p_tenant AND record_kind = p_lock AND record_id = p_record
+             AND status = 'pending') THEN
+    RETURN NULL;
+  END IF;
+  SELECT array_agg(m.user_id ORDER BY m.user_id) INTO approvers FROM dashboard.memberships m
+    WHERE m.tenant_id = p_tenant AND m.active AND m.user_id <> p_by AND m.user_id <> p_subject
+      AND (m.role IN ('admin', 'hr') OR (m.role IN ('manager', 'supervisor') AND m.user_id = (
+        SELECT s.reports_to FROM dashboard.memberships s WHERE s.tenant_id = p_tenant AND s.user_id = p_subject)));
+  IF approvers IS NULL THEN
+    SELECT array_agg(m.user_id ORDER BY m.user_id) INTO approvers FROM dashboard.memberships m
+      WHERE m.tenant_id = p_tenant AND m.active AND m.role = 'admin' AND m.user_id <> p_by;
+  END IF;
+  IF approvers IS NULL THEN RETURN NULL; END IF;
+  INSERT INTO dashboard.approval_requests (tenant_id, entity, action, record_kind, record_id, record_label, fields, payload, snapshot,
+      step_count, requested_by, correlation_id)
+    VALUES (p_tenant, p_entity, 'create', p_lock, p_record, left(p_label, 160), '{}',
+      jsonb_build_object('version', 1, 'kind', true, 'subject', p_subject, 'body', p_body, 'proposed', p_proposed), '{}', 1, p_by,
+      gen_random_uuid())
+    RETURNING id INTO request;
+  INSERT INTO dashboard.approval_request_steps (tenant_id, request_id, position, name, mode, status, flow_id)
+    VALUES (p_tenant, request, 1, 'Approval', 'any', 'active', NULL);
+  INSERT INTO dashboard.approval_request_approvers (tenant_id, request_id, position, user_id)
+    SELECT p_tenant, request, 1, unnest(approvers);
+  RETURN request;
+END $$;
+REVOKE ALL ON FUNCTION dashboard.open_hr_request(uuid, text, text, uuid, text, uuid, uuid, jsonb, jsonb) FROM PUBLIC;
+
+-- Opens requests for a workspace's waiting corrections and leave that have none: rows from before HR used the
+-- approvals engine, and rows a demo copy brings over (requests themselves are never copied). Labels and details
+-- read like the ones server/attendance.ts writes. Returns how many it opened.
+CREATE OR REPLACE FUNCTION dashboard.open_hr_requests(p_tenant uuid) RETURNS integer
+LANGUAGE plpgsql SET search_path = pg_catalog, dashboard AS $$
+DECLARE
+  tz text := coalesce((SELECT timezone FROM dashboard.hr_settings WHERE tenant_id = p_tenant), 'Asia/Manila');
+  item record;
+  opened integer := 0;
+BEGIN
+  FOR item IN
+    SELECT c.id, c.user_id, c.requested_by, c.work_date::text AS work_date, c.reason, coalesce(p.full_name, 'Employee') AS name,
+      CASE c.action WHEN 'add' THEN 'Add' WHEN 'change' THEN 'Change to' ELSE 'Remove' END || ' ' || c.kind || ' '
+        || coalesce(to_char(c.started_at AT TIME ZONE tz, 'HH24:MI'), '') || '–' || coalesce(to_char(c.ended_at AT TIME ZONE tz, 'HH24:MI'), '') AS change
+    FROM dashboard.hr_dtr_corrections c JOIN dashboard.users u ON u.id = c.user_id LEFT JOIN dashboard.persons p ON p.id = u.person_id
+    WHERE c.tenant_id = p_tenant AND c.status = 'pending'
+  LOOP
+    IF dashboard.open_hr_request(p_tenant, 'hr.dtr_correction', 'hr_dtr_correction', item.id, item.name || ', ' || item.work_date,
+         item.requested_by, item.user_id, jsonb_build_object('correctionId', item.id),
+         jsonb_build_object('workDate', item.work_date, 'change', item.change, 'reason', item.reason)) IS NOT NULL THEN
+      opened := opened + 1;
+    END IF;
+  END LOOP;
+  FOR item IN
+    SELECT l.id, l.user_id, l.requested_by, l.starts, l.ends, l.days, l.paid, l.reason, coalesce(p.full_name, 'Employee') AS name,
+      initcap(l.type) || ' leave, ' || l.days || CASE WHEN l.days = 1 THEN ' day' ELSE ' days' END AS label
+    FROM dashboard.hr_leave_requests l JOIN dashboard.users u ON u.id = l.user_id LEFT JOIN dashboard.persons p ON p.id = u.person_id
+    WHERE l.tenant_id = p_tenant AND l.status = 'pending'
+  LOOP
+    IF dashboard.open_hr_request(p_tenant, 'hr.leave', 'hr_leave', item.id, item.name || ', ' || lower(item.label),
+         item.requested_by, item.user_id, jsonb_build_object('leaveId', item.id),
+         jsonb_build_object('type', item.label,
+           'dates', CASE WHEN item.starts = item.ends THEN item.starts::text ELSE item.starts::text || ' to ' || item.ends::text END,
+           'paid', CASE WHEN item.paid THEN 'Paid' ELSE 'Unpaid' END, 'reason', item.reason)) IS NOT NULL THEN
+      opened := opened + 1;
+    END IF;
+  END LOOP;
+  RETURN opened;
+END $$;
+REVOKE ALL ON FUNCTION dashboard.open_hr_requests(uuid) FROM PUBLIC;
+
+-- Backfill: requests left waiting by HR's own approvals before it moved to the engine.
+SELECT dashboard.open_hr_requests(id) FROM dashboard.tenants;
+
+-- Demo copies (migration 047) now include the HR tables above, and the approval configuration from 048_approvals.
+-- Same function, longer allow-list; shift templates and leave requests come before hr_shifts, which points at them.
+-- Waiting HR requests are opened afresh in the copy.
 CREATE OR REPLACE FUNCTION dashboard.create_demo_tenant(p_request uuid, p_salt text, p_hash text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, dashboard AS $$
 DECLARE
@@ -254,6 +351,7 @@ DECLARE
   t text;
   cols text;
   exprs text;
+  ot record;
 BEGIN
   SELECT * INTO req FROM dashboard.demo_requests WHERE id = p_request FOR UPDATE;
   IF NOT FOUND OR req.status <> 'pending' THEN RAISE EXCEPTION 'demo_request_not_pending'; END IF;
@@ -313,6 +411,22 @@ BEGIN
       WHERE a.attrelid = format('dashboard.%I', t)::regclass AND a.attnum > 0 AND NOT a.attisdropped
         AND a.attgenerated = '' AND a.attidentity = '';
     EXECUTE format('INSERT INTO dashboard.%I (%s) SELECT %s FROM dashboard.%I s WHERE s.tenant_id = $1', t, cols, exprs, t) USING src;
+  END LOOP;
+
+  -- Approval requests are not copied: the copy's waiting HR requests are opened afresh, so its approvers see them.
+  -- Overtime has no row of its own, so Northstar's waiting overtime requests are re-opened for the copied people.
+  PERFORM dashboard.open_hr_requests(dst);
+  FOR ot IN
+    SELECT (SELECT m.new FROM pg_temp.demo_map m WHERE m.old = r.requested_by) AS requested_by,
+      (SELECT m.new FROM pg_temp.demo_map m WHERE m.old = (r.payload->'body'->>'userId')::uuid) AS user_id,
+      r.payload->'body'->>'workDate' AS work_date, r.record_label, r.payload->'proposed' AS proposed
+    FROM dashboard.approval_requests r WHERE r.tenant_id = src AND r.entity = 'hr.overtime' AND r.status = 'pending'
+  LOOP
+    CONTINUE WHEN ot.requested_by IS NULL OR ot.user_id IS NULL;
+    -- The record key server/attendance.ts (overtimeKey) uses: one waiting request per person and work date.
+    PERFORM dashboard.open_hr_request(dst, 'hr.overtime', 'hr_overtime',
+      md5('hr_overtime:' || dst || ':' || ot.user_id || ':' || ot.work_date)::uuid, ot.record_label, ot.requested_by, ot.user_id,
+      jsonb_build_object('userId', ot.user_id, 'workDate', ot.work_date), ot.proposed);
   END LOOP;
 
   UPDATE dashboard.demo_requests SET status = 'active', tenant_id = dst WHERE id = req.id;

@@ -299,7 +299,7 @@ watch(() => !!(rateForm.value || templateForm.value), (open) => emit('drawer', o
               <label>Rest-day premium (%)<input v-model.number="restPercent" type="number" min="0" max="300" step="0.01" required></label></div>
             <label>Minimum overtime (minutes)<input v-model.number="rulesForm.otMinimumMinutes" type="number" min="0" max="240" step="5" required></label>
             <p class="hint">Less time than this outside the shift in a day, such as clocking in a few minutes early, is not overtime.</p>
-            <label class="check"><input v-model="rulesForm.otRequiresApproval" type="checkbox"> Overtime counts only once approved</label>
+            <p class="hint">Overtime counts once it is approved in Approvals. Clocking out sends it. The person's manager or HR approves it unless an approval rule for Overtime names a profile (Settings → Approval rules).</p>
           </section>
           <section aria-labelledby="rules-pay">
             <h2 id="rules-pay">Pay</h2>

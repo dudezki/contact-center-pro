@@ -1788,7 +1788,7 @@ onBeforeUnmount(() => {
         <div v-if="loadingSection" class="skeleton" role="status"><span class="sr-only">Loading {{ section }}…</span><i></i><i></i><i></i></div>
 
         <Hr v-else-if="hrSections.includes(section)" :tenant="current.id" :page="section as 'directory' | 'teams' | 'schedule'" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
-        <Attendance v-else-if="attendanceSections.includes(section)" :tenant="current.id" :page="section as 'time-clock' | 'attendance'" @drawer="(open) => settingsDrawer = open" />
+        <Attendance v-else-if="attendanceSections.includes(section)" :tenant="current.id" :page="section as 'time-clock' | 'attendance'" @drawer="(open) => settingsDrawer = open" @navigate="navigate" />
         <Payroll v-else-if="payrollSections.includes(section)" :tenant="current.id" :page="section as 'pay-periods' | 'hr-rules'" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
         <Messages v-else-if="section === 'messages'" :tenant="current.id" :slug="itemId" @navigate="navigate" />
         <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :first-name="person?.firstName || person?.name || ''" :sections="sections" @navigate="navigate" />
