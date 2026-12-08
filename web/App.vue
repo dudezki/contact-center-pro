@@ -35,6 +35,7 @@ import SystemLogs from './SystemLogs.vue';
 import ApprovalsInbox from './ApprovalsInbox.vue';
 import ApprovalSettings from './ApprovalSettings.vue';
 import ApprovalProfile from './ApprovalProfile.vue';
+import ApprovalRequest from './ApprovalRequest.vue';
 import { approvalState, followApprovals, refreshApprovals } from './approvals';
 import BrandLogo from './BrandLogo.vue';
 import brandMark from '../assets/images/web/favicon-180.png';
@@ -242,7 +243,7 @@ function readPage(match: RegExpExecArray | null) {
   return !part || !!itemId.value || (section.value === 'integrations' && isIntegrationTab(part));
 }
 const detailSections = ['directory', 'campaigns', 'contacts', 'companies', 'leads', 'members', 'messages', 'agents', 'quotes', 'approvals', 'approval-profiles', 'approval-rules'];
-const profile = computed(() => !!itemId.value && ['contacts', 'companies', 'leads', 'members', 'agents', 'approval-profiles'].includes(section.value));
+const profile = computed(() => !!itemId.value && ['contacts', 'companies', 'leads', 'members', 'agents', 'approval-profiles', 'approvals'].includes(section.value));
 const crumb = ref('');
 const settingsDrawer = ref(false);
 const detail = ref<CampaignDetail>();
@@ -2295,7 +2296,8 @@ onBeforeUnmount(() => {
         <AiLayer v-else-if="section === 'agents'" :tenant="current.id" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <Finance v-else-if="section === 'points' || section === 'quotes' || section === 'rules'" :tenant="current.id" :page="section" :item="itemId" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <SystemLogs v-else-if="section === 'system-logs'" :tenant="current.id" @navigate="navigate" />
-        <ApprovalsInbox v-else-if="section === 'approvals'" :key="'approvals-' + current.id" :tenant="current.id" :request="itemId" :url="pageUrl" @navigate="navigate" />
+        <ApprovalRequest v-else-if="profile && section === 'approvals'" :key="'approval-' + itemId" :tenant="current.id" :id="itemId" :url="pageUrl" @navigate="navigate" @title="(name) => crumb = name" />
+        <ApprovalsInbox v-else-if="section === 'approvals'" :key="'approvals-' + current.id" :tenant="current.id" :url="pageUrl" @navigate="navigate" />
         <ApprovalSettings v-else-if="section === 'approval-rules'" :key="'approval-rules-' + current.id" :tenant="current.id" :tab="itemId" :url="pageUrl" @navigate="navigate" />
         <ApprovalProfile v-else-if="profile && section === 'approval-profiles'" :key="'approval-profile-' + itemId" :tenant="current.id" :id="itemId" :url="pageUrl" @navigate="navigate" @title="(name) => crumb = name" />
         <Integrations v-else-if="section === 'integrations'" :tenant="current.id" :tab="integrationTab" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />

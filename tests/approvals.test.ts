@@ -98,6 +98,14 @@ test('approvals: a gated edit waits, locks its record, walks two steps and appli
     assert.ok((await call(N + '/approvals/summary', admin)).data.toReview >= 1);
     const detail = (await call(`${N}/approvals/${request}`, admin)).data;
     assert.equal(detail.canDecide, true);
+    assert.deepEqual([detail.youAsked, detail.subject, detail.youAreSubject], [false, null, false]);
+    assert.equal(detail.steps.length, detail.stepCount);
+    assert.ok(detail.profiles.every((name: unknown) => typeof name === 'string'));
+    // The admins' "All" list (it names no caller parameter).
+    const all = await call(N + '/approvals?view=all&status=any', admin);
+    assert.equal(all.status, 200, JSON.stringify(all.data));
+    assert.ok(all.data.requests.some((item: { id: string }) => item.id === request));
+    assert.equal((await call(N + '/approvals?view=all', manager)).status, 403, 'only admins list every request');
     assert.deepEqual(detail.steps.map((step: { approvers: { name: string }[] }) => step.approvers.map((person) => person.name)), [[adminMe.name], [adminMe.name]]);
     assert.ok(detail.changes.some((change: { field: string; before: string; proposed: string }) =>
       change.field === 'xUrl' && change.before === 'https://x.com/approvalbefore' && change.proposed === 'https://x.com/approvalafter'));

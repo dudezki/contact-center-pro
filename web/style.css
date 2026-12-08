@@ -3945,3 +3945,50 @@ a.mp-link:hover { text-decoration: underline; }
 .approval-profile .subtitle .status { padding: 1px 8px; font-size: 11.5px; margin-right: 4px; }
 @media (max-width: 520px) { .approval-step-pick { grid-template-columns: minmax(0, 1fr); padding-left: 0; } }
 .approval-line-pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+
+/* The approval request page (web/ApprovalRequest.vue): one layout for every module's request. Main column: the
+   facts, what the request does, checks and the decision; the rail: the sign-off path and activity. */
+.approval-request { display: grid; gap: 4px; max-width: 1180px; }
+.approval-request-head { display: grid; gap: 6px; padding-bottom: 20px; }
+.approval-request-head h1 { margin: 0; overflow-wrap: break-word; }
+.approval-request-head .subtitle { margin: 0; }
+.approval-request-kind { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.approval-request-kind .status { padding: 1px 8px; font-size: 11.5px; }
+.approval-request-body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 30%, 360px); gap: 40px; align-items: start; }
+.approval-request-main { display: grid; gap: 28px; min-width: 0; }
+.approval-request-main > section > .record-label { margin-bottom: 12px; }
+.approval-request-rail { display: grid; gap: 28px; min-width: 0; }
+.approval-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.approval-facts > div { display: grid; align-content: start; gap: 2px; min-width: 0; padding: 12px 16px; border-right: 1px solid var(--line); margin-right: -1px; }
+.approval-facts dt { font-size: 12px; font-weight: 500; color: var(--muted); }
+.approval-facts dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+.approval-facts dd.hint { font-weight: 400; font-size: 12px; }
+.approval-body-table { border: 1px solid var(--line); border-radius: 8px; }
+.approval-body-table .approval-diff th, .approval-body-table .approval-diff td { padding: 10px 16px; }
+.approval-body-table .approval-diff thead th { background: var(--hover); }
+.approval-body-table .approval-diff tbody tr:last-child > * { border-bottom: 0; }
+.approval-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 13px; color: var(--ink-2); }
+.approval-checks > li { position: relative; padding-left: 22px; overflow-wrap: anywhere; }
+.approval-checks > li::before { position: absolute; left: 0; top: 0; width: 14px; text-align: center; font-weight: 700; }
+.approval-checks > li.is-ok::before { content: "✓"; color: var(--pine-ink); }
+.approval-checks > li.is-warn::before { content: "!"; color: var(--signal-ink); }
+.approval-checks > li.is-warn { color: var(--ink); font-weight: 600; }
+.approval-checks > li.is-note::before { content: "•"; color: var(--amber-ink); }
+.approval-decision { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--hover); }
+.approval-decision .record-label { margin: 0; }
+.approval-decision textarea { width: 100%; font: inherit; }
+.approval-decision-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.approval-decision-actions .grow { flex: 1; }
+.approval-step-state { margin: 0; font-size: 12.5px; }
+.approval-step-state.approval-waiting { color: var(--amber-ink); font-weight: 600; }
+.approval-request-rail .approval-reason { margin: 4px 0 0; font-size: 13px; }
+@media (max-width: 960px) {
+  .approval-request-body { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+}
+@media (max-width: 640px) {
+  .approval-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .approval-facts > div { border-bottom: 1px solid var(--line); margin-bottom: -1px; }
+  .approval-decision-actions .text-action { flex-basis: 100%; }
+  .approval-decision-actions .grow { display: none; }
+  .approval-decision-actions button { flex: 1; }
+}

@@ -3,8 +3,9 @@
 Each workspace chooses which changes need sign-off before they apply, and who signs off. Anything without a rule
 saves at once, exactly as before. Code: `server/approvals.ts` (requests, deciding, settings), `server/approval-registry.ts`
 (what modules offer), `server/approval-logic.ts` (pure matching and step arithmetic), migration
-`db/migrations/048_approvals.sql`; screens `web/ApprovalsInbox.vue`, `web/ApprovalSettings.vue`, `web/ApprovalProfile.vue`,
-`web/ApprovalProfileEditor.vue`. Designs: Figma file `xall1f0svqGOY6F7EfMiIn` (screens 01–07).
+`db/migrations/048_approvals.sql`; screens `web/ApprovalsInbox.vue`, `web/ApprovalRequest.vue`, `web/ApprovalSettings.vue`, `web/ApprovalProfile.vue`,
+`web/ApprovalProfileEditor.vue`. Designs: Figma file `xall1f0svqGOY6F7EfMiIn` (screens 01–08; 08 and 08b are the
+request page and how its body changes by request type).
 
 ## Concepts
 
@@ -153,9 +154,16 @@ cancel, and neither the requester nor the subject can approve.
 ## Screens
 
 - **Approvals** (sidebar, with a count of requests waiting on you): To review, My requests, All (admins); a status
-  filter; a request opens in a drawer at `/workspaces/<id>/approvals/<request>` with what changes (when asked, now,
-  proposed), a warning if the record changed since, the steps with each approver's decision, and Approve, Reject
-  (with a reason), Cancel request and Open record.
+  filter. Each row opens the request page.
+- **The request page** (`/workspaces/<id>/approvals/<request>`, `web/ApprovalRequest.vue`): one page for every
+  module's request. The header (module, record, action, status and step), the facts (requested by, who it is about
+  for a request kind, the record, which step decides now), the "Before you decide" checks, the decision box (reason,
+  Reject, Approve or "Approve and apply" on the final step, Cancel request, Open record), the sign-off path with each
+  decision and its note, and the activity never change. Only "What this request does" takes its shape from the
+  module: for an edit, each field when asked, now and proposed; for a new record or request kind, the proposed
+  values; for a delete, a snapshot of the record. A new module therefore needs no screen of its own: its field
+  labels and formats (or a kind's details) are what this page shows. The checks restate what the server enforces
+  (changed since, the lock, delete can't be undone, you can't decide your own request); they never decide anything.
 - **Settings → Approvals** (`/approval-rules`, `/approval-rules/profiles`, `/approval-rules/groups`): rules by module
   with a set-up drawer per record; profiles; groups.
 - **Approval profile** (`/approval-profiles/<id>`): the three-column record page described above.
