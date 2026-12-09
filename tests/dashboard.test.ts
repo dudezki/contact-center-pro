@@ -1367,8 +1367,8 @@ test('assistants act only as the person who asked, within their role, plan and w
   const full = (await call(N + '/ai-agents', admin)).data;
   assert.equal(full.canManage, true);
   assert.deepEqual(full.agents.map((item: { slug: string }) => item.slug).sort(),
-    ['campaign-analyst', 'customer-care-advisor', 'floor-monitor', 'hr-coordinator', 'lead-qualifier', 'operations-audit', 'outbound-caller', 'qa-reviewer']);
-  assert.deepEqual(full.agents.map((item: { nickname: string }) => item.nickname).sort(), ['Cara', 'Hana', 'Leo', 'Max', 'Olivia', 'Oscar', 'Quinn', 'Sofia'], 'seeded with nicknames');
+    ['campaign-analyst', 'customer-care-advisor', 'floor-monitor', 'hr-coordinator', 'inbound-agent-gatekeeper', 'lead-qualifier', 'operations-audit', 'outbound-caller', 'qa-reviewer']);
+  assert.deepEqual(full.agents.map((item: { nickname: string }) => item.nickname).sort(), ['Ava', 'Cara', 'Hana', 'Leo', 'Max', 'Olivia', 'Oscar', 'Quinn', 'Sofia'], 'seeded with nicknames');
   assert.equal(full.catalog.length, 9);
   assert.ok(full.agents.every((item: { instructions?: string }) => typeof item.instructions === 'string'));
   const forAgent = (await call(N + '/ai-agents', agent)).data;
@@ -2099,9 +2099,11 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
     assert.equal(made.status, 200, JSON.stringify(made.data));
     gatekeeper = made.data.inboundAgentId;
     assert.equal(made.data.created.id, gatekeeper);
-    assert.equal((await call(N + '/voice/gatekeeper', admin, 'POST')).data.code, 'gatekeeper_exists');
   }
+  // The seed gives Northstar its Gatekeeper (scripts/seed-ai-agents.ts); a second one is refused either way.
+  assert.equal((await call(N + '/voice/gatekeeper', admin, 'POST')).data.code, 'gatekeeper_exists');
   const voice = (await call(N + `/ai-agents/${gatekeeper}/voice`, admin)).data;
+  if (settings.inboundAgentId) assert.match(voice.profile.inbound.greeting, /Northstar Contact Solutions/);
   assert.equal(voice.direction, 'inbound');
   assert.equal(voice.gatekeeper, true);
   assert.equal(voice.profile.schema, 'cc.voice-agent/v1');
@@ -2110,6 +2112,11 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
   assert.equal(layer.hasGatekeeper, true);
   const gatekeeperAgent = layer.agents.find((agent: { id: string }) => agent.id === gatekeeper);
   assert.ok(gatekeeperAgent, 'the Gatekeeper appears in the Assistants list');
+  // The seeded Gatekeeper exists from the start, so earlier tests may have switched it off; only an active agent takes calls.
+  if (!gatekeeperAgent.active) {
+    const full = (await call(N + `/ai-agents/${gatekeeperAgent.slug}`, admin)).data.agent;
+    assert.equal((await call(N + `/ai-agents/${gatekeeper}`, admin, 'PATCH', { ...full, active: true })).status, 200);
+  }
   assert.deepEqual(gatekeeperAgent.voice, { direction: 'inbound', gatekeeper: true, vapiAssistantName: null });
   assert.ok(layer.agents.filter((agent: { voice: { gatekeeper: boolean } }) => agent.voice.gatekeeper).length === 1);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, manager)).status, 403);
@@ -2119,7 +2126,8 @@ test('voice agents: a Gatekeeper and campaign agents speak from the standard pro
   const layerAgent = (await call(N + `/ai-agents/${gatekeeperAgent.slug}`, admin)).data.agent;
   const updatedAgent = await call(N + `/ai-agents/${gatekeeper}`, admin, 'PATCH', { ...layerAgent, instructions: sharedInstructions });
   assert.equal(updatedAgent.status, 200, JSON.stringify(updatedAgent.data));
-  const profile = { ...voice.profile, identity: { name: 'Gwen', role: 'the front desk' },
+  // No greeting of its own, so the opening line comes from the new name (the seeded Gatekeeper has one).
+  const profile = { ...voice.profile, identity: { name: 'Gwen', role: 'the front desk' }, inbound: { greeting: '' },
     outbound: { ...voice.profile.outbound, opening: 'Hi, Gwen from Northstar here.' } };
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'inbound', profile: { ...profile, tone: 'shouty' }, version: voice.version })).status, 400);
   assert.equal((await call(N + `/ai-agents/${gatekeeper}/voice`, admin, 'PUT', { direction: 'outbound', profile, version: voice.version })).data.code, 'gatekeeper_needs_inbound');
