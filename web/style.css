@@ -2702,32 +2702,22 @@ li.tl-handoff .tl-mark { background: var(--violet-soft); border-color: transpare
 @media (max-width: 720px) { .finance-bar > .ui-select { width: 100%; } }
 .finance-rules input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; }
 
-/* HR schedule (web/Hr.vue): one row per person, one cell per day, shifts as small chips. Cells have a fixed
-   width and the hover controls (add, remove) sit on top of the cell or chip with a fading background, so hovering
-   never wraps text or changes a row's height or a column's width. */
+/* HR schedule (web/Hr.vue): one row per person, one cell per day, shifts as small chips. The schedule is read-only;
+   each cell is one button that opens the person's logins for the day, so the whole cell is the target and hovering
+   never changes a row's height or a column's width. */
 .schedule-table th.today { color: var(--signal); }
-.schedule-table td.shift-cell { position: relative; vertical-align: top; width: 118px; min-width: 118px; max-width: 118px; }
-.shift-cell { --cell-bg: var(--surface); }
-.inbox tbody tr:hover .shift-cell { --cell-bg: var(--sunk); }
-.shift-kind { position: relative; display: inline-flex; align-items: center; max-width: 100%; margin: 2px 0; padding: 2px 6px; border-radius: 5px; font-size: 12px; white-space: nowrap; overflow: hidden; color: var(--pine); background: var(--pine-soft); --chip-bg: var(--pine-soft); }
-.shift-kind + .shift-kind { margin-left: 0; }
-.shift-kind.kind-training { color: var(--amber); background: var(--amber-soft); --chip-bg: var(--amber-soft); }
-.shift-kind.kind-leave { color: var(--muted); background: var(--slate-soft); --chip-bg: var(--slate-soft); }
-.shift-kind .chip-remove { position: absolute; inset: 0 0 0 auto; width: 26px; height: auto; padding-left: 6px; border-radius: 0 5px 5px 0; color: inherit;
-  background: linear-gradient(to right, transparent, var(--chip-bg) 45%); opacity: 0; transition: opacity .12s; }
-.shift-kind:hover .chip-remove, .shift-kind .chip-remove:focus-visible { opacity: 1; }
-.add-shift { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 22px; height: 22px; border: 1px dashed var(--line-strong); border-radius: 5px;
-  color: var(--muted); cursor: pointer; background: var(--cell-bg); box-shadow: -14px 0 10px -2px var(--cell-bg); opacity: 0; transition: opacity .12s; }
-.shift-cell:hover .add-shift, .add-shift:focus-visible { opacity: 1; }
-.add-shift:hover, .add-shift:focus-visible { color: var(--signal); border-color: var(--signal); }
-.add-shift .icon { width: 14px; height: 14px; }
-/* An empty day shows its add button faintly so there is something to aim at. */
-.shift-cell:not(:has(.shift-kind)) .add-shift { position: static; opacity: .45; box-shadow: none; }
-.shift-cell:not(:has(.shift-kind)):hover .add-shift { opacity: 1; }
-/* Touch screens have no hover: keep the controls visible. */
-@media (hover: none) {
-  .add-shift, .shift-kind .chip-remove { opacity: 1; }
-}
+.schedule-table td.shift-cell { vertical-align: top; width: 118px; min-width: 118px; max-width: 118px; padding: 4px; }
+.shift-day { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 36px; padding: 4px 6px; border: 1px solid transparent;
+  border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
+button.shift-day { cursor: pointer; transition: background-color .12s, border-color .12s; }
+button.shift-day:hover { background: var(--sunk); border-color: var(--line); }
+button.shift-day:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
+.shift-cell.is-viewing .shift-day { background: var(--signal-soft); border-color: var(--signal); }
+.shift-off { font-size: 12px; color: var(--muted); padding: 2px 0; }
+.shift-kind { display: inline-flex; align-items: center; max-width: 100%; padding: 2px 6px; border-radius: 5px; font-size: 12px; white-space: nowrap; overflow: hidden; color: var(--pine); background: var(--pine-soft); }
+.shift-kind.kind-training { color: var(--amber); background: var(--amber-soft); }
+.shift-kind.kind-leave { color: var(--muted); background: var(--slate-soft); }
+@media (prefers-reduced-motion: reduce) { button.shift-day { transition: none; } }
 @media (max-width: 900px) {
   .schedule-table td.shift-cell { width: auto; min-width: 0; max-width: none; }
 }

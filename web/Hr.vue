@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // HR basics (docs/19-hr.md): the employee directory with onboarding and signing, team signing and the weekly
 // shift schedule. One component serves /directory, /directory/:slug, /teams and /schedule. The server checks
-// the 'hr' and 'hr_manage' permissions on every call; canManage only decides which controls show.
+// the 'hr' and 'hr_manage' permissions on every call; canManage only decides which controls show. The schedule is
+// read-only here: schedules change on Schedule templates (assignments and day overrides), and a day cell opens
+// that person's logins for the day.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import QuickView from './QuickView.vue';
@@ -10,6 +12,7 @@ import UiSelect, { type SelectOption } from './UiSelect.vue';
 import { api, ApiError } from './api';
 import { roleLabel } from './labels';
 import { toast } from './toasts';
+import { clockTime, dayLabel as longDay, duration, statusClass as dayStatusClass, statusLabels as dayStatusLabels } from './attendance-format';
 
 type Step = { key: string; label: string };
 type TeamRef = { id: string; name: string };
@@ -22,9 +25,14 @@ type Directory = { canManage: boolean; steps: Step[]; employees: Employee[]; tea
 // source: 'schedule' blocks were placed here and can be removed; 'template' and 'override' days come from Schedule templates.
 type Shift = { id: string; userId?: string; day: string; starts: string; ends: string; kind: string; breakMinutes?: number; overnight?: boolean; templateId?: string | null;
   source?: 'schedule' | 'template' | 'override'; templateCode?: string | null };
-type Template = { id: string; code: string; name: string; starts: string; ends: string; breakMinutes: number };
-type Schedule = { canManage: boolean; week: string; days: string[]; teams: TeamRef[]; templates: Template[];
-  people: { id: string; slug: string | null; name: string; role: string; teams: TeamRef[]; shifts: Shift[] }[] };
+type Person = { id: string; slug: string | null; name: string; role: string; teams: TeamRef[]; logins: boolean; shifts: Shift[] };
+type Schedule = { canManage: boolean; week: string; days: string[]; teams: TeamRef[]; people: Person[] };
+// One day of GET dtr/:user/:day~:day (server/attendance.ts), as the day drawer shows it.
+type LoginEntry = { id: string; kind: 'work' | 'break'; startedAt: string; endedAt: string | null; source: string };
+type LoginDay = { date: string; status: string; firstIn: string | null; lastOut: string | null; workedMinutes: number; breakMinutes: number;
+  lateMinutes: number; undertimeMinutes: number; otMinutes: number; otPendingMinutes: number; ndMinutes: number; ndOtMinutes: number;
+  shifts: { id: string; kind: string; label: string; breakMinutes: number; source?: string }[]; entries: LoginEntry[] };
+type DayView = { person: Person; day: string; timezone: string; record: LoginDay | null };
 type Profile = { canManage: boolean; steps: Step[]; employee: Employee; shifts: Shift[] };
 
 const props = defineProps<{ tenant: string; page: 'directory' | 'teams' | 'schedule'; slug: string }>();
@@ -33,7 +41,6 @@ const emit = defineEmits<{ navigate: [url: string]; title: [name: string]; drawe
 const statusLabels: Record<string, string> = { onboarding: 'Onboarding', active: 'Active', on_leave: 'On leave', offboarded: 'Offboarded', not_on_file: 'Not on file' };
 const statusClass: Record<string, string> = { onboarding: 'is-pending', active: 'is-closed', on_leave: 'is-open', offboarded: 'muted-status', not_on_file: 'muted-status' };
 const employmentLabels: Record<string, string> = { full_time: 'Full time', part_time: 'Part time', contractor: 'Contractor' };
-const kindLabels: Record<string, string> = { shift: 'Shift', training: 'Training', leave: 'Leave' };
 const option = (labels: Record<string, string>, skip: string[] = []): SelectOption[] =>
   Object.entries(labels).filter(([value]) => !skip.includes(value)).map(([value, label]) => ({ value, label }));
 
@@ -67,8 +74,8 @@ async function load() {
   }
 }
 onMounted(load);
-watch(() => [props.page, props.slug], () => { void load(); });
-onBeforeUnmount(() => controller.abort());
+watch(() => [props.page, props.slug], () => { closeDay(); void load(); });
+onBeforeUnmount(() => { controller.abort(); closeDay(); });
 
 // Directory
 const employees = computed(() => (directory.value?.employees ?? []).filter((item) => filter.value === 'all' || item.status === filter.value));
@@ -136,63 +143,31 @@ function shiftWeek(days: number) {
   week.value = days ? date.toISOString().slice(0, 10) : today();
   void load();
 }
-type ShiftForm = { userId: string; name: string; day: string; starts: string; ends: string; kind: string; templateId: string; breakMinutes: number };
-const shiftForm = ref<ShiftForm>();
-const templateOptions = computed<SelectOption[]>(() => (schedule.value?.templates ?? []).map((item) =>
-  ({ value: item.id, label: `${item.code} · ${item.name}` })));
-const dayOptions = computed(() => (schedule.value?.days ?? []).map((day) => ({ value: day, label: dayLabel(day) })));
-function openShift(person: { id: string; name: string }, day: string) {
-  shiftForm.value = { userId: person.id, name: person.name, day, starts: '09:00', ends: '18:00', kind: 'shift', templateId: '', breakMinutes: 60 };
-}
-// Picking a template fills in its times and break; editing a time afterwards makes it a one-off block.
-watch(() => shiftForm.value?.templateId, (id) => {
-  const form = shiftForm.value, item = schedule.value?.templates.find((template) => template.id === id);
-  if (form && item) { form.starts = item.starts; form.ends = item.ends; form.breakMinutes = item.breakMinutes; }
-});
-watch(() => [shiftForm.value?.starts, shiftForm.value?.ends], () => {
-  const form = shiftForm.value, item = schedule.value?.templates.find((template) => template.id === form?.templateId);
-  if (form && item && (form.starts !== item.starts || form.ends !== item.ends)) form.templateId = '';
-});
-async function saveShift() {
-  const form = shiftForm.value;
-  if (!form) return;
-  busy.value = true;
+// A day cell opens that person's logins for the day: the schedule it was measured against, the clock-ins and breaks,
+// and the day's figures. Times show in the workspace's HR time zone (web/attendance-format.ts).
+const dayView = ref<DayView>();
+const dayLoading = ref(false);
+let dayController = new AbortController();
+async function openDay(person: Person, day: string) {
+  dayController.abort(); dayController = new AbortController();
+  const signal = dayController.signal;
+  dayView.value = { person, day, timezone: '', record: null };
+  dayLoading.value = true;
   try {
-    await api(`${base.value}/hr-shifts`, 'POST', form.kind === 'shift' && form.templateId
-      ? { userId: form.userId, day: form.day, kind: form.kind, templateId: form.templateId }
-      : { userId: form.userId, day: form.day, starts: form.starts, ends: form.ends, kind: form.kind, ...(form.kind === 'shift' ? { breakMinutes: Number(form.breakMinutes) } : {}) });
-    toast.success(`Added a ${kindLabels[form.kind]!.toLowerCase()} for ${form.name}.`);
-    shiftForm.value = undefined;
-    await load();
-  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
+    const result = await api<{ timezone: string; days: LoginDay[] }>(`${base.value}/dtr/${person.id}/${day}~${day}`, 'GET', {}, signal);
+    if (dayView.value?.person.id === person.id && dayView.value.day === day) dayView.value = { person, day, timezone: result.timezone, record: result.days[0] ?? null };
+  } catch (reason) {
+    if (signal.aborted) return;
+    toast.error(describe(reason));
+    dayView.value = undefined;
+  } finally { if (!signal.aborted) dayLoading.value = false; }
 }
-async function removeShift(shift: Shift) {
-  busy.value = true;
-  try { await api(`${base.value}/hr-shifts/${shift.id}`, 'DELETE'); toast.success('Removed from the schedule.'); await load(); }
-  catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
-}
-// Roster: one template for several people over a date range, on chosen weekdays. Clashes are skipped, not replaced.
-type RosterForm = { templateId: string; userIds: string[]; from: string; to: string; weekdays: number[] };
-const rosterForm = ref<RosterForm>();
-const weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-function openRoster() {
-  const days = schedule.value?.days ?? [];
-  rosterForm.value = { templateId: schedule.value?.templates[0]?.id ?? '', userIds: rows.value.map((person) => person.id),
-    from: days[0] ?? today(), to: days[6] ?? today(), weekdays: [0, 1, 2, 3, 4] };
-}
-async function saveRoster() {
-  const form = rosterForm.value;
-  if (!form) return;
-  busy.value = true;
-  try {
-    const result = await api<{ added: number; skipped: number }>(`${base.value}/hr-shifts/roster`, 'POST',
-      { templateId: form.templateId, userIds: form.userIds, from: form.from, to: form.to, weekdays: [...form.weekdays].sort() });
-    toast.success(`Added ${result.added} ${result.added === 1 ? 'shift' : 'shifts'}${result.skipped ? `, skipped ${result.skipped} that clashed with existing blocks` : ''}.`);
-    rosterForm.value = undefined;
-    await load();
-  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
-}
-watch(() => !!(editing.value || teamForm.value || shiftForm.value || rosterForm.value), (open) => emit('drawer', open));
+function closeDay() { dayController.abort(); dayView.value = undefined; dayLoading.value = false; }
+const entryKind = (entry: LoginEntry) => entry.kind === 'break' ? 'Break' : 'Work';
+const entrySource: Record<string, string> = { clock: 'Time clock', hr: 'Entered by HR', correction: 'Corrected' };
+const entryLength = (entry: LoginEntry) => entry.endedAt ? duration(Math.round((Date.parse(entry.endedAt) - Date.parse(entry.startedAt)) / 60_000)) : 'Open';
+const shiftSource = (source?: string) => source === 'template' ? 'From template' : source === 'override' ? 'Day override' : source === 'leave' ? 'Approved leave' : source === 'schedule' ? 'Placed on the schedule' : '';
+watch(() => !!(editing.value || teamForm.value || dayView.value), (open) => emit('drawer', open));
 </script>
 
 <template>
@@ -250,10 +225,10 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value || rosterForm.
   <!-- Weekly schedule -->
   <template v-else-if="page === 'schedule'">
     <div class="page-head">
-      <div><h1>Schedule</h1><p class="subtitle">{{ weekLabel || 'Weekly shifts' }}{{ schedule?.canManage ? ' · select a day to add a shift' : '' }}</p></div>
+      <div><h1>Schedule</h1><p class="subtitle">{{ weekLabel || 'Weekly shifts' }}{{ schedule?.people.some((person) => person.logins) ? ' · select a day to see that person’s logins' : '' }}</p></div>
       <div class="actions">
         <UiSelect v-model="teamFilter" label="Filter by team" :options="teamOptions" />
-        <button v-if="schedule?.canManage && schedule.templates.length" class="ghost" type="button" @click="openRoster">Assign roster</button>
+        <a v-if="schedule?.canManage" class="ghost button-link" :href="pageUrl('schedule-templates')" @click.prevent="emit('navigate', pageUrl('schedule-templates'))"><Icon name="schedule-templates" />Change schedules</a>
         <button class="ghost" type="button" aria-label="Previous week" @click="shiftWeek(-7)"><Icon name="back" /></button>
         <button class="ghost" type="button" @click="shiftWeek(0)">This week</button>
         <button class="ghost" type="button" aria-label="Next week" @click="shiftWeek(7)"><Icon name="arrow" /></button>
@@ -265,13 +240,15 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value || rosterForm.
       <thead><tr><th scope="col">Person</th><th v-for="day in schedule.days" :key="day" scope="col" :class="{ today: day === today() }">{{ dayLabel(day) }}</th><th scope="col" class="numeric">Hours</th></tr></thead>
       <tbody><tr v-for="person in rows" :key="person.id">
         <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ person.name.slice(0, 1) }}</span><span><strong>{{ person.name }}</strong><span class="meta"><span>{{ person.teams.map((team) => team.name).join(', ') || roleLabel(person.role) }}</span></span></span></span></td>
-        <td v-for="day in schedule.days" :key="day" class="shift-cell" :data-label="dayLabel(day)">
-          <span v-for="shift in person.shifts.filter((item) => item.day === day)" :key="shift.id" class="shift-kind" :class="['kind-' + shift.kind, { 'from-template': shift.source && shift.source !== 'schedule' }]"
-            :data-tip="shift.source === 'template' ? 'From template ' + shift.templateCode : shift.source === 'override' ? 'Day override' : undefined">
-            <span class="mono">{{ shift.kind === 'leave' ? 'Leave' : shift.starts + '–' + shift.ends }}</span><template v-if="shift.ends <= shift.starts && shift.kind !== 'leave'"><sup class="next-day" aria-hidden="true">+1</sup><span class="sr-only"> (ends the next day)</span></template><span v-if="shift.kind === 'training'" class="sr-only"> training</span>
-            <button v-if="schedule.canManage && (!shift.source || shift.source === 'schedule')" type="button" class="chip-remove" :aria-label="'Remove ' + kindLabels[shift.kind] + ' for ' + person.name + ' on ' + dayLabel(day)" :disabled="busy" @click="removeShift(shift)"><Icon name="close" /></button>
-          </span>
-          <button v-if="schedule.canManage" type="button" class="add-shift" :aria-label="'Add a shift for ' + person.name + ' on ' + dayLabel(day)" @click="openShift(person, day)"><Icon name="plus" /></button>
+        <td v-for="day in schedule.days" :key="day" class="shift-cell" :class="{ 'is-viewing': dayView?.person.id === person.id && dayView.day === day }" :data-label="dayLabel(day)">
+          <component :is="person.logins ? 'button' : 'div'" :type="person.logins ? 'button' : undefined" class="shift-day"
+            :aria-label="person.logins ? 'Logins for ' + person.name + ' on ' + dayLabel(day) : undefined" @click="person.logins && openDay(person, day)">
+            <span v-for="shift in person.shifts.filter((item) => item.day === day)" :key="shift.id" class="shift-kind" :class="['kind-' + shift.kind, { 'from-template': shift.source && shift.source !== 'schedule' }]"
+              :data-tip="shift.source === 'template' ? 'From template ' + shift.templateCode : shift.source === 'override' ? 'Day override' : undefined">
+              <span class="mono">{{ shift.kind === 'leave' ? 'Leave' : shift.starts + '–' + shift.ends }}</span><template v-if="shift.ends <= shift.starts && shift.kind !== 'leave'"><sup class="next-day" aria-hidden="true">+1</sup><span class="sr-only"> (ends the next day)</span></template><span v-if="shift.kind === 'training'" class="sr-only"> training</span>
+            </span>
+            <span v-if="!person.shifts.some((item) => item.day === day)" class="shift-off">Off</span>
+          </component>
         </td>
         <td class="numeric mono">{{ hours(person.shifts) }}</td>
       </tr></tbody>
@@ -323,37 +300,48 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value || rosterForm.
           <template #footer><span class="foot-spacer"></span><button class="primary" type="submit" form="hr-team" :disabled="busy">Save team</button></template>
         </QuickView>
       </div>
-      <div v-else-if="shiftForm" class="panel-layer">
-        <QuickView :title="'Add to ' + shiftForm.name + '’s schedule'" @close="shiftForm = undefined">
-          <template #eyebrow>Schedule · {{ weekLabel }}</template>
-          <form id="hr-shift" class="side-form" @submit.prevent="saveShift">
-            <label>Day<UiSelect v-model="shiftForm.day" label="Day" :options="dayOptions" /></label>
-            <label>Type<UiSelect v-model="shiftForm.kind" label="Type" :options="option(kindLabels)" /></label>
-            <label v-if="shiftForm.kind === 'shift' && templateOptions.length">Template<UiSelect v-model="shiftForm.templateId" label="Template" :options="[{ value: '', label: 'Custom times' }, ...templateOptions]" /></label>
-            <div class="pair pair-even"><label>Starts<input v-model="shiftForm.starts" type="time" required></label><label>Ends<input v-model="shiftForm.ends" type="time" required></label></div>
-            <label v-if="shiftForm.kind === 'shift'">Unpaid break (minutes)<input v-model.number="shiftForm.breakMinutes" type="number" min="0" max="180" step="5" :disabled="!!shiftForm.templateId"></label>
-            <p class="hint">An end at or before the start runs past midnight, as night shifts do.</p>
-          </form>
-          <template #footer><span class="foot-spacer"></span><button class="primary" type="submit" form="hr-shift" :disabled="busy">Add</button></template>
-        </QuickView>
-      </div>
-      <div v-else-if="rosterForm" class="panel-layer">
-        <QuickView title="Assign roster" @close="rosterForm = undefined">
-          <form id="hr-roster" class="side-form" @submit.prevent="saveRoster">
-            <label>Template<UiSelect v-model="rosterForm.templateId" label="Template" :options="templateOptions" /></label>
-            <div class="pair pair-even"><label>From<input v-model="rosterForm.from" type="date" required></label><label>To<input v-model="rosterForm.to" type="date" :min="rosterForm.from" required></label></div>
-            <fieldset class="weekday-picks">
-              <legend>Days</legend>
-              <label v-for="(name, index) in weekdayNames" :key="name" class="check"><input v-model="rosterForm.weekdays" type="checkbox" :value="index"> {{ name }}</label>
-            </fieldset>
-            <fieldset class="check-list">
-              <legend>People · {{ rosterForm.userIds.length }} selected</legend>
-              <label v-for="person in schedule?.people ?? []" :key="person.id" class="check"><input v-model="rosterForm.userIds" type="checkbox" :value="person.id">
-                <span>{{ person.name }}</span><span class="muted">{{ person.teams.map((team) => team.name).join(', ') || roleLabel(person.role) }}</span></label>
-            </fieldset>
-            <p class="hint">Up to 63 days at a time. Days where someone already has an overlapping block are skipped.</p>
-          </form>
-          <template #footer><span class="foot-spacer"></span><button class="primary" type="submit" form="hr-roster" :disabled="busy || !rosterForm.userIds.length || !rosterForm.weekdays.length || !rosterForm.templateId">Assign</button></template>
+      <div v-else-if="dayView" class="panel-layer">
+        <QuickView :title="dayView.person.name" @close="closeDay">
+          <template #eyebrow>Logins · {{ longDay(dayView.day, true) }}</template>
+          <div v-if="dayLoading" class="skeleton side-pad" role="status"><span class="sr-only">Loading logins…</span><i></i><i></i><i></i></div>
+          <template v-else-if="dayView.record">
+            <dl class="side-facts">
+              <div class="wide"><dt>Status</dt><dd><span class="status" :class="dayStatusClass[dayView.record.status]">{{ dayStatusLabels[dayView.record.status] ?? dayView.record.status }}</span></dd></div>
+              <div><dt>First in</dt><dd class="mono">{{ clockTime(dayView.record.firstIn, dayView.timezone) }}</dd></div>
+              <div><dt>Last out</dt><dd class="mono">{{ dayView.record.entries.some((entry) => entry.kind === 'work' && !entry.endedAt) ? 'Still in' : clockTime(dayView.record.lastOut, dayView.timezone) }}</dd></div>
+              <div><dt>Worked</dt><dd class="mono">{{ duration(dayView.record.workedMinutes) }}</dd></div>
+              <div><dt>Break</dt><dd class="mono">{{ duration(dayView.record.breakMinutes) }}</dd></div>
+              <div><dt>Late</dt><dd class="mono">{{ duration(dayView.record.lateMinutes) }}</dd></div>
+              <div><dt>Undertime</dt><dd class="mono">{{ duration(dayView.record.undertimeMinutes) }}</dd></div>
+              <div><dt>Overtime</dt><dd class="mono">{{ duration(dayView.record.otMinutes) }}<span v-if="dayView.record.otPendingMinutes" class="meta">{{ duration(dayView.record.otPendingMinutes) }} waiting</span></dd></div>
+              <div><dt>Night differential</dt><dd class="mono">{{ duration(dayView.record.ndMinutes + dayView.record.ndOtMinutes) }}</dd></div>
+            </dl>
+            <section class="side-section" aria-labelledby="day-schedule">
+              <h3 id="day-schedule">Schedule</h3>
+              <ul v-if="dayView.record.shifts.length" class="side-list">
+                <li v-for="shift in dayView.record.shifts" :key="shift.id"><span class="mono">{{ shift.label }}</span><span class="muted">{{ shiftSource(shift.source) }}{{ shift.kind === 'shift' && shift.breakMinutes ? ' · ' + shift.breakMinutes + ' min break' : '' }}</span></li>
+              </ul>
+              <p v-else class="empty">Rest day: nothing scheduled.</p>
+            </section>
+            <section class="side-section" aria-labelledby="day-logins">
+              <h3 id="day-logins">Logins <span class="muted">{{ dayView.record.entries.length }}</span></h3>
+              <table v-if="dayView.record.entries.length" class="side-table">
+                <thead><tr><th scope="col">Type</th><th scope="col">In</th><th scope="col">Out</th><th scope="col" class="numeric">Length</th></tr></thead>
+                <tbody><tr v-for="entry in dayView.record.entries" :key="entry.id">
+                  <td>{{ entryKind(entry) }}<span class="meta">{{ entrySource[entry.source] ?? entry.source }}</span></td>
+                  <td class="mono">{{ clockTime(entry.startedAt, dayView.timezone) }}</td>
+                  <td class="mono">{{ entry.endedAt ? clockTime(entry.endedAt, dayView.timezone) : '–' }}</td>
+                  <td class="numeric mono">{{ entryLength(entry) }}</td>
+                </tr></tbody>
+              </table>
+              <p v-else class="empty">{{ dayView.record.status === 'upcoming' ? 'This day has not started yet.' : 'No logins this day.' }}</p>
+              <p v-if="dayView.timezone" class="hint">Times in {{ dayView.timezone }}.</p>
+            </section>
+          </template>
+          <template #footer>
+            <a v-if="dayView.person.slug" class="text-action" :href="pageUrl('directory', dayView.person.slug)" @click.prevent="emit('navigate', pageUrl('directory', dayView.person.slug!)); closeDay()">Open profile</a>
+            <span class="foot-spacer"></span>
+          </template>
         </QuickView>
       </div>
     </Transition>

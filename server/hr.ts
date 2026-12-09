@@ -2,6 +2,7 @@
 // Every call checks the role on the server: 'hr' reads, 'hr_manage' changes (server/policy.ts).
 import { audit, enterControl, enterTenant, reject, type Actor, type Client } from './db.ts';
 import { context, uuid } from './policy.ts';
+import { members as attendanceMembers, visible as attendanceVisible } from './attendance.ts';
 
 export const onboardingSteps = [
   { key: 'contract', label: 'Agreement signed' },
@@ -265,6 +266,11 @@ export async function schedule(db: Client, tenant: string, actor: Actor, start: 
   if (!isDate(start)) return reject(400, 'invalid_date');
   const monday = weekStart(start);
   const members = (await roster(db, tenant)).filter((member) => member.active);
+  // Whose logins a day cell may open (GET dtr/:user, server/attendance.ts): the same people the attendance pages show,
+  // so a manager's cell for someone outside their reports is not a link that ends in 404. Read before enterTenant,
+  // because names and reporting lines are control-role data.
+  const readable = new Set(workspace.permissions.includes('attendance')
+    ? attendanceVisible(workspace, actor.id, await attendanceMembers(db, tenant)).map((member) => member.id) : [actor.id]);
   await enterTenant(db, tenant);
   const [files, teams] = [await records(db, tenant), await teamRows(db, tenant)];
   // Every block of the week: placed ones (removable), and days from assigned templates and day overrides, which
@@ -284,7 +290,7 @@ export async function schedule(db: Client, tenant: string, actor: Actor, start: 
     people: members.filter((member) => files.get(member.id)?.status !== 'offboarded').map((member) => {
       const person = employee(member, files.get(member.id), teams);
       return { id: person.id, slug: person.slug, name: person.name, role: person.role, teams: person.teams,
-        shifts: rows.filter((shift) => shift.userId === member.id) };
+        logins: readable.has(member.id), shifts: rows.filter((shift) => shift.userId === member.id) };
     })
   };
 }
