@@ -265,17 +265,69 @@ test('Attendance: clock, DTR, approvals, overnight shifts, rosters and pay perio
   assert.equal((await call(T + '/hr-rules', manager, 'PUT', { graceMinutes: 10 })).status, 403);
   assert.equal((await call(T + '/hr-rules', hr, 'PUT', { graceMinutes: 10 })).data.rules.graceMinutes, 10);
   assert.equal((await call(T + '/hr-rules', hr, 'PUT', { graceMinutes: rules.rules.graceMinutes })).status, 200);
-  assert.equal((await call(T + '/hr-templates', hr, 'POST', { name: 'night', starts: '22:00', ends: '07:00' })).status, 409);
-  const swing = await call(T + '/hr-templates', hr, 'POST', { name: 'Swing', starts: '16:00', ends: '01:00', breakMinutes: 30 });
+  assert.equal((await call(T + '/hr-templates', hr)).status, 404);
+  assert.equal((await call(T + '/schedule-templates', hr, 'POST', { name: 'night', deptCode: 'OPS', starts: '22:00', ends: '07:00' })).status, 409);
+  const swing = await call(T + '/schedule-templates', hr, 'POST', { name: 'Swing', deptCode: 'ops', variant: 2, starts: '16:00', ends: '01:00', breakMinutes: 30, weekdays: [1, 2, 3] });
   assert.equal(swing.status, 200, JSON.stringify(swing.data));
+  // The code: sequence, department, start, end, next-day flag, variant.
+  assert.match(swing.data.code, /^\d{3}-OPS160001001-02$/);
+  assert.equal(swing.data.slug, swing.data.code.toLowerCase());
   // A roster: the swing template for Ana on two weekdays, three weeks out; again, every day clashes and is skipped.
   const rosterWeek = plus((await call(T + '/hr-shifts/' + today, hr)).data.week, 21);
   const roster = { userIds: [ana], templateId: swing.data.id, from: rosterWeek, to: plus(rosterWeek, 6), weekdays: [0, 1] };
   assert.deepEqual((await call(T + '/hr-shifts/roster', hr, 'POST', roster)).data, { added: 2, skipped: 0 });
   assert.deepEqual((await call(T + '/hr-shifts/roster', hr, 'POST', roster)).data, { added: 0, skipped: 2 });
   assert.equal((await call(T + '/hr-shifts/roster', manager, 'POST', roster)).status, 403);
-  assert.equal((await call(T + '/hr-templates/' + swing.data.id, hr, 'PATCH', { active: false })).status, 200);
+  assert.equal((await call(T + '/schedule-templates/' + swing.data.id, hr, 'PATCH', { active: false })).status, 200);
   assert.equal((await call(T + '/hr-shifts/roster', hr, 'POST', roster)).status, 404);
+  assert.equal((await call(T + '/schedule-templates/' + swing.data.id, hr, 'PATCH', { active: true })).status, 200);
+
+  // Schedule templates: HR assigns them from a date; a day override changes one day; the profile shows who works it.
+  assert.equal((await call(T + '/schedule-templates', agent)).status, 403);
+  assert.equal((await call(T + '/schedule-templates', manager)).data.canManage, false);
+  assert.equal((await call(T + '/schedule-templates', manager, 'POST', { name: 'Nope', deptCode: 'OPS', starts: '09:00', ends: '18:00' })).status, 403);
+  for (const bad of [{ deptCode: 'x' }, { variant: 100 }, { weekdays: [] }, { weekdays: [8] }, { graceMinutes: 121 }, { absentAfterMinutes: 10 }, { breakMinutes: 600 }]) {
+    assert.equal((await call(T + '/schedule-templates', hr, 'POST', { name: 'Bad', deptCode: 'OPS', starts: '09:00', ends: '18:00', ...bad })).status, 400, JSON.stringify(bad));
+  }
+  const onDay = (await call(T + '/schedule-templates', hr)).data.today as string;
+  const desk = await call(T + '/schedule-templates', hr, 'POST', { name: 'Desk all week', deptCode: 'QA', starts: '00:00', ends: '23:59', breakMinutes: 0,
+    weekdays: [1, 2, 3, 4, 5, 6, 7], graceMinutes: 0, absentAfterMinutes: 1440 });
+  assert.equal(desk.status, 200, JSON.stringify(desk.data));
+  const finn = id('ns-finance');
+  assert.equal((await call(T + '/schedule-assignments', manager, 'POST', { templateId: desk.data.id, userIds: [finn], startsOn: onDay })).status, 403);
+  assert.equal((await call(T + '/schedule-assignments', hr, 'POST', { templateId: desk.data.id, userIds: [], startsOn: onDay })).status, 400);
+  assert.deepEqual((await call(T + '/schedule-assignments', hr, 'POST', { templateId: desk.data.id, userIds: [finn], startsOn: onDay })).data.assigned, 1);
+  let profile = (await call(T + '/schedule-templates/' + desk.data.slug, hr)).data;
+  assert.equal(profile.template.code, desk.data.code);
+  assert.ok(profile.assigned.some((person: { id: string }) => person.id === finn));
+  assert.ok(profile.updates.some((item: { summary: string }) => item.summary.startsWith('Assigned to')));
+  // An old link by sequence number still finds it.
+  assert.equal((await call(T + '/schedule-templates/' + desk.data.code.slice(0, 3) + '-old', hr)).data.template.id, desk.data.id);
+  // A template that starts at midnight with no grace: with nothing clocked today Finn is late (absent late at night).
+  const finnNow = (await call(T + '/time-clock/now', finance)).data;
+  assert.equal(finnNow.shift?.template?.code, desk.data.code, JSON.stringify(finnNow));
+  if (!finnNow.workedMinutes) assert.ok(['late', 'absent'].includes(finnNow.state), JSON.stringify(finnNow));
+  // In use, so it cannot be made inactive.
+  assert.equal((await call(T + '/schedule-templates/' + desk.data.id, hr, 'PATCH', { active: false })).status, 409);
+  // A rest-day override for today takes the template off Finn's day.
+  const restOverride = await call(T + '/schedule-overrides', hr, 'PUT', { userId: finn, day: onDay, kind: 'rest', reason: 'Swapped day' });
+  assert.equal(restOverride.status, 200, JSON.stringify(restOverride.data));
+  assert.equal((await call(T + '/time-clock/now', finance)).data.state, 'off');
+  assert.equal((await call(T + '/schedule-overrides', hr, 'PUT', { userId: finn, day: onDay, kind: 'custom', starts: '09:00', ends: '09:00' })).status, 400);
+  assert.equal((await call(T + '/schedule-overrides/' + restOverride.data.id, hr, 'DELETE')).status, 200);
+  // An upcoming assignment can be withdrawn; one that started cannot.
+  const laterDay = plus(onDay, 7);
+  assert.equal((await call(T + '/schedule-assignments', hr, 'POST', { templateId: null, userIds: [finn], startsOn: laterDay })).status, 200);
+  const list = (await call(T + '/schedule-templates', hr)).data;
+  const upcoming = list.assignments.find((item: { startsOn: string; subject: { id: string } }) => item.startsOn === laterDay && item.subject.id === finn);
+  const started = list.assignments.find((item: { startsOn: string; subject: { id: string } }) => item.startsOn === onDay && item.subject.id === finn);
+  assert.equal((await call(T + '/schedule-assignments/' + started.id, hr, 'DELETE')).status, 409);
+  assert.equal((await call(T + '/schedule-assignments/' + upcoming.id, hr, 'DELETE')).status, 200);
+  // Finn goes back to no template from today, so the rest of the checks see the seeded schedule.
+  assert.equal((await call(T + '/schedule-assignments', hr, 'POST', { templateId: null, userIds: [finn], startsOn: onDay })).status, 200);
+  profile = (await call(T + '/schedule-templates/' + desk.data.slug, hr)).data;
+  assert.ok(!profile.assigned.some((person: { id: string }) => person.id === finn));
+  assert.equal((await call(T + '/schedule-templates/' + desk.data.id, hr, 'PATCH', { active: false })).status, 200);
 
   // Pay periods: HR and Finance read them; only HR locks, reopens and sets rates.
   assert.equal((await call(T + '/pay-periods', agent)).status, 403);

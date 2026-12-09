@@ -37,6 +37,9 @@ import SystemLogs from './SystemLogs.vue';
 import ApprovalsInbox from './ApprovalsInbox.vue';
 import ApprovalSettings from './ApprovalSettings.vue';
 import ApprovalProfile from './ApprovalProfile.vue';
+import ScheduleTemplates from './ScheduleTemplates.vue';
+import MyTimeChip from './MyTimeChip.vue';
+import ScheduleTemplateProfile from './ScheduleTemplateProfile.vue';
 import ApprovalRequest from './ApprovalRequest.vue';
 import { approvalState, followApprovals, refreshApprovals } from './approvals';
 import BrandLogo from './BrandLogo.vue';
@@ -185,7 +188,7 @@ const bootstrapId = ref('');
 // The overview module opens no page of its own any more: it is the base workspace permission behind the Command
 // Center, whose live figures (and Analytics) replaced the old Overview page. /overview redirects (retiredPage below).
 const moduleSections: Record<string, string[]> = { overview: [], crm: ['contacts', 'companies', 'prospecting', 'leads'], calls: ['calls', 'call-records'] };
-const sectionOrder = ['command', 'agents', 'messages', 'time-clock', 'conversations', 'analytics', 'exports', 'contacts', 'companies', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'attendance', 'pay-periods', 'hr-rules', 'members', 'approvals', 'general', 'integrations', 'approval-rules', 'approval-profiles', 'system-logs'];
+const sectionOrder = ['command', 'agents', 'messages', 'time-clock', 'conversations', 'analytics', 'exports', 'contacts', 'companies', 'prospecting', 'leads', 'campaigns', 'calls', 'call-records', 'quality', 'performance', 'points', 'quotes', 'rules', 'directory', 'teams', 'schedule', 'schedule-templates', 'attendance', 'pay-periods', 'hr-rules', 'members', 'approvals', 'general', 'integrations', 'approval-rules', 'approval-profiles', 'system-logs'];
 // The Command Center is every workspace's landing page; it needs only the overview permission.
 // Whole days left in a self-serve trial, counting today; null for a workspace that is not on a trial.
 const trialDays = computed(() => current.value?.trialEndsAt
@@ -200,7 +203,7 @@ const sections = computed(() => [
   ...(current.value?.permissions.includes('finance') ? ['points', 'quotes', 'rules'] : []),
   ...(current.value?.permissions.includes('members') ? ['members'] : []),
   // HR basics (web/Hr.vue): the directory, team signing and the weekly schedule.
-  ...(current.value?.permissions.includes('hr') ? hrSections : []),
+  ...(current.value?.permissions.includes('hr') ? [...hrSections, 'schedule-templates'] : []),
   // Attendance (web/Attendance.vue, web/Payroll.vue, docs/28): everyone's own clock, the floor for leads and HR,
   // pay periods for payroll, and the labor rules for HR.
   ...(current.value?.permissions.includes('timeclock') ? ['time-clock'] : []),
@@ -252,7 +255,7 @@ function readPage(match: RegExpExecArray | null) {
   if (section.value === 'integrations') integrationTab.value = isIntegrationTab(part) ? part : 'assistant';
   return !part || !!itemId.value || (section.value === 'integrations' && isIntegrationTab(part));
 }
-const detailSections = ['directory', 'pay-periods', 'campaigns', 'contacts', 'companies', 'leads', 'members', 'messages', 'agents', 'quotes', 'approvals', 'approval-profiles', 'approval-rules'];
+const detailSections = ['directory', 'pay-periods', 'schedule-templates', 'campaigns', 'contacts', 'companies', 'leads', 'members', 'messages', 'agents', 'quotes', 'approvals', 'approval-profiles', 'approval-rules'];
 const profile = computed(() => !!itemId.value && ['contacts', 'companies', 'leads', 'members', 'agents', 'approval-profiles', 'approvals'].includes(section.value));
 const crumb = ref('');
 const settingsDrawer = ref(false);
@@ -779,7 +782,7 @@ const quickQueue = computed(() => {
 });
 const quickEvaluation = computed(() => quick.value?.kind === 'evaluation' ? evaluations.value.find((item) => item.id === quick.value!.id) : undefined);
 const quickAgent = computed(() => quick.value?.kind === 'agent' ? team.value.find((item) => item.id === quick.value!.id) : undefined);
-const pageUrl = (part: string, slug: string) => '/workspaces/' + current.value?.id + '/' + part + '/' + slug;
+const pageUrl = (part: string, slug = '') => '/workspaces/' + current.value?.id + '/' + part + (slug ? '/' + slug : '');
 async function bargeCall(call: { id: string; agent: string | null }, join: boolean) {
   const controller = pending.value;
   await run(async () => {
@@ -1218,7 +1221,7 @@ const lockedModules = computed(() => modulesInCatalog.filter((item) => current.v
 // overview is a plan module, not a page: it is the base access that opens the Command Center.
 const sectionLabels: Record<string, string> = { overview: 'Command Center', command: 'Command Center', agents: 'Assistants', calls: 'Call dashboard', 'call-records': 'Call records', performance: 'Team performance', crm: 'CRM',
   points: 'Agent points', quotes: 'Incentive quotes', rules: 'Point rules', 'system-logs': 'System Logs', 'approval-rules': 'Approvals', 'approval-profiles': 'Approval profile',
-  'time-clock': 'My time', 'pay-periods': 'Pay periods', 'hr-rules': 'HR rules',
+  'time-clock': 'My time', 'pay-periods': 'Pay periods', 'hr-rules': 'HR rules', 'schedule-templates': 'Schedule templates',
   'campaigns/inbound': 'Inbound', 'campaigns/outbound': 'Outbound' };
 const label = (value: string) => sectionLabels[value] ?? title(value);
 const moduleNames: Record<string, string> = { calls: 'Call dashboard', crm: 'CRM', performance: 'Team performance', exports: 'Reports' };
@@ -1454,7 +1457,7 @@ const navGroups = [
   { key: 'campaigns', label: 'Campaigns', icon: 'campaigns', items: ['campaigns/inbound', 'campaigns/outbound'] },
   { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'call-records', 'quality', 'performance'] },
   { key: 'finance', label: 'Finance', icon: 'finance', items: ['points', 'quotes', 'rules'] },
-  { key: 'hr', label: 'HR', icon: 'hr', items: [...hrSections, 'attendance', 'pay-periods', 'hr-rules'] },
+  { key: 'hr', label: 'HR', icon: 'hr', items: [...hrSections, 'schedule-templates', 'attendance', 'pay-periods', 'hr-rules'] },
   { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations', 'approval-rules', 'system-logs'] }
 ];
 const navSection = (item: string) => item.split('/')[0]!;
@@ -1725,8 +1728,8 @@ onBeforeUnmount(() => {
         </template>
         <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="campaignView"><span aria-hidden="true">/</span><span>{{ label('campaigns/' + campaignView) }}</span></template><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
-        <CommandSearch :key="'search-' + current.id" :tenant="current.id" :sections="sections" :pages="searchPages" :url="pageUrl" @navigate="navigate" />
-        <div class="head-actions"><button type="button" class="head-assistant" :aria-expanded="section === 'command' ? undefined : showDock && assistant.dock === 'open'" data-tip="Ask about anything, or about this page" @click="summonAssistant"><Icon name="ai" /><span>Assistant</span></button><p v-if="trialDays !== null" class="role-chip trial-chip" :title="'Trial ends ' + new Date(current.trialEndsAt!).toLocaleDateString()">Trial · {{ trialDays === 1 ? '1 day' : trialDays + ' days' }} left</p><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
+        <!-- One plain row of icon actions (docs/UI-STANDARDS.md, "Top bar"): search, My time, Assistant, dialer, chats, notifications, theme. -->
+        <div class="head-actions"><p v-if="trialDays !== null" class="role-chip trial-chip" :title="'Trial ends ' + new Date(current.trialEndsAt!).toLocaleDateString()">Trial · {{ trialDays === 1 ? '1 day' : trialDays + ' days' }} left</p><CommandSearch :key="'search-' + current.id" :tenant="current.id" :sections="sections" :pages="searchPages" :url="pageUrl" @navigate="navigate" /><MyTimeChip v-if="sections.includes('time-clock')" :key="'my-time-' + current.id" :tenant="current.id" :page-url="pageUrl('time-clock')" @navigate="navigate" /><button type="button" class="ghost icon-button head-assistant" aria-label="Assistant" :aria-expanded="section === 'command' ? undefined : showDock && assistant.dock === 'open'" data-tip="Assistant: ask about anything, or about this page" @click="summonAssistant"><Icon name="ai" /></button><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /></div>
         </template>
       </header>
 
@@ -1737,7 +1740,7 @@ onBeforeUnmount(() => {
           :mode-label="modeLabels[detail.campaign.direction][detail.campaign.agentMode] + (detail.campaign.aiAgent ? ` · ${detail.campaign.aiAgent}` : '')"
           :dirty="dirty" :back-url="campaignListUrl(detail.campaign.direction)" @navigate="navigate" @drawer="(open) => settingsDrawer = open" @team="openCampaignTab('team')"
           :status-busy="campaignStatusBusy" @status="onDetailStatus" />
-        <div v-else-if="!profile && section !== 'command' && section !== 'companies' && !hrSections.includes(section) && !attendanceSections.includes(section) && !payrollSections.includes(section)" class="page-head">
+        <div v-else-if="!profile && section !== 'command' && section !== 'companies' && section !== 'schedule-templates' && !hrSections.includes(section) && !attendanceSections.includes(section) && !payrollSections.includes(section)" class="page-head">
           <div>
             <p v-if="detail" class="back"><a :href="campaignListUrl(detail.campaign.direction)" @click.prevent="navigate(campaignListUrl(detail!.campaign.direction))">← {{ label('campaigns/' + detail.campaign.direction) }} campaigns</a></p>
             <h1>{{ detail ? detail.campaign.name : campaignView ? label('campaigns/' + campaignView) + ' campaigns' : label(section) }}</h1>
@@ -1790,6 +1793,8 @@ onBeforeUnmount(() => {
 
         <Hr v-else-if="hrSections.includes(section)" :tenant="current.id" :page="section as 'directory' | 'teams' | 'schedule'" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
         <Attendance v-else-if="attendanceSections.includes(section)" :tenant="current.id" :page="section as 'time-clock' | 'attendance'" @drawer="(open) => settingsDrawer = open" @navigate="navigate" />
+        <ScheduleTemplateProfile v-else-if="section === 'schedule-templates' && itemId" :key="'schedule-template-' + itemId" :tenant="current.id" :slug="itemId" :url="pageUrl" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
+        <ScheduleTemplates v-else-if="section === 'schedule-templates'" :key="'schedule-templates-' + current.id" :tenant="current.id" :url="pageUrl" @navigate="navigate" @drawer="(open) => settingsDrawer = open" />
         <Payroll v-else-if="payrollSections.includes(section)" :tenant="current.id" :page="section as 'pay-periods' | 'hr-rules'" :slug="itemId" @navigate="navigate" @title="(name) => crumb = name" @drawer="(open) => settingsDrawer = open" />
         <Messages v-else-if="section === 'messages'" :tenant="current.id" :slug="itemId" @navigate="navigate" />
         <CommandCenter v-else-if="section === 'command' && !error" :workspace="current" :first-name="person?.firstName || person?.name || ''" :sections="sections" @navigate="navigate" />

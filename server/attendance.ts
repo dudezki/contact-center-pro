@@ -38,10 +38,10 @@ const earlyWindowHours = 4;
 const leaveDayMinutes = 480;
 
 type Workspace = Awaited<ReturnType<typeof context>>;
-type Member = { id: string; name: string; slug: string | null; role: string; active: boolean; reportsTo: string | null };
+export type Member = { id: string; name: string; slug: string | null; role: string; active: boolean; reportsTo: string | null };
 
 // Members with names and reporting lines, read as the control role (persons are not visible to the tenant role).
-async function members(db: Client, tenant: string): Promise<Member[]> {
+export async function members(db: Client, tenant: string): Promise<Member[]> {
   const { rows } = await db.query(`SELECT m.user_id AS id, ${displayName()} AS name, m.slug, m.role, m.active, m.reports_to AS "reportsTo"
     FROM dashboard.memberships m JOIN dashboard.users u ON u.id = m.user_id WHERE m.tenant_id = $1 ORDER BY 2`, [tenant]);
   return rows as Member[];
@@ -85,13 +85,15 @@ export async function settings(db: Client, tenant: string): Promise<Settings> {
   // is no longer read.
   return row ? { ...defaultSettings, ...row, otRequiresApproval: true } as Settings : { ...defaultSettings };
 }
-async function localToday(db: Client, timezone: string) {
+export async function localToday(db: Client, timezone: string) {
   const { rows: [row] } = await db.query('SELECT (now() AT TIME ZONE $1)::date::text AS today', [timezone]);
   return row.today as string;
 }
 
 type Entry = { id: string; userId: string; kind: 'work' | 'break'; workDate: string; startedAt: Date; endedAt: Date | null; source: string; shiftId: string | null };
-type ShiftRow = { id: string; userId: string; day: string; kind: string; starts: string; ends: string; breakMinutes: number; start: number; end: number; paid: boolean };
+// id is set only for blocks placed on the weekly schedule; template and override blocks are worked out per day.
+type ShiftRow = { id: string | null; userId: string; day: string; kind: string; starts: string; ends: string; breakMinutes: number; start: number; end: number; paid: boolean;
+  source: 'schedule' | 'template' | 'override'; templateId: string | null; graceMinutes: number | null; absentAfterMinutes: number | null };
 export type Range = { settings: Settings; days: Map<string, DayResult[]>; entries: Entry[]; shifts: ShiftRow[]; overtime: Map<string, { minutes: number; status: string; note: string }> };
 
 // Every day from `from` to `to` for these people, with what they were scheduled and what they clocked. Runs as the
@@ -99,13 +101,17 @@ export type Range = { settings: Settings; days: Map<string, DayResult[]>; entrie
 export async function computeRange(db: Client, tenant: string, from: string, to: string, userIds: string[], rules?: Settings): Promise<Range> {
   const config = rules ?? await settings(db, tenant);
   const tz = config.timezone;
+  // The schedule comes from dashboard.hr_schedule (migration 051): day overrides, blocks on the weekly schedule, and
+  // assigned templates, plus approved leave.
   const { rows: shifts } = await db.query(`SELECT s.id, s.user_id AS "userId", s.day::text AS day, s.kind, s.break_minutes AS "breakMinutes",
-      to_char(s.starts, 'HH24:MI') AS starts, to_char(s.ends, 'HH24:MI') AS ends,
+      to_char(s.starts, 'HH24:MI') AS starts, to_char(s.ends, 'HH24:MI') AS ends, s.source, s.template_id AS "templateId",
+      s.grace_minutes AS "graceMinutes", s.absent_after_minutes AS "absentAfterMinutes",
       extract(epoch FROM (s.day + s.starts) AT TIME ZONE $4)::float8 * 1000 AS start,
       extract(epoch FROM (s.day + s.ends + CASE WHEN s.ends <= s.starts THEN interval '1 day' ELSE interval '0' END) AT TIME ZONE $4)::float8 * 1000 AS "end",
       coalesce(l.paid, true) AS paid
-    FROM dashboard.hr_shifts s LEFT JOIN dashboard.hr_leave_requests l ON (l.tenant_id, l.id) = (s.tenant_id, s.leave_id)
-    WHERE s.tenant_id = $1 AND s.day BETWEEN $2::date AND $3::date AND s.user_id = ANY($5::uuid[]) ORDER BY s.day, s.starts`, [tenant, from, to, tz, userIds]);
+    FROM dashboard.hr_schedule($1, $2::date, $3::date, $5::uuid[]) s
+    LEFT JOIN dashboard.hr_leave_requests l ON (l.tenant_id, l.id) = ($1, s.leave_id)
+    ORDER BY s.day, s.starts`, [tenant, from, to, tz, userIds]);
   const { rows: entries } = await db.query(`SELECT id, user_id AS "userId", kind, work_date::text AS "workDate", started_at AS "startedAt",
       ended_at AS "endedAt", source, shift_id AS "shiftId"
     FROM dashboard.hr_time_entries WHERE tenant_id = $1 AND work_date BETWEEN $2::date AND $3::date AND user_id = ANY($4::uuid[])
@@ -130,7 +136,8 @@ export async function computeRange(db: Client, tenant: string, from: string, to:
       const decision = overtime.get(`${user}:${date}`);
       return evaluateDay({
         date, now, nights: nightSpans,
-        shifts: own.filter((shift) => shift.kind !== 'leave').map((shift) => ({ start: shift.start, end: shift.end, breakMinutes: shift.breakMinutes })),
+        shifts: own.filter((shift) => shift.kind !== 'leave').map((shift) => ({ start: shift.start, end: shift.end, breakMinutes: shift.breakMinutes,
+          graceMinutes: shift.graceMinutes, absentAfterMinutes: shift.absentAfterMinutes })),
         leave: leaves.length ? { minutes: Math.min(leaveDayMinutes, Math.round(leaves.reduce((sum, shift) => sum + shift.end - shift.start, 0) / 60_000)), paid: leaves.every((shift) => shift.paid) } : null,
         work: mine.filter((entry) => entry.kind === 'work').map(span),
         breaks: mine.filter((entry) => entry.kind === 'break').map(span),
@@ -157,7 +164,8 @@ function dtrDays(range: Range, user: string, locked: { starts: string; ends: str
     ...day,
     firstIn: day.firstIn ? new Date(day.firstIn).toISOString() : null,
     lastOut: day.lastOut ? new Date(day.lastOut).toISOString() : null,
-    shifts: range.shifts.filter((shift) => shift.userId === user && shift.day === day.date).map((shift) => ({ id: shift.id, kind: shift.kind, label: shiftLabel(shift), breakMinutes: shift.breakMinutes })),
+    shifts: range.shifts.filter((shift) => shift.userId === user && shift.day === day.date)
+      .map((shift, i) => ({ id: shift.id ?? `${shift.source}-${day.date}-${i}`, kind: shift.kind, label: shiftLabel(shift), breakMinutes: shift.breakMinutes, source: shift.source })),
     entries: range.entries.filter((entry) => entry.userId === user && entry.workDate === day.date)
       .map((entry) => ({ id: entry.id, kind: entry.kind, startedAt: iso(entry.startedAt), endedAt: iso(entry.endedAt), source: entry.source })),
     overtime: range.overtime.get(`${user}:${day.date}`) ?? null,
@@ -171,7 +179,7 @@ async function overtimeWaiting(db: Client, tenant: string, user: string, dates: 
   const waiting = await pendingApprovals(db, tenant, 'hr_overtime', [...keys.keys()]);
   return new Set([...waiting.keys()].map((key) => keys.get(key)!));
 }
-async function lockedPeriods(db: Client, tenant: string) {
+export async function lockedPeriods(db: Client, tenant: string) {
   const { rows } = await db.query('SELECT id, starts::text, ends::text, locked_at AS "lockedAt" FROM dashboard.hr_pay_periods WHERE tenant_id = $1 ORDER BY starts DESC', [tenant]);
   return rows as { id: string; starts: string; ends: string; lockedAt: Date }[];
 }
@@ -244,6 +252,35 @@ export async function timeClock(db: Client, tenant: string, actor: Actor) {
   };
 }
 
+// The header's My time chip (docs/28-attendance-payroll.md, "My time in the top bar"): a small read the page
+// polls and refreshes on attendance events. state is in (clocked in), break, late (no clock-in past the grace
+// period), absent (past the template's "absent after" time) or off (anything else: no shift, not started, done).
+export async function timeClockNow(db: Client, tenant: string, actor: Actor) {
+  await context(db, tenant, actor.id, 'timeclock');
+  await enterTenant(db, tenant);
+  const config = await settings(db, tenant);
+  const today = await localToday(db, config.timezone);
+  const { rows: open } = await db.query(`SELECT kind, started_at AS "startedAt", work_date::text AS "workDate" FROM dashboard.hr_time_entries
+    WHERE tenant_id = $1 AND user_id = $2 AND ended_at IS NULL`, [tenant, actor.id]);
+  const work = open.find((row) => row.kind === 'work'), onBreak = open.find((row) => row.kind === 'break');
+  const date = (work?.workDate as string | undefined) ?? today;
+  const range = await computeRange(db, tenant, date < today ? date : today, today, [actor.id], config);
+  const day = range.days.get(actor.id)!.find((item) => item.date === date)!;
+  const state = onBreak ? 'break' : work ? 'in' : day.status === 'absent' ? 'absent' : day.overdue ? 'late' : 'off';
+  const block = range.shifts.find((shift) => shift.userId === actor.id && shift.day === date && shift.kind !== 'leave');
+  let template: { code: string; name: string } | null = null;
+  if (block?.templateId) {
+    const { rows: [row] } = await db.query('SELECT code, name FROM dashboard.hr_shift_templates WHERE tenant_id = $1 AND id = $2', [tenant, block.templateId]);
+    template = row ? { code: row.code as string, name: row.name as string } : null;
+  }
+  return {
+    state, workDate: date, workedMinutes: day.workedMinutes, breakMinutes: day.breakMinutes,
+    since: iso((onBreak ?? work)?.startedAt ?? null),
+    shift: block ? { label: shiftLabel(block), breakMinutes: block.breakMinutes, starts: block.starts, template } : null,
+    onLeave: day.status === 'leave', graceMinutes: block?.graceMinutes ?? config.graceMinutes
+  };
+}
+
 const presenceFor: Record<string, string> = { in: 'available', break_start: 'break', break_end: 'available', out: 'offline' };
 
 export async function clock(db: Client, tenant: string, actor: Actor, body: Record<string, unknown>, correlation: string) {
@@ -256,9 +293,10 @@ export async function clock(db: Client, tenant: string, actor: Actor, body: Reco
   if (action === 'in') {
     if (work) reject(409, 'already_clocked_in');
     const today = await localToday(db, config.timezone);
-    // The shift this clock-in belongs to: one that is running, or starts within the early window.
-    const { rows: [shift] } = await db.query(`SELECT s.id, s.day::text AS day FROM dashboard.hr_shifts s
-      WHERE s.tenant_id = $1 AND s.user_id = $2 AND s.kind IN ('shift', 'training') AND s.day BETWEEN $3::date - 1 AND $3::date + 1
+    // The shift this clock-in belongs to: one that is running, or starts within the early window. Only blocks placed
+    // on the weekly schedule have a row to link; a template's day is linked by its work date alone.
+    const { rows: [shift] } = await db.query(`SELECT s.id, s.day::text AS day FROM dashboard.hr_schedule($1, $3::date - 1, $3::date + 1, ARRAY[$2::uuid]) s
+      WHERE s.kind IN ('shift', 'training')
         AND now() >= (s.day + s.starts) AT TIME ZONE $4 - make_interval(hours => $5)
         AND now() < (s.day + s.ends + CASE WHEN s.ends <= s.starts THEN interval '1 day' ELSE interval '0' END) AT TIME ZONE $4
       ORDER BY s.day, s.starts LIMIT 1`, [tenant, actor.id, today, config.timezone, earlyWindowHours]);
@@ -646,16 +684,11 @@ registerKind({
 
 // ---------- HR rules and shift templates ----------
 
-async function templates(db: Client, tenant: string) {
-  const { rows } = await db.query(`SELECT id, name, to_char(starts, 'HH24:MI') AS starts, to_char(ends, 'HH24:MI') AS ends, break_minutes AS "breakMinutes", active
-    FROM dashboard.hr_shift_templates WHERE tenant_id = $1 ORDER BY active DESC, starts, name`, [tenant]);
-  return rows.map((row) => ({ ...row, overnight: row.ends <= row.starts }));
-}
-
 export async function hrRules(db: Client, tenant: string, actor: Actor) {
   const workspace = await context(db, tenant, actor.id, 'hr');
   await enterTenant(db, tenant);
-  return { canManage: workspace.permissions.includes('hr_manage'), rules: await settings(db, tenant), templates: await templates(db, tenant), leaveTypes };
+  // Shift templates moved to their own pages (server/schedules.ts, /schedule-templates).
+  return { canManage: workspace.permissions.includes('hr_manage'), rules: await settings(db, tenant), leaveTypes };
 }
 
 const isTime = (value: unknown): value is string => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
@@ -723,38 +756,6 @@ export async function saveHrRules(db: Client, tenant: string, actor: Actor, body
   await enterControl(db);
   await audit(db, actor.id, tenant, 'hr.rules', correlation);
   return { rules: next };
-}
-
-export async function saveTemplate(db: Client, tenant: string, actor: Actor, id: string | null, body: Record<string, unknown>, correlation: string) {
-  await context(db, tenant, actor.id, 'hr_manage');
-  const name = body.name === undefined && id ? undefined : typeof body.name === 'string' && body.name.trim().length >= 1 && body.name.trim().length <= 40 ? body.name.trim() : reject(400, 'invalid_name');
-  if ((body.starts !== undefined || !id) && !isTime(body.starts)) reject(400, 'invalid_shift');
-  if ((body.ends !== undefined || !id) && !isTime(body.ends)) reject(400, 'invalid_shift');
-  if (body.starts !== undefined && body.starts === body.ends) reject(400, 'invalid_shift');
-  const breakMinutes = body.breakMinutes ?? (id ? undefined : 60);
-  if (breakMinutes !== undefined && (!Number.isInteger(breakMinutes) || (breakMinutes as number) < 0 || (breakMinutes as number) > 180)) reject(400, 'invalid_break');
-  if (body.active !== undefined && typeof body.active !== 'boolean') reject(400, 'invalid_template');
-  await enterTenant(db, tenant);
-  try {
-    if (!id) {
-      const { rows: [row] } = await db.query(`INSERT INTO dashboard.hr_shift_templates (tenant_id, name, starts, ends, break_minutes) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-        [tenant, name, body.starts, body.ends, breakMinutes]);
-      id = row.id as string;
-    } else {
-      const { rows: [row] } = await db.query(`UPDATE dashboard.hr_shift_templates SET name = coalesce($3, name), starts = coalesce($4::time, starts), ends = coalesce($5::time, ends),
-          break_minutes = coalesce($6, break_minutes), active = coalesce($7, active) WHERE tenant_id = $1 AND id = $2 RETURNING starts = ends AS bad`,
-        [tenant, id, name ?? null, body.starts ?? null, body.ends ?? null, breakMinutes ?? null, body.active ?? null]);
-      if (!row) reject(404, 'template_not_found');
-    }
-  } catch (error) {
-    const code = (error as { code?: string }).code;
-    if (code === '23505') reject(409, 'template_exists');
-    if (code === '23514') reject(400, 'invalid_shift');
-    throw error;
-  }
-  await enterControl(db);
-  await audit(db, actor.id, tenant, 'hr.template_save', correlation, id);
-  return { id };
 }
 
 // ---------- Pay rates and pay periods ----------
@@ -939,11 +940,12 @@ export async function exportPeriod(db: Client, tenant: string, actor: Actor, seg
   return [head, ...lines].map((line) => line.map(csvCell).join(',')).join('\n') + '\n';
 }
 
-// Routes /api/tenants/:id/(time-clock|attendance|dtr|dtr-corrections|overtime|leave|hr-rules|hr-templates|pay-rates|pay-periods).
+// Routes /api/tenants/:id/(time-clock|time-clock/now|attendance|dtr|dtr-corrections|overtime|leave|hr-rules|pay-rates|pay-periods).
 // Decisions on leave, corrections and overtime go through approvals/:id/decide and approvals/:id/cancel.
 // Returns undefined when nothing matches, so the caller answers 404.
 export async function attendanceRoute(db: Client, tenant: string, actor: Actor, method: string, module: string, child: string | undefined,
   suffix: string | undefined, body: Record<string, unknown>, correlation: string) {
+  if (module === 'time-clock' && child === 'now' && !suffix && method === 'GET') return timeClockNow(db, tenant, actor);
   if (module === 'time-clock' && !child) {
     if (method === 'GET') return timeClock(db, tenant, actor);
     if (method === 'POST') return clock(db, tenant, actor, body, correlation);
@@ -956,10 +958,6 @@ export async function attendanceRoute(db: Client, tenant: string, actor: Actor, 
   if (module === 'hr-rules' && !child) {
     if (method === 'GET') return hrRules(db, tenant, actor);
     if (method === 'PUT') return saveHrRules(db, tenant, actor, body, correlation);
-  }
-  if (module === 'hr-templates') {
-    if (method === 'POST' && !child) return saveTemplate(db, tenant, actor, null, body, correlation);
-    if (method === 'PATCH' && child) return saveTemplate(db, tenant, actor, uuid(child), body, correlation);
   }
   if (module === 'pay-rates' && method === 'PUT' && child) return setRate(db, tenant, actor, uuid(child), body, correlation);
   if (module === 'pay-periods') {

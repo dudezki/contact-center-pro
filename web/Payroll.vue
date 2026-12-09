@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Pay periods and HR rules (docs/28-attendance-payroll.md). /pay-periods lists open and locked periods; a period
 // opens at /pay-periods/<starts>-to-<ends> with one timesheet row per person (hours, and amounts when the
-// workspace pays by amounts). /hr-rules holds the configurable labor rules and the shift templates. The server
+// workspace pays by amounts). /hr-rules holds the configurable labor rules (shift templates are on /schedule-templates). The server
 // checks payroll, payroll_manage, hr and hr_manage on every call; the flags here only decide which controls show.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
@@ -23,8 +23,7 @@ type Detail = { key: string; starts: string; ends: string; status: 'open' | 'loc
   summary: { regularMinutes: number; otMinutes: number; restDayMinutes: number; ndMinutes: number; lateMinutes: number; absentDays: number; amount: number | null } };
 type Rules = { timezone: string; graceMinutes: number; nightStart: string; nightEnd: string; nightRate: number; otRate: number; restDayRate: number; ndOnOt: boolean;
   otRequiresApproval: boolean; otMinimumMinutes: number; payFrequency: string; periodAnchor: string; payMode: 'hours' | 'amounts'; currency: string; leaveAllowances: Record<string, number> };
-type Template = { id: string; name: string; starts: string; ends: string; breakMinutes: number; active: boolean; overnight: boolean };
-type RulesView = { canManage: boolean; rules: Rules; templates: Template[]; leaveTypes: string[] };
+type RulesView = { canManage: boolean; rules: Rules; leaveTypes: string[] };
 
 const props = defineProps<{ tenant: string; page: 'pay-periods' | 'hr-rules'; slug: string }>();
 const emit = defineEmits<{ navigate: [url: string]; title: [name: string]; drawer: [open: boolean] }>();
@@ -159,31 +158,7 @@ async function saveRules() {
   } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
 }
 
-type TemplateForm = { id: string | null; name: string; starts: string; ends: string; breakMinutes: number; active: boolean };
-const templateForm = ref<TemplateForm>();
-function openTemplate(item?: Template) {
-  templateForm.value = item ? { id: item.id, name: item.name, starts: item.starts, ends: item.ends, breakMinutes: item.breakMinutes, active: item.active }
-    : { id: null, name: '', starts: '09:00', ends: '18:00', breakMinutes: 60, active: true };
-}
-const templateHours = (item: { starts: string; ends: string; breakMinutes: number }) => {
-  const [a, b] = [item.starts, item.ends].map((value) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3)));
-  return duration(((b! - a! + 1440) % 1440 || 1440) - item.breakMinutes);
-};
-async function saveTemplate() {
-  const form = templateForm.value;
-  if (!form) return;
-  busy.value = true;
-  try {
-    const body = { name: form.name, starts: form.starts, ends: form.ends, breakMinutes: Number(form.breakMinutes), active: form.active };
-    if (form.id) await api(`${base.value}/hr-templates/${form.id}`, 'PATCH', body);
-    else await api(`${base.value}/hr-templates`, 'POST', body);
-    toast.success(`Saved the ${form.name} template.`);
-    templateForm.value = undefined;
-    busy.value = false;
-    await load();
-  } catch (reason) { toast.error(describe(reason)); } finally { busy.value = false; }
-}
-watch(() => !!(rateForm.value || templateForm.value), (open) => emit('drawer', open));
+watch(() => !!rateForm.value, (open) => emit('drawer', open));
 </script>
 
 <template>
@@ -319,22 +294,8 @@ watch(() => !!(rateForm.value || templateForm.value), (open) => emit('drawer', o
         </fieldset>
       </form>
 
-      <div class="record-label-row section-gap">
-        <h2 id="hr-templates">Shift templates</h2>
-        <button v-if="view.canManage" class="ghost small" type="button" @click="openTemplate()">New template</button>
-      </div>
-      <p v-if="!view.templates.length" class="empty">No shift templates yet.</p>
-      <div v-else class="table-wrap bleed"><table v-cards class="inbox" aria-labelledby="hr-templates">
-        <thead><tr><th scope="col">Template</th><th scope="col">Hours</th><th scope="col" class="numeric">Break</th><th scope="col" class="numeric">Paid time</th><th scope="col">Status</th><th scope="col" class="view-col"><span class="sr-only">Edit</span></th></tr></thead>
-        <tbody><tr v-for="item in view.templates" :key="item.id" :class="{ inactive: !item.active }">
-          <td><strong>{{ item.name }}</strong></td>
-          <td class="mono">{{ item.starts }}–{{ item.ends }}{{ item.overnight ? ' +1' : '' }}</td>
-          <td class="numeric mono">{{ item.breakMinutes }} min</td>
-          <td class="numeric mono">{{ templateHours(item) }}</td>
-          <td><span class="status" :class="item.active ? 'is-closed' : 'is-canceled'">{{ item.active ? 'In use' : 'Retired' }}</span></td>
-          <td class="view-col"><button v-if="view.canManage" class="view-button" type="button" :aria-label="'Edit ' + item.name" data-tip="Edit" @click="openTemplate(item)"><Icon name="edit" /></button></td>
-        </tr></tbody>
-      </table></div>
+      <p class="hint section-gap">Shift templates, with their own late and absent policy, are under
+        <a :href="pageUrl('schedule-templates')" @click.prevent="emit('navigate', pageUrl('schedule-templates'))">HR › Schedule templates</a>.</p>
     </template>
   </template>
 
@@ -348,18 +309,6 @@ watch(() => !!(rateForm.value || templateForm.value), (open) => emit('drawer', o
             <p class="hint">Periods from this date use the new rate. Locked periods keep the rate they were locked with.</p>
           </form>
           <template #footer><span class="foot-spacer"></span><button class="primary" type="submit" form="pay-rate" :disabled="busy">Save rate</button></template>
-        </QuickView>
-      </div>
-      <div v-else-if="templateForm" class="panel-layer">
-        <QuickView :title="templateForm.id ? templateForm.name : 'New shift template'" @close="templateForm = undefined">
-          <form id="hr-template" class="side-form" @submit.prevent="saveTemplate">
-            <label>Name<input v-model="templateForm.name" required maxlength="40" placeholder="For example: Night"></label>
-            <div class="pair pair-even"><label>Starts<input v-model="templateForm.starts" type="time" required></label><label>Ends<input v-model="templateForm.ends" type="time" required></label></div>
-            <label>Break (minutes)<input v-model.number="templateForm.breakMinutes" type="number" min="0" max="180" step="5" required></label>
-            <p class="hint">{{ templateHours(templateForm) }} paid{{ templateForm.ends <= templateForm.starts ? ', ending the next day' : '' }}.</p>
-            <label v-if="templateForm.id" class="check"><input v-model="templateForm.active" type="checkbox"> Offer this template when scheduling</label>
-          </form>
-          <template #footer><span class="foot-spacer"></span><button class="primary" type="submit" form="hr-template" :disabled="busy">Save template</button></template>
         </QuickView>
       </div>
     </Transition>

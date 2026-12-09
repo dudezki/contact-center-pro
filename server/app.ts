@@ -47,6 +47,7 @@ import { rateCustomer, ratingFor } from './ratings.ts';
 import { createQuotes, defaultPeriod, deleteQuote, periodSegment, points, quoteDetail, quotes, rules as financeRules, saveRules, updateQuote } from './finance.ts';
 import { hrRoute } from './hr.ts';
 import { attendanceRoute } from './attendance.ts';
+import { scheduleRoute } from './schedules.ts';
 import { displayName } from './names.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 import { analytics } from './analytics.ts';
@@ -564,11 +565,19 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     }
 
     // Attendance and pay periods (server/attendance.ts): the time clock, DTR and its corrections, overtime and leave
-    // requests (decided in the approvals inbox), HR rules and shift templates, pay rates and pay periods (2026-12-01~2026-12-15).
-    const attendancePath = /^\/api\/tenants\/([^/]+)\/(time-clock|attendance|dtr|dtr-corrections|overtime|leave|hr-rules|hr-templates|pay-rates|pay-periods)(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(path);
+    // requests (decided in the approvals inbox), HR rules, pay rates and pay periods (2026-12-01~2026-12-15).
+    const attendancePath = /^\/api\/tenants\/([^/]+)\/(time-clock|attendance|dtr|dtr-corrections|overtime|leave|hr-rules|pay-rates|pay-periods)(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(path);
     if (attendancePath) {
       const [, id, module, child, suffix] = attendancePath;
       const handled = await attendanceRoute(db, uuid(id), actor, method!, module!, child, suffix, body, correlation);
+      if (handled !== undefined) return handled;
+    }
+
+    // Schedule templates, their assignments and day overrides (server/schedules.ts).
+    const schedulePath = /^\/api\/tenants\/([^/]+)\/(schedule-templates|schedule-assignments|schedule-overrides)(?:\/([^/]+))?$/.exec(path);
+    if (schedulePath) {
+      const [, id, module, child] = schedulePath;
+      const handled = await scheduleRoute(db, uuid(id), actor, method!, module!, child, body, correlation);
       if (handled !== undefined) return handled;
     }
 

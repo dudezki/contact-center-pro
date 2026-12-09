@@ -19,8 +19,10 @@ type Employee = {
 };
 type Team = { id: string; name: string; memberIds: string[]; members: number };
 type Directory = { canManage: boolean; steps: Step[]; employees: Employee[]; teams: Team[]; week: { shifts: number; hours: number } };
-type Shift = { id: string; userId?: string; day: string; starts: string; ends: string; kind: string; breakMinutes?: number; overnight?: boolean; templateId?: string | null };
-type Template = { id: string; name: string; starts: string; ends: string; breakMinutes: number };
+// source: 'schedule' blocks were placed here and can be removed; 'template' and 'override' days come from Schedule templates.
+type Shift = { id: string; userId?: string; day: string; starts: string; ends: string; kind: string; breakMinutes?: number; overnight?: boolean; templateId?: string | null;
+  source?: 'schedule' | 'template' | 'override'; templateCode?: string | null };
+type Template = { id: string; code: string; name: string; starts: string; ends: string; breakMinutes: number };
 type Schedule = { canManage: boolean; week: string; days: string[]; teams: TeamRef[]; templates: Template[];
   people: { id: string; slug: string | null; name: string; role: string; teams: TeamRef[]; shifts: Shift[] }[] };
 type Profile = { canManage: boolean; steps: Step[]; employee: Employee; shifts: Shift[] };
@@ -137,7 +139,7 @@ function shiftWeek(days: number) {
 type ShiftForm = { userId: string; name: string; day: string; starts: string; ends: string; kind: string; templateId: string; breakMinutes: number };
 const shiftForm = ref<ShiftForm>();
 const templateOptions = computed<SelectOption[]>(() => (schedule.value?.templates ?? []).map((item) =>
-  ({ value: item.id, label: `${item.name} · ${item.starts}–${item.ends}${item.ends <= item.starts ? ' +1' : ''}` })));
+  ({ value: item.id, label: `${item.code} · ${item.name}` })));
 const dayOptions = computed(() => (schedule.value?.days ?? []).map((day) => ({ value: day, label: dayLabel(day) })));
 function openShift(person: { id: string; name: string }, day: string) {
   shiftForm.value = { userId: person.id, name: person.name, day, starts: '09:00', ends: '18:00', kind: 'shift', templateId: '', breakMinutes: 60 };
@@ -264,9 +266,10 @@ watch(() => !!(editing.value || teamForm.value || shiftForm.value || rosterForm.
       <tbody><tr v-for="person in rows" :key="person.id">
         <td><span class="row-main"><span class="avatar" aria-hidden="true">{{ person.name.slice(0, 1) }}</span><span><strong>{{ person.name }}</strong><span class="meta"><span>{{ person.teams.map((team) => team.name).join(', ') || roleLabel(person.role) }}</span></span></span></span></td>
         <td v-for="day in schedule.days" :key="day" class="shift-cell" :data-label="dayLabel(day)">
-          <span v-for="shift in person.shifts.filter((item) => item.day === day)" :key="shift.id" class="shift-kind" :class="'kind-' + shift.kind">
+          <span v-for="shift in person.shifts.filter((item) => item.day === day)" :key="shift.id" class="shift-kind" :class="['kind-' + shift.kind, { 'from-template': shift.source && shift.source !== 'schedule' }]"
+            :data-tip="shift.source === 'template' ? 'From template ' + shift.templateCode : shift.source === 'override' ? 'Day override' : undefined">
             <span class="mono">{{ shift.kind === 'leave' ? 'Leave' : shift.starts + '–' + shift.ends }}</span><template v-if="shift.ends <= shift.starts && shift.kind !== 'leave'"><sup class="next-day" aria-hidden="true">+1</sup><span class="sr-only"> (ends the next day)</span></template><span v-if="shift.kind === 'training'" class="sr-only"> training</span>
-            <button v-if="schedule.canManage" type="button" class="chip-remove" :aria-label="'Remove ' + kindLabels[shift.kind] + ' for ' + person.name + ' on ' + dayLabel(day)" :disabled="busy" @click="removeShift(shift)"><Icon name="close" /></button>
+            <button v-if="schedule.canManage && (!shift.source || shift.source === 'schedule')" type="button" class="chip-remove" :aria-label="'Remove ' + kindLabels[shift.kind] + ' for ' + person.name + ' on ' + dayLabel(day)" :disabled="busy" @click="removeShift(shift)"><Icon name="close" /></button>
           </span>
           <button v-if="schedule.canManage" type="button" class="add-shift" :aria-label="'Add a shift for ' + person.name + ' on ' + dayLabel(day)" @click="openShift(person, day)"><Icon name="plus" /></button>
         </td>

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { stackOverflow, staffCrew, staffLine, coveredBy, staffingChanged, type StaffTeam } from '../web/staffing.ts';
 import { canSendText, clock, dayLabel, groupMessages, receipt } from '../web/chat-groups.ts';
+import { shortWorked, templateCode, weekdayLabel } from '../web/schedule-code.ts';
 import { shouldSignal, shouldSignalStop, typersWhoLeft, typingLabel, TYPING_EVERY_MS, TYPING_MS } from '../web/typing.ts';
 
 test('stack shows at most three and counts the rest as +N', () => {
@@ -127,4 +128,21 @@ test('typing clears for people who left', () => {
   assert.deepEqual(typersWhoLeft(typers, ['a']), ['leo-tan']);
   assert.deepEqual(typersWhoLeft(typers, []).sort(), ['ana-cruz', 'leo-tan']);
   assert.deepEqual(typersWhoLeft({}, []), []);
+});
+
+test('the template code preview matches the database format', () => {
+  assert.equal(templateCode({ seq: 1, dept: 'hr', starts: '08:00', ends: '17:00', variant: 0 }), '001-HR080017000-00');
+  assert.equal(templateCode({ seq: 12, dept: 'OPS', starts: '22:00', ends: '07:00', variant: 3 }), '012-OPS220007001-03');
+  // Before the template is saved its sequence is not known yet.
+  assert.equal(templateCode({ dept: 'HR', starts: '09:00', ends: '18:00', variant: 1 }), '###-HR090018000-01');
+});
+
+test('work days read as a range when they run on, a list otherwise', () => {
+  assert.equal(weekdayLabel([5, 1, 2, 3, 4]), 'Mon–Fri');
+  assert.equal(weekdayLabel([1, 3, 5]), 'Mon, Wed, Fri');
+  assert.equal(weekdayLabel([6, 7]), 'Sat, Sun');
+});
+
+test('the My time chip shows minutes under an hour, then whole hours', () => {
+  assert.deepEqual([0, 2, 59, 60, 134].map(shortWorked), ['0m', '2m', '59m', '1h', '2h']);
 });

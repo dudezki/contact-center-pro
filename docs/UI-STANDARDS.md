@@ -23,7 +23,7 @@ a one-off copy of these styles; if a shared piece lacks something, extend it in 
 | Long lists | `web/TablePager.vue` under the table (25 rows a page, "Showing 1–25 of 48", Previous/Next) over rows already loaded | Select-all selects the rows on the current page |
 | Row look | Shared `.inbox` CSS: tinted header row, 54px rows, tinted selected rows, row actions as one bordered `.view-actions` group; people get a toned initials avatar (`.person-cell`, `.row-avatar`) | Keep the detail line to one line (it ellipsizes); never let it widen the table |
 | Drawer form fields | `.side-form` labels: "optional" next to the label, 42px fields, `.field-icon` wrapper for a leading icon, help text under the field; footer Cancel then the primary action (brand colour) | Adapted from the "Add contact" spec |
-| Top bar search | `web/CommandSearch.vue`: field in the top bar and Cmd/Ctrl+K; pages plus contacts, leads, campaigns and members from the existing list APIs (so server role checks apply); header actions are plain icons | Adapted from the top nav spec |
+| Top bar actions and search | One plain row of 32px icon buttons at the right of the top bar, no border or dividers, hover fill only, names in tooltips and aria-labels: Search (`web/CommandSearch.vue`, also Cmd/Ctrl+K; pages plus contacts, leads, campaigns and members from the existing list APIs, so server role checks apply), My time (`web/MyTimeChip.vue`: clock, status dot and worked time, with a menu), Assistant, Dialer, Chats, Notifications, Theme (hidden under 560px; the user menu has it) | Adapted from the top nav spec. Add a new header action to this row as an icon, never as a labelled button |
 | On/off choice in a form | `web/UiSwitch.vue` (native checkbox, `role="switch"`), several under one legend in `.switch-group` | No tabs, pill groups or big option cards for data entry. A choice among many is a `UiSelect`. Reference: "Who dials" in New campaign (two switches over one `agentMode` field; one always stays on) |
 | Create forms (New contact, New campaign, any "New …") | The shared drawer (`web/QuickView.vue`) with the form's submit and Cancel in its footer (`form="…-create-form"`), or a page of its own when the form is long | Never inline above a list. Reference: New campaign and New contact in `web/App.vue` |
 | Who works a record (people, teams, AI agent) | `web/StaffStack.vue`: a pill of overlapping avatar circles ringed in `--surface`, three then "+N", one button that opens everyone in a popover on the shared surface with a link to where they are changed; `with-agent` tucks it under an AI agent card | Reference: the campaign header. No grid of staff cards on an overview |
@@ -164,6 +164,12 @@ Two tiers, both through `confirmAction` (`web/confirm.ts`). The result afterward
 ## Records: pages vs drawers
 
 - **Profile records get a slug page.** A contact, lead, member, employee or agent opens at its own URL.
+- **Every maintained concept gets a profile page.** Anything HR or an admin sets up and maintains (a schedule template,
+  an approval profile, and the like) opens at its own clean URL with the three-column layout: what it is and its
+  policy on the left, who or what uses it in the middle, how it is doing and its change history (an Updates feed) on
+  the right, with Edit and its main actions in the header. The list keeps the table and the create drawer. References:
+  `web/ScheduleTemplateProfile.vue`, `web/ApprovalProfile.vue`. Older setup screens that still edit in a drawer only
+  move over when they are next changed (HANDOFF.md lists them).
 - **Summary rows open a right-side drawer.** Calls, conversations, queue items and scorecards are summaries: the
   magnifier opens them in the shared drawer on the right, over the list, with the URL unchanged.
 - **The three-column profile layout** is shared by every profile page (`web/ContactPage.vue` is the reference; HR

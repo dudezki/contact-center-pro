@@ -1,5 +1,5 @@
 \set ON_ERROR_STOP on
--- Attendance and pay periods (migration 048): every new table is visible only under its workspace, cannot point at
+-- Attendance and pay periods (migrations 048/049), schedule templates (051): every new table is visible only under its workspace, cannot point at
 -- another workspace's rows, refuses rows written into another workspace, and is closed to the control role. Demo
 -- copies (create_demo_tenant) include them.
 BEGIN;
@@ -35,6 +35,27 @@ INSERT INTO dashboard.hr_pay_periods (tenant_id, id, starts, ends, pay_mode, cur
     ('80000000-0000-0000-0000-000000000048', 'a5000000-0000-0000-0000-000000000048', '2026-11-16', '2026-11-30', 'hours', 'PHP', 'c0000000-0000-0000-0000-000000000048');
 INSERT INTO dashboard.hr_timesheets (tenant_id, period_id, user_id, totals) VALUES
     ('80000000-0000-0000-0000-000000000048', 'a5000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048', '{}');
+INSERT INTO dashboard.hr_schedule_assignments (tenant_id, template_id, user_id, starts_on, created_by) VALUES
+    ('80000000-0000-0000-0000-000000000048', 'a1000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048', '2026-12-01', 'c0000000-0000-0000-0000-000000000048');
+INSERT INTO dashboard.hr_schedule_overrides (tenant_id, user_id, day, kind, created_by) VALUES
+    ('80000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048', '2026-12-09', 'rest', 'c0000000-0000-0000-0000-000000000048');
+INSERT INTO dashboard.hr_schedule_template_events (tenant_id, template_id, actor_id, summary) VALUES
+    ('80000000-0000-0000-0000-000000000048', 'a1000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048', 'Template created');
+
+-- A template's code is built from its parts; an override must match its kind.
+DO $$
+BEGIN
+    IF (SELECT code FROM dashboard.hr_shift_templates WHERE id = 'a1000000-0000-0000-0000-000000000048') <> '001-GEN220007001-00' THEN
+        RAISE EXCEPTION 'Unexpected template code %', (SELECT code FROM dashboard.hr_shift_templates WHERE id = 'a1000000-0000-0000-0000-000000000048');
+    END IF;
+    BEGIN
+        INSERT INTO dashboard.hr_schedule_overrides (tenant_id, user_id, day, kind, created_by) VALUES
+            ('80000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048', '2026-12-10', 'custom', 'c0000000-0000-0000-0000-000000000048');
+        RAISE EXCEPTION 'A custom-hours override without hours was accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+END
+$$;
 
 -- One open work entry per person.
 DO $$
@@ -62,7 +83,13 @@ BEGIN
             ('70000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048', '2026-12-08', 'a4000000-0000-0000-0000-000000000048', 'remove', 'x',
              'c0000000-0000-0000-0000-000000000048')$s$,
         $s$INSERT INTO dashboard.hr_timesheets (tenant_id, period_id, user_id, totals) VALUES
-            ('70000000-0000-0000-0000-000000000048', 'a5000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048', '{}')$s$
+            ('70000000-0000-0000-0000-000000000048', 'a5000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048', '{}')$s$,
+        $s$INSERT INTO dashboard.hr_schedule_assignments (tenant_id, template_id, user_id, starts_on, created_by) VALUES
+            ('70000000-0000-0000-0000-000000000048', 'a1000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048', '2026-12-01', 'c0000000-0000-0000-0000-000000000048')$s$,
+        $s$INSERT INTO dashboard.hr_schedule_overrides (tenant_id, user_id, day, kind, template_id, created_by) VALUES
+            ('70000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048', '2026-12-09', 'template', 'a1000000-0000-0000-0000-000000000048', 'c0000000-0000-0000-0000-000000000048')$s$,
+        $s$INSERT INTO dashboard.hr_schedule_template_events (tenant_id, template_id, summary) VALUES
+            ('70000000-0000-0000-0000-000000000048', 'a1000000-0000-0000-0000-000000000048', 'x')$s$
     ] LOOP
         BEGIN
             EXECUTE statement;
@@ -79,10 +106,15 @@ DO $$
 DECLARE target text; seen int;
 BEGIN
     FOREACH target IN ARRAY ARRAY['hr_settings', 'hr_shift_templates', 'hr_leave_requests', 'hr_shifts', 'hr_time_entries', 'hr_dtr_corrections',
-        'hr_overtime_approvals', 'hr_pay_rates', 'hr_pay_periods', 'hr_timesheets'] LOOP
+        'hr_overtime_approvals', 'hr_pay_rates', 'hr_pay_periods', 'hr_timesheets', 'hr_schedule_assignments', 'hr_schedule_overrides',
+        'hr_schedule_template_events'] LOOP
         EXECUTE format('SELECT count(*) FROM dashboard.%I', target) INTO seen;
         IF seen <> 0 THEN RAISE EXCEPTION 'Workspace A sees another workspace''s %', target; END IF;
     END LOOP;
+    -- Nor through the schedule function, which runs as the caller.
+    IF EXISTS (SELECT FROM dashboard.hr_schedule('80000000-0000-0000-0000-000000000048', '2026-12-01', '2026-12-31', ARRAY['c0000000-0000-0000-0000-000000000048'::uuid])) THEN
+        RAISE EXCEPTION 'Workspace A reads another workspace''s schedule through hr_schedule';
+    END IF;
     -- Workspace A cannot change or remove B's rows: they are not there for it.
     UPDATE dashboard.hr_time_entries SET ended_at = now() WHERE id = 'a4000000-0000-0000-0000-000000000048';
     DELETE FROM dashboard.hr_pay_periods WHERE id = 'a5000000-0000-0000-0000-000000000048';
@@ -124,7 +156,8 @@ DO $$
 DECLARE target text;
 BEGIN
     FOREACH target IN ARRAY ARRAY['hr_settings', 'hr_shift_templates', 'hr_leave_requests', 'hr_time_entries', 'hr_dtr_corrections',
-        'hr_overtime_approvals', 'hr_pay_rates', 'hr_pay_periods', 'hr_timesheets'] LOOP
+        'hr_overtime_approvals', 'hr_pay_rates', 'hr_pay_periods', 'hr_timesheets', 'hr_schedule_assignments', 'hr_schedule_overrides',
+        'hr_schedule_template_events'] LOOP
         BEGIN
             EXECUTE format('SELECT 1 FROM dashboard.%I LIMIT 1', target);
             RAISE EXCEPTION 'The control role can read dashboard.%', target;
@@ -141,7 +174,8 @@ DECLARE body text := (SELECT prosrc FROM pg_proc WHERE oid = 'dashboard.create_d
 DECLARE target text;
 BEGIN
     FOREACH target IN ARRAY ARRAY['hr_settings', 'hr_shift_templates', 'hr_leave_requests', 'hr_time_entries', 'hr_dtr_corrections',
-        'hr_overtime_approvals', 'hr_pay_rates', 'hr_pay_periods', 'hr_timesheets'] LOOP
+        'hr_overtime_approvals', 'hr_pay_rates', 'hr_pay_periods', 'hr_timesheets', 'hr_schedule_assignments', 'hr_schedule_overrides',
+        'hr_schedule_template_events'] LOOP
         IF position(quote_literal(target) IN body) = 0 THEN RAISE EXCEPTION 'Demo copies leave out %', target; END IF;
     END LOOP;
     IF position('''hr_shift_templates''' IN body) > position('''hr_shifts''' IN body)
