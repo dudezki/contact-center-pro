@@ -97,6 +97,16 @@ test('HR: directory, signing, team signing and shifts, with server-side role che
   const week = (await call(T + '/hr-shifts/' + today, hr)).data;
   assert.equal(week.days.length, 7);
   assert.ok(week.people.some((person: { shifts: unknown[] }) => person.shifts.length));
+  // Day cells open logins (GET dtr) only for people the caller may read: HR reads everyone, and the drawer's call works.
+  assert.ok(week.people.every((person: { logins: boolean }) => person.logins === true));
+  const cell = await call(T + '/dtr/' + week.people[0].id + '/' + today + '~' + today, hr);
+  assert.equal(cell.status, 200);
+  assert.equal(cell.data.days.length, 1);
+  const managerWeek = (await call(T + '/hr-shifts/' + today, manager)).data;
+  assert.ok(managerWeek.people.every((person: { logins: unknown }) => typeof person.logins === 'boolean'));
+  for (const person of managerWeek.people.filter((item: { logins: boolean }) => !item.logins)) {
+    assert.equal((await call(T + '/dtr/' + person.id + '/' + today + '~' + today, manager)).status, 404);
+  }
   const sunday = week.days[6];
   const added = await call(T + '/hr-shifts', hr, 'POST', { userId: ana.id, day: sunday, starts: '08:00', ends: '12:00', kind: 'shift' });
   assert.equal(added.status, 200, JSON.stringify(added.data));

@@ -48,7 +48,7 @@ export async function members(db: Client, tenant: string): Promise<Member[]> {
 }
 // People whose attendance the caller may read: everyone for HR and admins, direct reports for managers and supervisors.
 const seesEveryone = (workspace: Workspace) => workspace.permissions.includes('hr_manage');
-function visible(workspace: Workspace, actor: string, list: Member[]) {
+export function visible(workspace: Workspace, actor: string, list: Member[]) {
   return list.filter((member) => member.role !== 'viewer' && (seesEveryone(workspace) || member.reportsTo === actor || member.id === actor));
 }
 // Who approves an HR request when no workspace approval rule covers it: the person's manager, when their role may
