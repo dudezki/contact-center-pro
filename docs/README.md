@@ -28,6 +28,7 @@ Specification package for a multi-tenant contact center demo. One identity can b
 | [Finance incentives](19-finance-incentives.md) | Agent qualifying points, incentive quotes and point rules |
 | [HR basics](19-hr.md) | Directory, onboarding and signing, team signing, weekly schedules, HR profile and the persons model |
 | [Attendance and pay periods](28-attendance-payroll.md) | Time clock and DTR, late/undertime/overtime, night differential, corrections and leave with approval, shift templates and rosters (overnight), configurable rules, pay periods and timesheets |
+| [Organisation hierarchy](29-org-hierarchy.md) | **Planned, not built.** CEO → site → department → team chart with assigned heads, chosen layouts with safe changes after confirming, approvals and visibility by branch, My Team page, live status and the subscription estimate |
 | [Vapi assistants](19-vapi.md) | Vapi assistant linking, shared assistant instructions, bridge setup and webhook security |
 | [Public home page and sign-up](22-public-site.md) | Signed-out home page at `/`, `/login`, `/signup?plan=`, public plan copy, what registration still needs |
 | [Analytics](25-analytics.md) | Live call, campaign, lead, quality and conversation figures, levelled by role on the server; filters, chart and table view |
