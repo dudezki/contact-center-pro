@@ -48,6 +48,11 @@
   --live-row: #fff8f6;
   --live-soft: #fbe6e0;
   --idle-dot: #d9d5ce;
+  /* My time status (web/MyTimeChip.vue, schedule template profiles): clocked in, on break, late, absent. Same on both themes. */
+  --time-in: #1f9d55;
+  --time-break: #e0a100;
+  --time-late: #f4b4a5;
+  --time-absent: #ff6b6b;
   /* Completed status: blue-grey. */
   --steel: #4b5d70;
   --steel-soft: #e6ebf0;
@@ -567,15 +572,10 @@ nav a[aria-current] .icon { color: var(--signal); }
 /* Phones keep the page name readable: the role chip gives way, the theme switch stays. */
 @media (max-width: 560px) { .head-actions .role-chip { display: none; } }
 .role-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--pine); }
-/* The header's Assistant button (App.vue): opens the Command Center chat over the current page. */
-.head-assistant { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px 0 10px; border: 1px solid var(--line); border-radius: 99px;
-  background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap; }
-.head-assistant .icon { width: 15px; height: 15px; color: var(--blue); }
-.head-assistant:hover { border-color: var(--border-hover); background: var(--sunk); }
-.head-assistant[aria-expanded="true"] { border-color: var(--ink); background: var(--ink); color: var(--on-ink); }
-.head-assistant[aria-expanded="true"] .icon { color: inherit; }
-@media (pointer: coarse) { .head-assistant { min-height: 44px; min-width: 44px; justify-content: center; } }
-@media (max-width: 560px) { .head-assistant { padding: 0 10px; } .head-assistant span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+/* The header's Assistant button (App.vue): an icon in the action row that opens the Command Center chat over the page. */
+.stage-head .head-actions .head-assistant .icon { color: var(--blue); }
+.stage-head .head-actions .head-assistant[aria-expanded="true"] { background: var(--ink); color: var(--on-ink); }
+.stage-head .head-actions .head-assistant[aria-expanded="true"] .icon { color: inherit; }
 .cc-float-hello { display: grid; justify-items: center; gap: 10px; padding: 36px 16px; text-align: center; color: var(--muted); font-size: 13.5px; line-height: 1.45; }
 .cc-float-hello p { margin: 0; max-width: 30ch; }
 .cc-float-hello-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--hover); color: var(--ink-2); }
@@ -3396,20 +3396,43 @@ label.ui-switch:hover:not(.disabled) .ui-switch-input:not(:checked) + .ui-switch
 .person-cell .meta > span { white-space: nowrap; }
 .person-cell .meta > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 
-/* Top bar (adapted from the top nav spec): a search field, then the actions as plain icons. */
-.search-trigger { display: inline-flex; align-items: center; gap: 9px; flex: 0 1 380px; min-width: 0; min-height: 36px; margin-left: auto; padding: 0 8px 0 12px;
-  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--muted); font-weight: 500; cursor: text; }
-.search-trigger:hover { border-color: var(--border-hover); }
-.search-trigger .icon { width: 16px; height: 16px; }
-.search-trigger-text { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+/* Top bar (adapted from the top nav spec): the page name, then one plain row of 32px icon actions with no border or
+   dividers, a hover fill only. Names live in tooltips and aria-labels. */
 .search-key, .search-foot kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--sunk); color: var(--muted); font: 600 11px var(--sans); white-space: nowrap; }
-.stage-head .head-actions { margin-left: 6px; }
-.stage-head .head-actions :is(.icon-button, .bell-button, .theme-toggle) { border-color: transparent; background: transparent; color: var(--ink-2); }
-.stage-head .head-actions :is(.icon-button, .bell-button, .theme-toggle):hover { background: var(--hover); color: var(--ink); }
-@media (max-width: 900px) {
-  .search-trigger { flex: none; width: 36px; min-height: 36px; margin-left: auto; padding: 0; justify-content: center; border-color: transparent; background: transparent; color: var(--ink-2); }
-  .search-trigger-text, .search-trigger .search-key { display: none; }
-}
+.stage-head .crumbs { flex: 1; min-width: 0; }
+.stage-head .head-actions { gap: 2px; margin-left: 6px; }
+.stage-head .head-actions .role-chip { margin-right: 6px; }
+.stage-head .head-actions :is(.icon-button, .bell-button, .theme-toggle, .my-time-chip) { width: 32px; min-height: 32px; border-color: transparent; border-radius: 8px; background: transparent; color: var(--ink-2); }
+.stage-head .head-actions :is(.icon-button, .bell-button, .theme-toggle, .my-time-chip):hover { background: var(--hover); color: var(--ink); }
+.stage-head .head-actions .icon-button .icon { width: 18px; height: 18px; }
+@media (pointer: coarse) { .stage-head .head-actions :is(.icon-button, .bell-button, .theme-toggle) { width: 40px; min-height: 40px; } .stage-head .head-actions .my-time-chip { min-height: 40px; } }
+/* Phones: the theme switch moves to the user menu's copy so the row fits at 360px. */
+@media (max-width: 560px) { .stage-head .head-actions .theme-toggle { display: none; } }
+
+/* My time chip (web/MyTimeChip.vue): a clock with a status dot and today's worked time; its menu is a popover. */
+.stage-head .head-actions .my-time-chip { display: inline-flex; align-items: center; gap: 5px; width: auto; padding: 0 7px 0 6px; font: inherit; cursor: pointer; }
+.my-time-icon { position: relative; display: inline-grid; }
+.my-time-icon .icon { width: 18px; height: 18px; }
+.my-time-icon .time-dot { position: absolute; right: -2px; bottom: -1px; width: 8px; height: 8px; box-shadow: 0 0 0 2px var(--surface); }
+.my-time-worked { font-size: 12px; font-weight: 650; color: var(--ink); }
+.time-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--idle-dot); }
+.state-in .time-dot { background: var(--time-in); }
+.state-break .time-dot { background: var(--time-break); }
+.state-late .time-dot { background: var(--time-late); }
+.state-absent .time-dot { background: var(--time-absent); }
+.time-state { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.my-time-panel { width: min(300px, calc(100vw - 24px)); padding: 4px 0; }
+.my-time-head { display: grid; gap: 6px; padding: 12px 14px 10px; }
+.my-time-big { margin: 0; color: var(--muted); font-size: 13px; }
+.my-time-big strong { color: var(--ink); font-size: 22px; font-weight: 650; margin-right: 4px; }
+.my-time-head .hint { margin: 0; font-size: 12px; }
+.my-time-shift { display: grid; gap: 2px; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 13px; }
+.my-time-shift .meta { color: var(--muted); font-size: 12px; }
+.my-time-actions { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.my-time-actions > * { flex: 1; justify-content: center; }
+.my-time-link { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--ink); font-size: 13px; font-weight: 600; text-decoration: none; }
+.my-time-link:hover, .my-time-link:focus-visible { background: var(--hover); }
+.my-time-link .icon { width: 15px; height: 15px; color: var(--muted); }
 
 /* Search dialog (web/CommandSearch.vue), on the shared popover surface. */
 .search-layer { position: fixed; inset: 0; z-index: 70; display: flex; justify-content: center; align-items: flex-start; padding: min(12vh, 96px) 16px 16px; background: rgba(22,24,27,.28); }
@@ -3438,12 +3461,10 @@ label.ui-switch:hover:not(.disabled) .ui-switch-input:not(:checked) + .ui-switch
   .search-fade-enter-from, .search-fade-leave-to { opacity: 0; }
   .search-fade-enter-from .search-dialog { transform: translateY(-8px) scale(.98); }
 }
-/* The top bar stays one line: the breadcrumb shortens first, then the search field, and the role chip gives way on
-   narrower desktops. */
+/* The top bar stays one line: the breadcrumb shortens first, and the role chip gives way on narrower desktops. */
 @media (min-width: 901px) {
   .stage-head .crumbs { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; }
   .stage-head .crumbs span { overflow: hidden; text-overflow: ellipsis; }
-  .search-trigger { min-width: 150px; }
 }
 @media (min-width: 901px) and (max-width: 1180px) { .stage-head .role-chip { display: none; } }
 
@@ -4039,3 +4060,33 @@ a.mp-link:hover { text-decoration: underline; }
   .approval-decision-actions .grow { display: none; }
   .approval-decision-actions button { flex: 1; }
 }
+
+/* Schedule templates (web/ScheduleTemplates.vue, web/ScheduleTemplateProfile.vue, web/ScheduleForms.vue). */
+.code-preview { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: 8px; background: var(--sunk); }
+.code-preview .mono { font-size: 15px; font-weight: 650; letter-spacing: .02em; }
+.side-form .side-subhead { margin: 6px 0 -6px; font-size: 13px; font-weight: 650; }
+.side-form fieldset.day-picks, .side-form fieldset.people-picks { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.side-form fieldset legend { display: flex; gap: 6px; align-items: baseline; padding: 0; margin-bottom: 8px; font-size: 13px; font-weight: 600; }
+.day-pick-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.side-form label.day-pick { display: grid; place-items: center; min-height: 36px; padding: 0; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink-2); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.side-form label.day-pick:hover { border-color: var(--border-hover); }
+.side-form label.day-pick.on { border-color: var(--check); background: var(--sunk); color: var(--ink); box-shadow: inset 0 0 0 .5px var(--check); }
+.side-form label.day-pick:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.people-pick-list { display: grid; gap: 2px; max-height: 240px; overflow-y: auto; padding: 4px 2px; border: 1px solid var(--line); border-radius: 8px; }
+.people-pick-list label.check { min-height: 32px; padding: 0 8px; border-radius: 6px; font-weight: 500; }
+.people-pick-list label.check:hover { background: var(--hover); }
+.schedule-people { display: grid; margin: 0; padding: 0; list-style: none; }
+.schedule-people li { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name state" "meta state"; align-items: center; column-gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.schedule-people li > :first-child { grid-area: name; font-weight: 600; }
+.schedule-people li .meta { grid-area: meta; color: var(--muted); font-size: 12px; }
+.schedule-people li .time-state { grid-area: state; }
+.schedule-people li.inactive { opacity: .6; }
+.schedule-tab-actions { display: flex; justify-content: flex-end; padding: 8px 0; }
+.schedule-tab-actions:empty { display: none; }
+.schedule-profile .record-heading { font-size: 20px; white-space: nowrap; }
+.schedule-profile .record-feed > .overflow-tabs, .schedule-profile .record-feed > [role="group"] { margin-bottom: 4px; }
+.variant-link { display: block; }
+.shift-kind.from-template { background: transparent; box-shadow: inset 0 0 0 1px currentColor; --chip-bg: var(--surface); }
+/* One line per cell (UI standards): the table scrolls in its wrap before a code, time or count wraps. */
+.schedule-table :is(th, td) { white-space: nowrap; }
+@media (max-width: 1400px) { .schedule-table .col-break { display: none; } }

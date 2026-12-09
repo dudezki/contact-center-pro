@@ -15,6 +15,16 @@ const templates: [name: string, starts: string, ends: string, breakMinutes: numb
   ['Early', '06:00', '15:00', 60], ['Mid', '10:00', '19:00', 60], ['Late', '14:00', '23:00', 60],
   ['Night', '22:00', '07:00', 60], ['Office', '09:00', '18:00', 60], ['Half day', '09:00', '13:00', 0]
 ];
+// Department codes and work days (ISO, 1 = Monday) of the templates above, matching the roster patterns in seed-hr.ts.
+const templateCodes: Record<string, [dept: string, weekdays: number[]]> = {
+  Early: ['OPS', [1, 2, 3, 4, 5]], Mid: ['OPS', [1, 2, 4, 5]], Late: ['OPS', [2, 3, 4, 5]], Night: ['OPS', [1, 2, 3, 4, 7]],
+  Office: ['HR', [1, 2, 3, 4, 5]], 'Half day': ['HR', [6]]
+};
+// Who works which template from next Monday (the current and past weeks keep their placed shifts), and from today for
+// the office staff with no roster, so the My time chip has a schedule to show.
+const fromNextWeek: Record<string, string> = { 'ns-agent': 'Early', 'maya.reyes': 'Night', 'ana.cruz': 'Late', 'ns-manager': 'Office', 'ns-quality': 'Office', 'ns-hr': 'Office' };
+// ns-finance stays unscheduled: tests/hr.test.ts counts their hours as rest-day work.
+const fromToday: Record<string, string> = { 'ns-admin': 'Office' };
 // Hourly rates in PHP by sign-in name; everyone else gets the agent rate.
 const rateFor: Record<string, number> = { 'ns-admin': 420, 'ns-manager': 260, 'ns-quality': 175, 'ns-hr': 165, 'ns-finance': 180, 'maya.reyes': 120, 'leo.tan': 105 };
 const agentRate = 95;
@@ -183,5 +193,35 @@ export async function seedAttendance(client: pg.Client | pg.PoolClient) {
         [ns, locked.id, id, JSON.stringify(totals), config.payMode === 'amounts' && rate !== null ? JSON.stringify(amounts(totals, rate, config)) : null, rate]);
     }
   }
+  await seedSchedules(db, ns, hr, today, ids);
   return { entries };
+}
+
+// Schedule templates (migration 051): codes for the seeded templates, assignments and one day override, added once.
+async function seedSchedules(db: Client, ns: string, hr: string, today: string, ids: Map<string, string>) {
+  const { rows: [table] } = await db.query("SELECT to_regclass('dashboard.hr_schedule_assignments') IS NOT NULL AS ready");
+  if (!table.ready) return;
+  for (const [name, [dept, weekdays]] of Object.entries(templateCodes)) {
+    await db.query("UPDATE dashboard.hr_shift_templates SET dept_code = $3, weekdays = $4 WHERE tenant_id = $1 AND name = $2 AND dept_code = 'GEN'", [ns, name, dept, weekdays]);
+  }
+  const { rowCount } = await db.query('SELECT 1 FROM dashboard.hr_schedule_assignments WHERE tenant_id = $1 LIMIT 1', [ns]);
+  if (rowCount) return;
+  const { rows } = await db.query('SELECT id, name FROM dashboard.hr_shift_templates WHERE tenant_id = $1', [ns]);
+  const template = (name: string) => rows.find((row) => row.name === name)?.id as string | undefined;
+  const nextMonday = addDays(weekStart(today), 7);
+  for (const [plan, from] of [[fromNextWeek, nextMonday], [fromToday, today]] as const) {
+    for (const [subject, name] of Object.entries(plan)) {
+      const user = ids.get(subject), id = template(name);
+      if (!user || !id) continue;
+      await db.query(`INSERT INTO dashboard.hr_schedule_assignments (tenant_id, template_id, user_id, starts_on, created_by) VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT DO NOTHING`, [ns, id, user, from, hr]);
+      await db.query(`INSERT INTO dashboard.hr_schedule_template_events (tenant_id, template_id, actor_id, summary) VALUES ($1, $2, $3, $4)`,
+        [ns, id, hr, `Assigned from ${from}`]);
+    }
+  }
+  const person = ids.get('ns-hr');
+  if (person) {
+    await db.query(`INSERT INTO dashboard.hr_schedule_overrides (tenant_id, user_id, day, kind, starts, ends, break_minutes, reason, created_by)
+      VALUES ($1, $2, $3, 'custom', '10:00', '19:00', 60, 'Covering the late queue', $4) ON CONFLICT DO NOTHING`, [ns, person, addDays(nextMonday, 3), hr]);
+  }
 }

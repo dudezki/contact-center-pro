@@ -127,6 +127,7 @@ Vercel project `contact-center-pro` (team lucky-john-faderons-projects) builds e
 9. Live carrier dialing, inbound call routing and audio are still simulated (Telephony, dialer, campaigns).
 10. No external identity provider. Demo sign-in is synthetic; self-serve email accounts exist behind `SELF_SERVE=1` (docs/23, phase 1). Not yet on Vercel: install Resend from the Marketplace, set `EMAIL_FROM` and `SELF_SERVE=1`.
 11. **Self-serve phases 2 and 3** (docs/23): the Enterprise sales inbox, Stripe billing for Pro, and deleting workspaces 30 days after a trial ends (the trial-ended page already promises 30 days).
+12. **Profile pages for other maintained concepts** (Lucky, 2026-12-09: "all concepts like this should have profile"). Schedule templates and approval profiles have one. Still drawer-only setup screens to move to the three-column profile layout (docs/UI-STANDARDS.md, "Records: pages vs drawers"): approver groups and approval rules, point rules (Finance), teams (HR), telephony numbers and providers, model providers, HR rules and pay rates. A separate piece of work; none started.
 
 ## Conventions
 

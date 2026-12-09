@@ -74,6 +74,8 @@ const paths: Record<string, string> = {
   directory: 'M5 4h12.5v16H5zM17.5 7.5H19M17.5 12H19M17.5 16.5H19M11 11a2 2 0 1 0 0-.01M8 16a3 3 0 0 1 6 0',
   teams: 'M9.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3.5 20a6 6 0 0 1 12 0M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14.5a6 6 0 0 1 2.5 5.5',
   schedule: 'M4.5 6h15v14h-15zM4.5 10h15M8.5 3.5v4M15.5 3.5v4M8 13.5h3M13 13.5h3M8 16.5h3',
+  // A calendar with a repeat mark: a pattern that recurs, not one day.
+  'schedule-templates': 'M4.5 6h15v14h-15zM4.5 10h15M8.5 3.5v4M15.5 3.5v4M9 15.5a3 3 0 0 1 5.6-1.5M15 13v1.5h-1.5',
   'time-clock': 'M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 7.5V12l3 2',
   social: 'M17.5 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM6.5 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM17.5 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM8.7 10.8l6.6-3.6M8.7 13.2l6.6 3.6',
   share: 'M14 4h6v6M20 4l-8.5 8.5M18 13.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5.5',

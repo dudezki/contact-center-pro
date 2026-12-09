@@ -113,9 +113,9 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', global); control
 </script>
 
 <template>
-  <button ref="trigger" type="button" class="search-trigger" aria-haspopup="dialog" :aria-expanded="open" @click="show">
-    <Icon name="view" /><span class="search-trigger-text">Search…</span><kbd class="search-key" aria-hidden="true">{{ mac ? '⌘' : 'Ctrl' }} K</kbd>
-    <span class="sr-only">Search pages and records ({{ mac ? 'Command' : 'Control' }} K)</span>
+  <!-- An icon in the header's action row; the dialog it opens is the search field. -->
+  <button ref="trigger" type="button" class="ghost icon-button search-trigger" aria-haspopup="dialog" :aria-expanded="open" :data-tip="'Search ' + (mac ? '⌘' : 'Ctrl ') + 'K'" @click="show">
+    <Icon name="view" /><span class="sr-only">Search pages and records ({{ mac ? 'Command' : 'Control' }} K)</span>
   </button>
   <Teleport to="body">
     <Transition name="search-fade">

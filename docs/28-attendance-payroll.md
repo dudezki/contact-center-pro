@@ -30,10 +30,20 @@ A request applies in the approver's transaction. If what it needs is gone (the p
 - **My time** (`web/Attendance.vue`): today's shift, one primary action (Clock in → Start break / Clock out → End break), this period's totals, the DTR table, and the person's correction and leave requests, each with Cancel while it waits. Overtime reads "waiting" once sent and "not sent" otherwise, with **Send for approval** on a finished day. Times show in the workspace's HR time zone.
 - **Attendance**: a day's board (on the clock, on break, late, absent, not in yet, on leave; previous and next day) and a link to the approvals inbox with how many requests wait on the caller. The magnifier opens a person's last two weeks; HR can edit an entry directly from there.
 - **Pay periods** (`web/Payroll.vue`): open and locked periods; a period lists one timesheet per person (hours, plus rate and gross amount when the workspace pays by amounts), Lock, Reopen and Export CSV.
-- **HR rules**: the rules form and shift templates.
+- **HR rules**: the rules form. Shift templates moved to **Schedule templates** (below); the page links there.
+- **Schedule templates** (`web/ScheduleTemplates.vue`, `/workspaces/<id>/schedule-templates`, `hr` to read, `hr_manage` to change): tabs Templates, Assignments and Day overrides, with drawers for a new or edited template, Assign and Override one day (`web/ScheduleForms.vue`). Each template has its own profile page at `/schedule-templates/<code in lower case>` (`web/ScheduleTemplateProfile.vue`): shift, attendance policy, code parts and variants, ownership; who works it today with their live status, upcoming assignments, day overrides, a live attendance count; the last 30 days (on time, late, absent) and its change history. An old link by sequence number lands on the current code.
+- **My time chip** (`web/MyTimeChip.vue`, in the header for everyone with `timeclock`): a clock with a status dot and today's worked time (`47m`, `2h`). Green clocked in, amber on break, light red late (no clock-in once the template's grace period has passed), red absent (past its absent-after time), grey otherwise. Its menu shows the status and since when, the worked time, today's shift and template, Clock in / Start break / End break / Clock out, and a link to My time. It reads `GET time-clock/now` every minute and on `attendance` events.
 - **Schedule** (`web/Hr.vue`): overnight blocks read `22:00–07:00⁺¹`, the add-shift drawer offers templates and an unpaid break, and **Assign roster** adds one template for several people over a date range on chosen weekdays (clashes are skipped and counted, never overwritten).
 
 Scope is enforced on the server (`server/attendance.ts`): managers and supervisors see their direct reports (`memberships.reports_to`); HR and admins see everyone; a person outside the caller's reports is a 404. Decisions follow the approvals engine (above). Rates are only readable with `payroll`. The HR role holds `approvals`, so HR members use the inbox.
+
+## Schedule templates (migration 051)
+
+A template is a shift pattern with its own policy: name, department code (2–5 letters or digits), variant (0–99), start, end (an end at or before the start runs past midnight), work days (ISO, Mon = 1), unpaid break, **Late after** (grace minutes, 0–120, default 5) and **Absent after** (minutes after the start with no clock-in, 15–1440, default 240, never past the shift's end). HR picks only the department and variant; the database builds the code `Seq-Dept+Start+End+NextDay-Variant`, for example `001-HR080017000-00` (sequence 001, HR, 08:00–17:00, same day, variant 00). `web/schedule-code.ts` mirrors it for the live preview.
+
+Templates are assigned to people or a team **from a date until the next assignment**; assigning "no template" ends one. A person's own assignment wins over their team's. A **day override** sets one person's one day to another template, custom hours, or a rest day. No rows are written per person per day: `dashboard.hr_schedule(tenant, from, to, users)` works each day out when it is read, in this order: leave; a day override; blocks placed on the weekly schedule (`hr_shifts`, still removable there); the assigned template if the day is one of its work days. Attendance, the DTR, pay periods, the weekly schedule and the clock-in shift lookup all read it. Days from templates show on the weekly schedule outlined, with the template code in the tooltip, and are changed on the Schedule templates pages.
+
+Assignments and overrides refuse dates inside a locked pay period and dates more than a month back or a year ahead. A template that people work today or from a later date cannot be made inactive (409 `template_in_use`); an assignment that has started cannot be withdrawn, only replaced from a later date.
 
 ## Rules (per workspace, `hr_settings`)
 
@@ -93,17 +103,24 @@ All under `/api/tenants/:tenant` (writes need the app origin, `x-dashboard-actio
 | `POST leave` | `timeclock` | Ask for leave: 202 with the approval request |
 | `POST approvals/:id/decide`, `POST approvals/:id/cancel` | `approvals` | Decide or withdraw (docs/27-approvals.md) |
 | `GET hr-rules` / `PUT hr-rules` | `hr` / `hr_manage` | Rules and templates |
-| `POST hr-templates` / `PATCH hr-templates/:id` | `hr_manage` | Shift templates |
+| `GET time-clock/now` | `timeclock` | The header chip: state (`in`, `break`, `late`, `absent`, `off`), worked minutes, today's shift and template |
+| `GET schedule-templates` | `hr` | Templates with today's assigned counts, assignments, recent overrides, people, teams |
+| `GET schedule-templates/:slug` | `hr` | A template's profile (by code, or by the sequence number of an older code) |
+| `POST schedule-templates` / `PATCH schedule-templates/:id` | `hr_manage` | Create or change a template; returns `{ id, code, slug }` |
+| `POST schedule-assignments` / `DELETE schedule-assignments/:id` | `hr_manage` | Assign `{ templateId \| null, userIds \| teamId, startsOn }`; withdraw one that has not started |
+| `PUT schedule-overrides` / `DELETE schedule-overrides/:id` | `hr_manage` | Set or remove one person's one day |
 | `POST hr-shifts/roster` | `hr_manage` | Assign a template to people over dates and weekdays |
 | `PUT pay-rates/:userId` | `payroll_manage` | Hourly rate from a date |
 | `GET pay-periods`, `GET pay-periods/:starts~:ends[/export]` | `payroll` | Periods, timesheets, CSV |
 | `POST pay-periods/:key/lock`, `.../reopen` | `payroll_manage` | Lock or reopen |
 
-Every write is audited (`hr.clock_*`, `hr.dtr_request`, `hr.dtr_edit`, `hr.dtr_approve|reject|cancel`, `hr.ot_approve|reject`, `hr.leave_request|approve|reject|cancel`, plus the engine's `approval.*`, `hr.template_save`, `hr.roster_assign`, `hr.rules`, `hr.rate`, `hr.period_lock`, `hr.period_reopen`, `hr.period_export`). Clock and decision changes emit an `attendance` event on the workspace channel; the pages also refresh every minute.
+Every write is audited (`hr.clock_*`, `hr.dtr_request`, `hr.dtr_edit`, `hr.dtr_approve|reject|cancel`, `hr.ot_approve|reject`, `hr.leave_request|approve|reject|cancel`, plus the engine's `approval.*`, `hr.template_save`, `hr.schedule_assign`, `hr.schedule_unassign`, `hr.schedule_override`, `hr.schedule_override_remove`, `hr.roster_assign`, `hr.rules`, `hr.rate`, `hr.period_lock`, `hr.period_reopen`, `hr.period_export`). Clock and decision changes emit an `attendance` event on the workspace channel; the pages also refresh every minute.
 
 ## Data
 
 Migration `049_hr_attendance.sql` (forward-only, idempotent): `hr_settings`, `hr_shift_templates`, `hr_leave_requests`, `hr_time_entries` (one open work and one open break entry per person, at most 24 hours each), `hr_dtr_corrections`, `hr_overtime_approvals`, `hr_pay_rates`, `hr_pay_periods`, `hr_timesheets`, each with tenant RLS, the `_scope` policy and minimal grants. `hr_shifts` gains `template_id`, `break_minutes` and `leave_id`, and its `ends > starts` check becomes `ends <> starts` so shifts can cross midnight. Corrections gain a `cancelled` status. The migration also re-creates `dashboard.create_demo_tenant` from the `048_approvals` version so requested demos (docs/26) copy both the approval configuration and the HR tables. Isolation tests: `db/tests/attendance_isolation.sql`.
+
+Migration `051_schedule_templates.sql`: `hr_shift_templates` gains `seq`, `dept_code`, `variant`, `code` (built by the `hr_template_code` trigger), `weekdays`, `grace_minutes`, `absent_after_minutes` and who changed it; new tables `hr_schedule_assignments`, `hr_schedule_overrides` and `hr_schedule_template_events` (RLS, `_scope` policies, grants); the `dashboard.hr_schedule` function (runs as the caller, so row security applies); and `create_demo_tenant` re-created to copy the new tables. The same isolation test covers them.
 
 The file first shipped as `048_hr_attendance.sql`, which preview builds applied to the shared database. Every statement in 049 runs cleanly over what that copy created (tables, constraints, grants, seed rows), and it adds what that copy lacked (`hr_settings.ot_minimum_minutes`). The old `048_hr_attendance` row stays in `cc_schema_migrations`, harmless.
 
@@ -111,9 +128,9 @@ Owner-only helpers open engine requests for rows written outside the app: `dashb
 
 ## Demo data
 
-`scripts/seed-attendance.ts` runs after `seed-hr.ts` from `scripts/seed.ts` and `scripts/vercel-db.ts`, and only fills days that have nothing yet. Northstar pays by amounts in PHP; templates Early, Mid, Late, Night (22:00–07:00), Office and Half day; Maya Reyes works the night pattern; the last two weeks have clocked days with a late arrival past the grace period, one within it, undertime, overbreak, approved and pending overtime, an absence, a pending correction, Ana Cruz's pending vacation and Leo Tan's approved leave (the waiting correction, vacation and Maya Reyes's overtime are open in the approvals inbox); hourly rates; the previous period locked with timesheets.
+`scripts/seed-attendance.ts` runs after `seed-hr.ts` from `scripts/seed.ts` and `scripts/vercel-db.ts`, and only fills days that have nothing yet. Northstar pays by amounts in PHP; templates Early, Mid, Late, Night (22:00–07:00), Office and Half day; Maya Reyes works the night pattern; from next Monday the rostered people move onto the matching schedule templates (OPS Early, Late, Night; HR Office), Northstar's admin works Office from today, and HR has one custom-hours day override; the last two weeks have clocked days with a late arrival past the grace period, one within it, undertime, overbreak, approved and pending overtime, an absence, a pending correction, Ana Cruz's pending vacation and Leo Tan's approved leave (the waiting correction, vacation and Maya Reyes's overtime are open in the approvals inbox); hourly rates; the previous period locked with timesheets.
 
 ## Tests
 
 - `tests/attendance-rules.test.ts` (unit): overnight shifts and night split, grace boundary, undertime, overbreak, overtime approved, pending, rejected and under the minimum, rest-day work, night premium stacking, leave, attribution, period derivation, amounts.
-- `tests/hr.test.ts` (end to end, through `scripts/check-local.sh`): clocking and presence, DTR scope, corrections through the approvals inbox (202, self-approval 403, someone else's manager 404, cancel), overtime sent once per day and rejected, exact overtime and night figures on a rest day approved by HR, leave approved and cancelled, overnight overlap, rules and templates, rosters, pay periods, rates, export, lock, reopen.
+- `tests/hr.test.ts` (end to end, through `scripts/check-local.sh`): clocking and presence, DTR scope, corrections through the approvals inbox (202, self-approval 403, someone else's manager 404, cancel), overtime sent once per day and rejected, exact overtime and night figures on a rest day approved by HR, leave approved and cancelled, overnight overlap, rules, schedule templates (code, validation, assign, profile, `time-clock/now` late and rest-day override, in-use refusal, withdrawing), rosters, pay periods, rates, export, lock, reopen.

@@ -74,8 +74,10 @@ export async function directory(db: Client, tenant: string, actor: Actor) {
   const members = await roster(db, tenant);
   await enterTenant(db, tenant);
   const [files, teams] = [await records(db, tenant), await teamRows(db, tenant)];
+  // This week's scheduled shifts, including days that come from assigned schedule templates (dashboard.hr_schedule).
   const { rows: [week] } = await db.query(`SELECT count(*)::int AS shifts, coalesce(sum(extract(epoch FROM ends - starts + CASE WHEN ends <= starts THEN interval '24 hours' ELSE interval '0' END)) / 3600, 0)::int AS hours
-    FROM dashboard.hr_shifts WHERE tenant_id = $1 AND kind = 'shift' AND day BETWEEN $2::date AND $2::date + 6`, [tenant, weekStart(new Date().toISOString().slice(0, 10))]);
+    FROM dashboard.hr_schedule($1, $2::date, $2::date + 6, $3::uuid[]) WHERE kind = 'shift'`,
+    [tenant, weekStart(new Date().toISOString().slice(0, 10)), members.filter((member) => member.active).map((member) => member.id)]);
   return {
     canManage: workspace.permissions.includes('hr_manage'), steps: onboardingSteps,
     employees: members.map((member) => employee(member, files.get(member.id), teams)),
@@ -265,11 +267,16 @@ export async function schedule(db: Client, tenant: string, actor: Actor, start: 
   const members = (await roster(db, tenant)).filter((member) => member.active);
   await enterTenant(db, tenant);
   const [files, teams] = [await records(db, tenant), await teamRows(db, tenant)];
-  const { rows } = await db.query(`SELECT id, user_id AS "userId", day::text, to_char(starts, 'HH24:MI') AS starts, to_char(ends, 'HH24:MI') AS ends, kind,
-      break_minutes AS "breakMinutes", ends <= starts AS overnight, template_id AS "templateId"
-    FROM dashboard.hr_shifts WHERE tenant_id = $1 AND day BETWEEN $2::date AND $2::date + 6 ORDER BY day, starts`, [tenant, monday]);
-  const { rows: templates } = await db.query(`SELECT id, name, to_char(starts, 'HH24:MI') AS starts, to_char(ends, 'HH24:MI') AS ends, break_minutes AS "breakMinutes"
-    FROM dashboard.hr_shift_templates WHERE tenant_id = $1 AND active ORDER BY starts, name`, [tenant]);
+  // Every block of the week: placed ones (removable), and days from assigned templates and day overrides, which
+  // change on the Schedule templates pages instead (source tells them apart).
+  const { rows } = await db.query(`SELECT coalesce(s.id::text, s.source || '-' || s.user_id || '-' || s.day || '-' || s.starts) AS id, s.user_id AS "userId", s.day::text,
+      to_char(s.starts, 'HH24:MI') AS starts, to_char(s.ends, 'HH24:MI') AS ends, s.kind, s.break_minutes AS "breakMinutes", s.ends <= s.starts AS overnight,
+      s.template_id AS "templateId", s.source, t.code AS "templateCode"
+    FROM dashboard.hr_schedule($1, $2::date, $2::date + 6, $3::uuid[]) s
+    LEFT JOIN dashboard.hr_shift_templates t ON (t.tenant_id, t.id) = ($1, s.template_id)
+    ORDER BY s.day, s.starts`, [tenant, monday, members.map((member) => member.id)]);
+  const { rows: templates } = await db.query(`SELECT id, code, name, to_char(starts, 'HH24:MI') AS starts, to_char(ends, 'HH24:MI') AS ends, break_minutes AS "breakMinutes"
+    FROM dashboard.hr_shift_templates WHERE tenant_id = $1 AND active ORDER BY seq`, [tenant]);
   const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(monday + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + i); return d.toISOString().slice(0, 10); });
   return {
     canManage: workspace.permissions.includes('hr_manage'), week: monday, days,

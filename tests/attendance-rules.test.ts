@@ -167,3 +167,25 @@ test('open periods follow the last locked one, even after a frequency change', (
     [{ starts: '2026-12-16', ends: '2026-12-20' }]);
   assert.deepEqual(openPeriods(null, '2026-12-08', 'semi_monthly', '2026-01-05'), [{ starts: '2026-12-01', ends: '2026-12-15' }]);
 });
+
+test('a template block brings its own grace period and absent-after time', () => {
+  const shift = { ...span('2026-12-08T09:00', '2026-12-08T18:00'), breakMinutes: 60, graceMinutes: 10, absentAfterMinutes: 240 };
+  // Within the template's 10 minutes: not late, even though the workspace allows 5.
+  const ontime = evaluateDay(day({ shifts: [shift], work: [span('2026-12-08T09:08', '2026-12-08T18:00')] }), rules({ graceMinutes: 5 }));
+  assert.equal(ontime.lateMinutes, 0);
+  const late = evaluateDay(day({ shifts: [shift], work: [span('2026-12-08T09:11', '2026-12-08T18:00')] }), rules({ graceMinutes: 5 }));
+  assert.equal(late.lateMinutes, 11);
+  // No clock-in: upcoming, then not in, late once past the grace period, absent four hours after the start.
+  const at9 = (time: string) => evaluateDay(day({ shifts: [shift], now: at(`2026-12-08T${time}`) }), rules());
+  assert.equal(at9('08:30').status, 'upcoming');
+  assert.deepEqual([at9('09:05').status, at9('09:05').overdue], ['not_in', false]);
+  assert.deepEqual([at9('09:10').status, at9('09:10').overdue], ['not_in', true]);
+  assert.equal(at9('12:59').status, 'not_in');
+  assert.deepEqual([at9('13:00').status, at9('13:00').overdue], ['absent', false]);
+});
+
+test('without a template policy the day is absent only once the shift has ended', () => {
+  const shift = { ...span('2026-12-08T09:00', '2026-12-08T18:00'), breakMinutes: 60 };
+  assert.equal(evaluateDay(day({ shifts: [shift], now: at('2026-12-08T17:59') }), rules()).status, 'not_in');
+  assert.equal(evaluateDay(day({ shifts: [shift], now: at('2026-12-08T18:00') }), rules()).status, 'absent');
+});

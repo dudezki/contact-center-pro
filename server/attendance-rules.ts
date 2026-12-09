@@ -15,8 +15,10 @@ export const defaultRules: Rules = { graceMinutes: 5, nightRate: 0.1, otRate: 0.
 
 export type DayInput = {
   date: string;
-  // Scheduled work blocks (shift and training) and the unpaid break minutes they include.
-  shifts: (Span & { breakMinutes: number })[];
+  // Scheduled work blocks (shift and training) and the unpaid break minutes they include. A block from a schedule
+  // template carries that template's policy: its grace period, and how long after the start a day with no clock-in
+  // counts as absent. Without them the workspace's grace period applies and the day is absent once the shift ends.
+  shifts: (Span & { breakMinutes: number; graceMinutes?: number | null; absentAfterMinutes?: number | null })[];
   // Approved leave that day, in minutes, and whether it is paid. Leave replaces the schedule.
   leave: { minutes: number; paid: boolean } | null;
   // Clocked work and breaks. An open entry ends at `now` and marks the day as still running.
@@ -31,6 +33,8 @@ export type DayInput = {
 export type DayStatus = 'leave' | 'rest' | 'upcoming' | 'not_in' | 'absent' | 'on_clock' | 'present' | 'rest_day_work';
 export type DayResult = {
   date: string; status: DayStatus; restDay: boolean; open: boolean;
+  // No clock-in yet and the grace period has passed: the day is late now (status not_in until it turns absent).
+  overdue: boolean;
   firstIn: number | null; lastOut: number | null;
   scheduledMinutes: number; workedMinutes: number; breakMinutes: number; regularMinutes: number;
   lateMinutes: number; undertimeMinutes: number; overbreakMinutes: number;
@@ -103,20 +107,26 @@ export function evaluateDay(input: DayInput, rules: Rules): DayResult {
   const lastOut = work.length && !open ? Math.max(...work.map((span) => span.end)) : null;
   const shiftStart = shifts[0]?.start;
   const shiftEnd = shifts.at(-1)?.end;
+  // The policy of the day's first block (the one lateness is measured from).
+  const first = onLeave ? undefined : [...input.shifts].sort((a, b) => a.start - b.start)[0];
+  const grace = first?.graceMinutes ?? rules.graceMinutes;
+  const absentAt = shiftStart === undefined ? undefined
+    : first?.absentAfterMinutes ? Math.min(shiftEnd!, shiftStart + first.absentAfterMinutes * minute) : shiftEnd;
   const late = firstIn !== null && shiftStart !== undefined ? minutes(Math.max(0, firstIn - shiftStart)) : 0;
   const undertime = lastOut !== null && shiftEnd !== undefined ? minutes(Math.max(0, shiftEnd - lastOut)) : 0;
   const breakMinutes = minutes(length(breaks));
 
   let status: DayStatus;
   if (onLeave) status = 'leave';
-  else if (!work.length) status = restDay ? 'rest' : input.now < shiftStart! ? 'upcoming' : input.now < shiftEnd! ? 'not_in' : 'absent';
+  else if (!work.length) status = restDay ? 'rest' : input.now < shiftStart! ? 'upcoming' : input.now < absentAt! ? 'not_in' : 'absent';
   else if (open) status = 'on_clock';
   else status = restDay ? 'rest_day_work' : 'present';
 
   return {
     date: input.date, status, restDay, open, firstIn, lastOut,
+    overdue: status === 'not_in' && input.now >= shiftStart! + grace * minute,
     scheduledMinutes: scheduled, workedMinutes: minutes(length(net)), breakMinutes, regularMinutes: regular,
-    lateMinutes: late > rules.graceMinutes ? late : 0,
+    lateMinutes: late > grace ? late : 0,
     undertimeMinutes: undertime,
     overbreakMinutes: Math.max(0, breakMinutes - allowedBreak),
     otWorkedMinutes: otWorked, otMinutes: otCounted, otPendingMinutes: otPending,
