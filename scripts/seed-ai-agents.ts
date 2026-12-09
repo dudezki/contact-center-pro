@@ -3,6 +3,8 @@
 // - The first four (round 1) go only into a workspace that has never had an agent (no agents, no agent audit entries).
 // - Later samples (round 2) go into any demo workspace once: an audit entry `ai_agent.sample:<key>` records it, so a
 //   deleted sample is not added again. They use only the data tools that exist (there is no HR data tool yet).
+// - The Gatekeeper sample also becomes the workspace's default inbound agent (voice_settings.inbound_agent_id), and
+//   is skipped where the workspace already has a Gatekeeper, so a deploy never adds a second inbound agent.
 import type pg from 'pg';
 
 const samples = [
@@ -48,6 +50,18 @@ const samples = [
       outbound: { opening: 'Hi, this is Olivia calling from Northstar Contact Solutions. Is now a good time for a quick question?', voicemail: 'leave_message',
         voicemailMessage: 'Hi, this is Olivia from Northstar Contact Solutions. Sorry we missed you. We will try again soon, or call us back at your convenience.' },
       limits: { maxCallMinutes: 8 }, models: { stt: null, llm: null, tts: null, voice: null } } } },
+  // The workspace Gatekeeper (docs/15-voice-agent.md): the default inbound agent that answers every inbound call
+  // without a voice agent of its own. Same name as Assistants' one-click New Gatekeeper, with Northstar's prompt.
+  { round: 2, key: 'gatekeeper', gatekeeper: true, tenant: 'northstar', admin: 'ns-admin', name: 'Inbound Agent (Gatekeeper)', nickname: 'Ava', delegate: false,
+    tools: [], roles: ['admin', 'manager', 'supervisor'],
+    purpose: 'Answers every inbound call first: finds out what the caller needs, then helps, routes or hands off.',
+    instructions: 'You answer inbound calls for Northstar Contact Solutions. Greet the caller, then find out in one or two questions why they are calling. Answer simple questions about the call yourself. For billing, orders, technical problems or a complaint, say who will help and hand the call to a person. If the caller asks for a person at any time, hand off at once. Never ask for card numbers, passwords or one-time codes. Confirm the caller’s name and a callback number before you hand off, and keep every answer short.',
+    voice: { direction: 'inbound', profile: { schema: 'cc.voice-agent/v1', talkProvider: 'workspace',
+      identity: { name: 'Ava', role: 'the front desk that answers every inbound call for Northstar Contact Solutions' }, language: 'English', tone: 'friendly',
+      disclosure: 'You’re speaking with an AI assistant from Northstar. This call may be recorded.',
+      inbound: { greeting: 'Thank you for calling Northstar Contact Solutions. This is Ava. How can I help you today?' },
+      outbound: { opening: '', voicemail: 'hang_up', voicemailMessage: '' },
+      limits: { maxCallMinutes: 10 }, models: { stt: null, llm: null, tts: null, voice: null } } } },
   { round: 2, key: 'operations-audit', tenant: 'beacon', admin: 'beacon-admin', name: 'Operations audit', nickname: 'Oscar', delegate: false,
     tools: ['workload_overview', 'list_conversations'], roles: ['admin', 'manager'],
     purpose: 'Audits the queues: waiting conversations, workload and anything breaching target.',
@@ -66,8 +80,11 @@ export async function seedAiAgents(db: pg.Client | pg.PoolClient) {
         EXISTS (SELECT 1 FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND name = $2) AS present,
         EXISTS (SELECT 1 FROM dashboard.audit WHERE tenant_id = $1 AND action LIKE 'ai_agent.%') AS touched,
         EXISTS (SELECT 1 FROM dashboard.audit WHERE tenant_id = $1 AND action = $3) AS seeded,
-        (SELECT count(*)::int FROM dashboard.ai_layer_agents WHERE tenant_id = $1) AS agents`, [target.tenant, sample.name, marker]);
+        (SELECT count(*)::int FROM dashboard.ai_layer_agents WHERE tenant_id = $1) AS agents,
+        EXISTS (SELECT 1 FROM dashboard.voice_settings WHERE tenant_id = $1 AND inbound_agent_id IS NOT NULL) AS has_gatekeeper`, [target.tenant, sample.name, marker]);
     if (state.present || ('round' in sample ? state.seeded || state.agents >= 20 : state.touched)) continue;
+    // A workspace that already has a Gatekeeper keeps it; the sample is not marked, so nothing changes there.
+    if ('gatekeeper' in sample && state.has_gatekeeper) continue;
     // The nickname only when still free in the workspace (an admin may have used it).
     const { rows: [{ taken }] } = await db.query('SELECT EXISTS (SELECT 1 FROM dashboard.ai_layer_agents WHERE tenant_id = $1 AND lower(nickname) = lower($2)) AS taken',
       [target.tenant, sample.nickname]);
@@ -77,6 +94,10 @@ export async function seedAiAgents(db: pg.Client | pg.PoolClient) {
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12) RETURNING id`,
       [target.tenant, sample.name, sample.purpose, sample.instructions, sample.tools, sample.roles ?? [], sample.delegate, taken ? null : sample.nickname,
         voice?.direction ?? null, voice ? JSON.stringify(voice.profile) : null, voice ? 1 : 0, target.admin]);
+    // Make it the Gatekeeper, as New Gatekeeper does (server/voice.ts createGatekeeper), keeping any voice backend set.
+    if ('gatekeeper' in sample) await db.query(`INSERT INTO dashboard.voice_settings (tenant_id, inbound_agent_id, updated_by) VALUES ($1, $2, $3)
+      ON CONFLICT (tenant_id) DO UPDATE SET inbound_agent_id = excluded.inbound_agent_id, updated_by = excluded.updated_by, updated_at = now()
+      WHERE voice_settings.inbound_agent_id IS NULL`, [target.tenant, row.id, target.admin]);
     if (marker) await db.query(`INSERT INTO dashboard.audit (actor_id, tenant_id, action, outcome, correlation_id, target_id)
       VALUES ($1, $2, $3, 'success', gen_random_uuid(), $4)`, [target.admin, target.tenant, marker, row.id]);
     added++;

@@ -237,4 +237,8 @@ its test and phone calls. Admins see every entry; other members see setup change
 - **Sample agents** (`scripts/seed-ai-agents.ts`): besides the first four, the demo adds an HR coordinator (Hana),
   Operations audit (Oscar), Lead qualifier (Leo) and Customer care advisor (Sofia) to Northstar, and Operations audit
   to Beacon, once each (an `ai_agent.sample:<key>` audit entry records it, so a deleted sample is not re-added). They
-  use the existing data tools; there is no HR data tool yet.
+  use the existing data tools; there is no HR data tool yet. Northstar also gets Olivia, an outbound caller, and its
+  **Gatekeeper**, "Inbound Agent (Gatekeeper)" (Ava, with a Northstar greeting and front-desk instructions), set as the
+  workspace's default inbound agent. The Gatekeeper sample is skipped where a workspace already has a Gatekeeper, so a
+  deploy never adds a second one. Demo-request copies get the agent but not the Gatekeeper role: `voice_settings` is
+  not in `create_demo_tenant`'s copy list.
