@@ -5,10 +5,11 @@ defaults". It reads the locked organisation hierarchy (docs/29, decisions 15–1
 engine (docs/27). **Nothing here is built yet.** The build order below: approval this page first, then PR A.
 
 **Approved screen designs (Lucky, 2026-12-10):** the PR A screens are approved in Figma, section "Organisation
-hierarchy — for approval" in file `xall1f0svqGOY6F7EfMiIn`: H01 pick-your-layout, H02 the tree as an **org chart
-canvas** (unit cards with head, code chip and people, elbow connectors, vacant state, add-affordances — not a
-table), H03 the unit drawer (code, reports to, head with start date, expected people), H04 the Confirm step, and
-H05 the unit profile page. These screens gate PR A's code.
+hierarchy — for approval" in file `xall1f0svqGOY6F7EfMiIn` —
+[open the section](https://www.figma.com/design/xall1f0svqGOY6F7EfMiIn/?node-id=14-182): H01 pick-your-layout, H02
+the tree as an **org chart canvas** (unit cards with head, code chip and people, elbow connectors, vacant state,
+add-affordances — not a table), H03 the unit drawer (code, reports to, head with start date, expected people), H04
+the Confirm step, and H05 the unit profile page. These screens gate PR A's code.
 
 The engine today knows three kinds of approver: a group, one person, and a request kind's `defaultApprovers`. This
 plan adds **resolvers** — approvers computed from the org chart at request time — so a workspace needs no hand-set
