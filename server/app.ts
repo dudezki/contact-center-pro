@@ -48,6 +48,7 @@ import { createQuotes, defaultPeriod, deleteQuote, periodSegment, points, quoteD
 import { hrRoute } from './hr.ts';
 import { attendanceRoute } from './attendance.ts';
 import { scheduleRoute } from './schedules.ts';
+import { orgRoute } from './org.ts';
 import { displayName } from './names.ts';
 import { conversations, download, exportsFor, overview, processExports, queueExport, updateConversation } from './workspace.ts';
 import { analytics } from './analytics.ts';
@@ -570,6 +571,14 @@ async function api(req: IncomingMessage, res: ServerResponse, path: string, corr
     if (attendancePath) {
       const [, id, module, child, suffix] = attendancePath;
       const handled = await attendanceRoute(db, uuid(id), actor, method!, module!, child, suffix, body, correlation);
+      if (handled !== undefined) return handled;
+    }
+
+    // The organisation chart (server/org.ts): layout, levels, units with their heads, placements and confirmation.
+    const orgPath = /^\/api\/tenants\/([^/]+)\/org(?:\/(layout|levels|units|placements|confirm))?(?:\/([^/]+))?$/.exec(path);
+    if (orgPath) {
+      const [, id, part, child] = orgPath;
+      const handled = await orgRoute(db, uuid(id), actor, method!, part, child, body, correlation);
       if (handled !== undefined) return handled;
     }
 

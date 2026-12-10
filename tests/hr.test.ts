@@ -370,3 +370,64 @@ test('Attendance: clock, DTR, approvals, overnight shifts, rosters and pay perio
   const current = (await call(T + '/pay-periods', hr)).data.periods.find((period: { status: string }) => period.status === 'open');
   assert.equal((await call(`${T}/pay-periods/${current.key}/lock`, hr, 'POST')).status, 409);
 });
+
+// The organisation chart (server/org.ts, docs/29). Test files run at the same time, so Northstar's sample chart stays
+// unconfirmed (its reporting lines feed other tests) and this adds and removes a unit of its own; confirming is tested
+// on Atlas, whose reporting lines no other test reads.
+test('Organisation: chart, guards, placements and confirm', async () => {
+  const hr = await signIn('ns-hr');
+  const agent = await signIn('ns-agent');
+  const tenants = (await call('/me/tenants', hr)).data as { id: string; displayName: string }[];
+  const ns = tenants.find((item) => item.displayName.startsWith('Northstar'));
+  assert.ok(ns);
+  const O = '/tenants/' + ns.id + '/org';
+  type Unit = { id: string; slug: string; name: string; levelId: string; parentId: string | null; defaultHome: boolean; head: { id: string } | null; standIn: { unit: string } | null };
+  type Chart = { canManage: boolean; confirmed: boolean; today: string; levels: { id: string; position: number; name: string; nests: boolean; units: number }[]; units: Unit[]; people: { id: string; slug: string | null; unitId: string | null }[] };
+
+  assert.equal((await call(O, agent)).status, 403, 'an agent cannot open the organisation');
+  const chart = (await call(O, hr)).data as Chart;
+  assert.equal(chart.canManage, true);
+  assert.equal(chart.confirmed, false, 'the sample chart is left unconfirmed');
+  const unit = (slug: string) => chart.units.find((item) => item.slug === slug)!;
+  assert.ok(unit('manila-site') && unit('team-a') && unit('general').defaultHome, 'the sample chart is seeded');
+  assert.equal(unit('operations').head, null);
+  assert.equal(unit('operations').standIn?.unit, 'Manila site', 'a vacant post shows the head above as standing in');
+  const team = chart.levels.find((level) => level.nests)!;
+  const site = chart.levels.find((level) => level.position === 1)!;
+
+  // A pod of its own under Team A, and the guards around it.
+  const added = await call(O + '/units', hr, 'POST', { name: 'Test pod', code: 'TPOD', parentId: unit('team-a').id, expected: 4 });
+  assert.equal(added.status, 200, JSON.stringify(added.data));
+  const pod = added.data as { id: string; slug: string };
+  assert.equal((await call(O + '/units', hr, 'POST', { name: 'Another', code: 'TPOD', parentId: unit('team-a').id })).data.code, 'org_unit_exists');
+  assert.equal((await call(O + '/units/' + pod.id, hr, 'PATCH', { levelId: site.id })).data.code, 'org_level_order', 'a site cannot sit under a team');
+  assert.equal((await call(O + '/units/' + unit('team-a').id, hr, 'PATCH', { parentId: pod.id })).data.code, 'org_cycle', 'a unit cannot move under its own branch');
+  assert.equal((await call(O + '/levels/' + team.id, hr, 'DELETE')).status, 409, 'a level in use stays');
+  assert.equal((await call(O + '/units/' + unit('ceo').id, hr, 'DELETE')).data.code, 'unit_required');
+
+  // Its page, a placement, and removal once it is empty.
+  const profile = await call(O + '/units/' + pod.slug, hr);
+  assert.equal(profile.status, 200);
+  assert.equal(profile.data.unit.parent.slug, 'team-a');
+  assert.equal((await call(O + '/units/no-such-unit', hr)).status, 404);
+  const quality = chart.people.find((person) => person.slug === 'ns-quality')!;
+  assert.equal((await call(O + '/placements', hr, 'PUT', { userId: quality.id, unitId: pod.id, startsOn: chart.today })).status, 200);
+  assert.equal(((await call(O + '/units/' + pod.slug, hr)).data.members as { id: string }[]).some((member) => member.id === quality.id), true);
+  assert.equal((await call(O + '/units/' + pod.id, hr, 'DELETE')).data.code, 'unit_has_people');
+  assert.equal((await call(O + '/placements', hr, 'PUT', { userId: quality.id, unitId: unit('manila-site').id, startsOn: chart.today })).status, 200);
+  assert.equal((await call(O + '/units/' + pod.id, hr, 'DELETE')).status, 200);
+  assert.equal(((await call(O, hr)).data as Chart).confirmed, false, 'editing never confirms');
+
+  // Confirming on Atlas: reporting lines then follow the chart, and the layout is fixed.
+  const admin = await signIn('atlas-admin');
+  const atlas = ((await call('/me/tenants', admin)).data as { id: string; displayName: string }[]).find((item) => !item.displayName.startsWith('Northstar'));
+  assert.ok(atlas);
+  const A = '/tenants/' + atlas.id + '/org';
+  const before = (await call(A, admin)).data as Chart;
+  assert.equal(before.confirmed, false);
+  assert.equal((await call(A + '/confirm', admin, 'POST', {})).status, 200);
+  assert.equal((await call(A + '/confirm', admin, 'POST', {})).status, 409, 'confirming twice is refused');
+  assert.equal(((await call(A, admin)).data as Chart).confirmed, true);
+  assert.equal((await call(A + '/layout', admin, 'PUT', { layout: 'corporate' })).data.code, 'org_confirmed');
+  assert.equal((await call('/tenants/' + atlas.id + '/org', agent)).status, 404, 'another workspace is out of reach');
+});

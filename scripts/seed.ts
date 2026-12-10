@@ -11,6 +11,7 @@ import { seedCampaigns } from './seed-campaigns.ts';
 import { seedNames } from './seed-names.ts';
 import { seedIcp } from './seed-icp.ts';
 import { seedApprovals } from './seed-approvals.ts';
+import { seedOrg } from './seed-org.ts';
 
 const identities = ['jordan', 'atlas-agent', 'atlas-admin', 'beacon-admin', 'provisioner', 'subscription-admin', 'platform-admin', 'invitee',
   'ns-admin', 'ns-manager', 'ns-quality', 'ns-agent'];
@@ -299,6 +300,7 @@ try {
   await db.query('SELECT dashboard.companies_from_contacts()');
   await seedIcp(db);
   await seedApprovals(db);
+  await seedOrg(db);
   await db.query('SELECT dashboard.link_call_samples()');
   await db.query('COMMIT');
   console.log(JSON.stringify(credentials, null, 2));
