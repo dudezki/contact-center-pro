@@ -9,7 +9,10 @@ hierarchy — for approval" in file `xall1f0svqGOY6F7EfMiIn` —
 [open the section](https://www.figma.com/design/xall1f0svqGOY6F7EfMiIn/?node-id=14-182): H01 pick-your-layout, H02
 the tree as an **org chart canvas** (unit cards with head, code chip and people, elbow connectors, vacant state,
 add-affordances — not a table), H03 the unit drawer (code, reports to, head with start date, expected people), H04
-the Confirm step, and H05 the unit profile page. These screens gate PR A's code.
+the Confirm step, and the unit profile pages by level — H05 Operations (the department example), H06 Manila site
+(Units with children, people grid, history), H07 Team A (members list, no child units). One profile layout serves
+every level (docs/29 decision 1); columns sit 32px inside the content like every record page. These screens gate
+PR A's code.
 
 The engine today knows three kinds of approver: a group, one person, and a request kind's `defaultApprovers`. This
 plan adds **resolvers** — approvers computed from the org chart at request time — so a workspace needs no hand-set
