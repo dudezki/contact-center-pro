@@ -224,6 +224,58 @@ below owns its fix.
 - After merging: check the production deploy and one new demo request.
 - Rolling the code back through Vercel is safe, because every schema change only adds and `reports_to` stays filled.
 
+### Fixes for the gaps (agreed with Lucky 2026-12-11; designs, not built)
+
+1. **The chart writes `reports_to` (PR A).**
+   - Add `dashboard.org_sync_reports_to(p_tenant)`. It sets each member's `reports_to` to their nearest head as of
+     today, skipping the member themselves, and updates only the rows that changed.
+   - Call it in the same transaction as every chart write: a head, a home unit, a moved unit, or Confirm.
+   - Also call it from the lazy sweep that escalation uses, so a change dated in the future takes effect on its day.
+   - No reader of `reports_to` changes; it is no longer set by hand.
+2. **One default-approver function (PR B).**
+   - Add `dashboard.hr_default_approvers(p_tenant, p_subject, p_by) RETURNS uuid[]`, owner-only.
+   - It returns the nearest head plus the members with `hr_manage`, minus the requester and the subject, with the
+     admins as the last stand-in.
+   - `open_hr_request` uses it, and `defaultApprovers` in `server/attendance.ts` becomes a call to it.
+   - A test checks that both entry points return the same list.
+3. **The backfill builds the default chart from today's links (PR A migration).** For each workspace that has no
+   units yet:
+   - apply the Contact center preset;
+   - create a root unit headed by the oldest active admin, and a General team;
+   - for each manager with reports, top of the chain first, create "<Manager>'s team" under their own manager's team
+     (or General), headed by the manager, with their reports placed in it;
+   - place everyone else in General.
+
+   Skip workspaces that already have units, so a re-run changes nothing. Today's managers stay default approvers when
+   PR B lands.
+4. **Loop guards (PR A).**
+   - A `BEFORE INSERT OR UPDATE OF parent_id` trigger on `org_units` walks up from the new parent and refuses with
+     `org_cycle` if it reaches the unit itself.
+   - The same trigger on `memberships.reports_to` keeps old data free of loops too.
+   - The backfill drops any link that is part of a loop and writes an audit line, so an admin can fix it.
+   - `org_heads` stops after 20 levels as a second guard.
+5. **Previews against the production database.**
+   - PR A only adds tables and runs the repeatable backfill. Nothing reads the chart, so production behaves as
+     today.
+   - PR B is the switch: production runs its code only after the merge deploys.
+   - PR B's preview runs against the production database, so use it only with demo accounts and don't act there as
+     a real user.
+6. **Live status without new channel types (Phase 4).**
+   - **Peers:** online, on break and offline go in the presence data on the existing `t:<tenant>:online` channel.
+     The server derives the value from the time-clock record, so a client can't set it.
+   - **Heads:** on clock in, break and clock out, an outbox event goes out after commit to each head up the chain on
+     their existing `t:<tenant>:u:<head>` channel. It carries late, absent and minutes worked.
+   - **HR:** keeps polling the attendance board, which `visible()` already filters.
+   - Tokens keep today's size.
+   - **To settle with Lucky:** this shows online and on break to the whole workspace, not just peers in the same
+     unit. If that is too wide, peers poll instead.
+7. **Department codes (PR A).**
+   - Add `org_units.code`. A person's department is the nearest unit above them with a code; with none, the
+     `hr_employees.department` text shows.
+   - Schedule template codes use the unit's code when there is one, and otherwise the department HR picks in the
+     template today.
+   - Nothing is rewritten or deleted.
+
 ## Open points (proposed defaults; settle with Lucky before each relevant PR)
 
 1. **Escalation time:** 48 hours, workspace-settable, `0 = never`, one window per workspace, frozen per request.
