@@ -178,6 +178,52 @@ chart.
   approving in the head's place; a head's attendance board covering their branch with a 404 outside it.
 - No new external service, so `tests/mock-anthropic.ts` needs no extension.
 
+## Audit against main (2026-12-10, at 0971f77)
+
+Lucky kept this page's order (chart first). Checking the plan against the code on main found these gaps; each PR
+below owns its fix.
+
+1. **`reports_to` is read in six places, and this plan converts two.**
+   - The six: `server/attendance.ts` (`visible()`, `defaultApprovers`), `open_hr_request` (SQL), `server/hr.ts`,
+     `server/details.ts`, `server/callcenter.ts` (who may barge, the floor's manager line) and `server/analytics.ts`
+     (the team scope).
+   - **PR A:** once a workspace confirms its chart, the chart writes `memberships.reports_to` (a person's head, as of
+     today), and the field is no longer set by hand. Every reader then stays consistent without converting each one.
+     Keep the column; never drop it.
+2. **Default approvers are written twice:** `defaultApprovers` in `server/attendance.ts` and `open_hr_request` in SQL
+   (049, re-created in 050). **PR B** changes both in the same PR and tests both paths.
+3. **Nothing in the app sets `reports_to` today; only `scripts/seed.ts` does.** Locally, 4 of 14 memberships have one,
+   one level deep.
+   - So the mapping in **PR A** has little to map. Done naively, existing workspaces put nearly everyone in General
+     under an admin, and managers stop being default approvers when PR B lands.
+   - The mapping creates one team for each manager who has reports, headed by that manager, with their reports
+     placed in it.
+4. **Nothing stops reporting loops.** `memberships` only checks that `reports_to <> user_id`, so A → B → A is allowed.
+   - **PR A:** the unit tree refuses loops in the database (a trigger on the parent), and `org_heads` stops at a
+     depth cap as a second guard.
+5. **Preview builds migrate the production database.** PR A's migration and backfill for existing workspaces run on
+   production at the first preview push, before merge.
+   - They must be idempotent: guard each insert with `NOT EXISTS`.
+   - They must change no behaviour until PR B reads the chart.
+   - An abandoned preview leaves the tables on production, because migrations are forward-only.
+6. **Live status (Phase 4).** A channel per unit makes a site head's Ably token list every unit in the branch. That
+   can run to hundreds of channels, and a wildcard would leak to peers.
+   - **Cheaper route:** peers get online, on break and offline from the existing presence on `t:<tenant>:online`.
+   - Late, absent and minutes worked are published to each head up the chain on their existing user channel,
+     `t:<tenant>:u:<user>`.
+   - Settle this before Phase 4 is designed.
+7. **The employee department is free text** (`hr_employees.department`, default "Operations"), while schedule
+   templates use department codes (decision 10). When the chart links them, keep the text as a display fallback.
+
+**Rollout for each PR:**
+- Before merging:
+  - migrations take the next free number when the PR is cut;
+  - each re-created `create_demo_tenant` starts from the latest one;
+  - run the isolation tests and a clean-environment `scripts/check-local.sh`;
+  - check the Northstar seed and one demo copy on the preview.
+- After merging: check the production deploy and one new demo request.
+- Rolling the code back through Vercel is safe, because every schema change only adds and `reports_to` stays filled.
+
 ## Open points (proposed defaults; settle with Lucky before each relevant PR)
 
 1. **Escalation time:** 48 hours, workspace-settable, `0 = never`, one window per workspace, frozen per request.
