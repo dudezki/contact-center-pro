@@ -149,6 +149,17 @@ Notice shown at "Confirm organisation":
 29. **The basic org chart is on every plan,** because approvals and My Team depend on it. The HR modules (attendance,
     payroll) stay on their plans.
 
+## Subscription spend reporting (decisions 30–35, locked with Lucky 2026-12-10)
+
+There are no cost centers and no budget ledger. What a unit costs the subscription is a derived, read-only report — nothing to set up beyond the org setup every workspace already has.
+
+30. **Report only.** No budget entries, no deductions, no separate spend-holder type. A unit's subscription spend is computed from the chart and shown; it is never charged, withheld or enforced.
+31. **Inclusion is set at sign-up.** It rides on the subscription the workspace starts on: Enterprise workspaces get the report from the start; Basic and Pro do not. It is not user-selectable at runtime, and can be revisited only when real billing lands (B-20).
+32. **Attribution.** Only active seats are billed (decision 27), so a unit's share for a period is its placed active members as a share of the workspace's active members, over the workspace's subscription cost for that period. Vacant posts and planned hires shift no money; they appear as forecast only.
+33. **Visibility: the top-level member of the chart.** The head of the top-level unit (the CEO) sees the per-unit report. No one else sees unit-level spend. Platform admins see workspace totals, as today.
+34. **Currency follows the workspace's setup.** The report displays whatever currency the workspace's setup uses.
+35. **It never touches billing.** Until Stripe billing exists (B-20) the figures are the estimate from `web/plans.ts` placeholder prices, labelled as decision 28 requires ("before tax", "plus usage, billed separately"). Charges and invoices are untouched.
+
 ## Phases
 
 | Phase | Scope |
@@ -157,6 +168,7 @@ Notice shown at "Confirm organisation":
 | 2. Approvals and visibility | Approver resolvers in the approval engine: nearest head, escalation, delegation. Branch rights for heads; `visible()` in server/attendance.ts follows the branch instead of direct reports. |
 | 3. My Team | The page and cards above, designed in Figma first. |
 | 4. Live status | Per-unit channels and the privacy rule. |
+| 5. Spend reporting | The read-only per-unit subscription spend report (decisions 30–35): computed from the chart on each period, shown to the top-level member only, included by the starting tier. Small; a read endpoint plus a report page. |
 
 ## Open points to settle when work starts
 
