@@ -11,7 +11,7 @@ Claude Code is paused until its usage resets on **2026-12-10**. OpenCode carries
 **Where things stand (2026-12-09)**
 
 - Production (`main`, https://contact-center-pro.vercel.app) runs everything up to #74: configurable approvals (#71, #72, migration 048), HR attendance, DTR, shifts, night differential and pay periods (#70, migration 049), `serve.sh` with its terminal dashboard (#73, #74). Demo logins are emailed through Gmail SMTP (#68, #69).
-- **#75 is open:** approval notices in the header bell (migration **050**). Requests opened by SQL (seed, demo copies, HR backfill) never notified anyone, so the bell stayed empty while the Approvals inbox showed them. Merge it only when Lucky says so. After it merges, the next free migration is **051**.
+- **#75 (merged):** approval notices in the header bell (migration **050**). Requests opened by SQL (seed, demo copies, HR backfill) notify through it. 051 is taken (`051_schedule_templates.sql`), so the next free migration is **052**.
 - No other PR is open.
 
 **How to work here**
@@ -128,7 +128,7 @@ Vercel project `contact-center-pro` (team lucky-john-faderons-projects) builds e
 10. No external identity provider. Demo sign-in is synthetic; self-serve email accounts exist behind `SELF_SERVE=1` (docs/23, phase 1). Not yet on Vercel: install Resend from the Marketplace, set `EMAIL_FROM` and `SELF_SERVE=1`.
 11. **Self-serve phases 2 and 3** (docs/23): the Enterprise sales inbox, Stripe billing for Pro, and deleting workspaces 30 days after a trial ends (the trial-ended page already promises 30 days).
 12. **Profile pages for other maintained concepts** (Lucky, 2026-12-09: "all concepts like this should have profile"). Schedule templates and approval profiles have one. Still drawer-only setup screens to move to the three-column profile layout (docs/UI-STANDARDS.md, "Records: pages vs drawers"): approver groups and approval rules, point rules (Finance), teams (HR), telephony numbers and providers, model providers, HR rules and pay rates. A separate piece of work; none started.
-13. **Organisation hierarchy** (docs/29-org-hierarchy.md): the plan is agreed and locked (Lucky, 2026-12-09) but not built, deferred for budget. Start from that page; phase 1 is the data model and HR › Org setup.
+13. **Organisation hierarchy and approval defaults (Lucky, 2026-12-10: "hierarchy plan and implementation for the approval defaults")** — scope updated from "deferred": build docs/30-approval-resolvers.md in order. PR A the chart data and defaults (Phase 1 of docs/29, sliced to serve approval defaults) with the HR › Org setup screen (Figma first); PR B resolver-based default approvers for the HR request kinds and branch-based attendance visibility; PR C profile resolver steps, escalation and delegation (plan-only until Lucky approves that slice). docs/29 stays the locked chart design; docs/30 is the resolver plan. Next free migrations per PR are from 052 on.
 
 ## Conventions
 
