@@ -1,8 +1,9 @@
-# Approver resolvers (planned, not built)
+# Approver resolvers (PR A built; PR B and C planned)
 
 **Status:** plan drafted 2026-12-10 on Lucky's direction — "hierarchy plan and implementation for the approval
 defaults". It reads the locked organisation hierarchy (docs/29, decisions 15–18) and feeds the existing approval
-engine (docs/27). **Nothing here is built yet.** The build order below: approval this page first, then PR A.
+engine (docs/27). **PR A is built** (docs/29, "As built"); PR B and PR C are not. The build order below: approval this page
+first, then PR A.
 
 **Approved screen designs (Lucky, 2026-12-10):** the PR A screens are approved in Figma, section "Organisation
 hierarchy — for approval" in file `xall1f0svqGOY6F7EfMiIn` —
@@ -225,6 +226,13 @@ below owns its fix.
 - Rolling the code back through Vercel is safe, because every schema change only adds and `reports_to` stays filled.
 
 ### Fixes for the gaps (agreed with Lucky 2026-12-11; designs, not built)
+
+**As built in PR A (2026-12-11):** fixes 1, 3 and 4 are in migration 052 and `server/org.ts`, with these
+differences. Fix 1: `org_sync_reports_to` writes `reports_to` only after the workspace confirms its chart (before
+that it only checks for loops), and there is no sweep yet for future-dated changes. Fix 3: the root is headed by the
+first active admin ordered by member slug, not the oldest. Fix 4: the guards are constraint triggers that run after the change, and
+the walk stops at 50 steps, not 20. The screen lives under **Settings › Organisation**, as in the approved Figma.
+Fix 7 is partly built: units carry a code, but schedule template codes don't use it yet.
 
 1. **The chart writes `reports_to` (PR A).**
    - Add `dashboard.org_sync_reports_to(p_tenant)`. It sets each member's `reports_to` to their nearest head as of

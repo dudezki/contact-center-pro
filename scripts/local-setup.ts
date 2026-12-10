@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import pg from 'pg';
 import { seedCampaigns } from './seed-campaigns.ts';
 import { seedNames } from './seed-names.ts';
+import { seedOrg } from './seed-org.ts';
 import { passwordHash } from '../server/auth.ts';
 
 const admin = process.env.LOCAL_DATABASE_ADMIN_URL ?? 'postgresql://cc_owner:local-only-owner-password@127.0.0.1:55432/contact_center';
@@ -78,9 +79,11 @@ if (count === 0) {
     await owner.query('BEGIN');
     const campaigns = await seedCampaigns(owner);
     const renamed = await seedNames(owner);
+    const chart = await seedOrg(owner);
     await owner.query('COMMIT');
     if (campaigns) console.log(`Added ${campaigns} demo campaigns.`);
     if (renamed) console.log(`Gave ${renamed} demo accounts their full names.`);
+    if (chart) console.log('Added the demo organisation chart (Settings › Organisation).');
   } catch (error) { await owner.query('ROLLBACK'); throw error; }
   finally { await owner.end(); }
 }

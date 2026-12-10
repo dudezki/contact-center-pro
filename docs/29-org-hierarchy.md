@@ -1,7 +1,8 @@
-# Organisation hierarchy (planned, not built)
+# Organisation hierarchy (Phase 1 built; later phases planned)
 
-**Status:** plan agreed with Lucky on 2026-12-09 and locked. **Nothing here is built.** It was deferred for budget,
-not for design reasons. Read this whole page before starting, and update it if a decision changes.
+**Status:** plan agreed with Lucky on 2026-12-09 and locked. **Phase 1 (data and setup) is built** as PR A of
+docs/30-approval-resolvers.md; see "As built" below for what it covers and where it differs. Phases 2–5 are not
+built. Read this whole page before starting, and update it if a decision changes.
 
 ## Goal
 
@@ -159,6 +160,43 @@ There are no cost centers and no budget ledger. What a unit costs the subscripti
 33. **Visibility: the top-level member of the chart.** The head of the top-level unit (the CEO) sees the per-unit report. No one else sees unit-level spend. Platform admins see workspace totals, as today.
 34. **Currency follows the workspace's setup.** The report displays whatever currency the workspace's setup uses.
 35. **It never touches billing.** Until Stripe billing exists (B-20) the figures are the estimate from `web/plans.ts` placeholder prices, labelled as decision 28 requires ("before tax", "plus usage, billed separately"). Charges and invoices are untouched.
+
+## As built (Phase 1, 2026-12-11)
+
+- **Migration 052** (`db/migrations/052_org_chart.sql`): `org_settings`, `org_levels`, `org_units`, dated
+  `org_unit_heads` (a null head is a vacant post) and `org_placements` (home units), and `org_unit_events`
+  (each unit's history). Row-level security on all six, isolation tests in `db/tests/org_isolation.sql`, and
+  `create_demo_tenant` copies them.
+- **Guards in the database:** a unit can't sit under its own branch (`org_cycle`), must sit on a deeper level than
+  its parent or the same level when that level nests (`org_level_order`), and one root, one executive unit and one
+  default home (General) per workspace. A level a unit uses can't be removed. `memberships.reports_to` can't form a
+  loop. Walks stop after 50 steps.
+- **Functions:** `org_home_unit` (latest placement on or before a date, else General), `org_unit_head`, `org_heads`
+  (the heads above a person as of a date, skipping vacant posts and the person themselves), `org_ensure` (the
+  default chart) and `org_sync_reports_to`.
+- **Defaults for every workspace** (decision 11): `org_ensure` runs in the migration for existing workspaces and on
+  first open for new ones. It applies the Contact center layout, a CEO unit headed by the first admin, a Main office
+  and General, and one "<Manager>'s team" per manager who has reports, with those reports placed in it, so the chart
+  matches today's reporting lines.
+- **Reporting lines follow the chart only after Confirm.** `org_sync_reports_to` runs after every chart write and
+  always checks for loops, but it writes `memberships.reports_to` only once the workspace has confirmed. Until then
+  nothing else in the workspace changes, which keeps the migration inert on the production database.
+- **Screens:** **Settings › Organisation** (not HR, per the approved Figma), for members with `hr_manage` (HR and
+  admins): the steps Layout, Tree (a pan-and-zoom org chart canvas with unit cards and a level editor), Heads,
+  People and Confirm; a unit drawer; and a profile page per unit at `/workspaces/<id>/organisation/<slug>`.
+  Files: `web/OrgSetup.vue`, `web/OrgChartNode.vue`, `web/OrgForms.vue`, `web/OrgUnitProfile.vue`, `server/org.ts`.
+- **API:** `GET /api/tenants/:id/org`, `PUT …/org/layout`, `POST …/org/confirm`, `PUT …/org/placements`,
+  `POST|PATCH|DELETE …/org/levels[/:id]`, `POST …/org/units`, `GET …/org/units/:slug`, `PATCH|DELETE …/org/units/:id`.
+  Every write is audited and sends an `org` live update.
+- **Northstar seed** (`scripts/seed-org.ts`): CEO, Main office, Manila site › Operations (vacant) › Team A › Team Aa
+  (vacant), Cebu site (vacant) and General, placed to match the seeded reporting lines, and left **unconfirmed** so
+  the demo's reporting lines stay as `scripts/seed.ts` sets them. It replaces the default chart once, only while
+  nobody has edited it.
+- **Not built yet:** the getting-started checklist item and banner (decision 12); automatic confirmation at the
+  first locked pay period or trial end (decision 13); the platform-admin layout switch after Confirm (decision 14,
+  refused for everyone today); the subscription estimate at Confirm (decisions 25–28); department codes feeding
+  schedule template codes (docs/30 fix 7); and the sweep that applies future-dated changes to `reports_to` on their
+  day (docs/30 fix 1; until then a future-dated change takes effect on the next chart write).
 
 ## Phases
 

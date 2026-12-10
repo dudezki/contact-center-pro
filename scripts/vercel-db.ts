@@ -51,6 +51,8 @@ if (users) {
   if (icp) console.log(`vercel-db: filled ${icp} demo company details and ideal customer profiles.`);
   // The demo approval setup (migration 048): groups, profiles and switched-off rules, added once.
   if (await (await import('./seed-approvals.ts')).seedApprovals(db)) console.log('vercel-db: added the demo approval profiles.');
+  // The demo organisation chart (migration 052), replacing Northstar's default chart once while nobody has edited it.
+  if (await (await import('./seed-org.ts')).seedOrg(db)) console.log('vercel-db: added the demo organisation chart.');
 }
 await db.end();
 if (users === 0) {
