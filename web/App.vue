@@ -9,7 +9,8 @@ import UiSelect, { type SelectOption } from './UiSelect.vue';
 import CommandCenter from './CommandCenter.vue';
 import AssistantDock from './AssistantDock.vue';
 import ThemeToggle from './ThemeToggle.vue';
-import UserMenu from './UserMenu.vue';
+import UserMenu, { type TimeStatus } from './UserMenu.vue';
+import WorkspaceSwitcher from './WorkspaceSwitcher.vue';
 import Toasts from './Toasts.vue';
 import ConfirmDialog from './ConfirmDialog.vue';
 import { clearToasts, toast } from './toasts';
@@ -541,11 +542,6 @@ function openLink(destination: string) {
   const chat = current.value && destination.match(new RegExp('^/workspaces/' + current.value.id + '/messages/([^/?#]+)$'));
   if (chat) { openChat(decodeURIComponent(chat[1]!)); return; }
   navigate(destination);
-}
-// The sidebar's Messages item opens the contact list, like the header's chat button.
-function showChats() {
-  closeDrawer(false);
-  setTimeout(() => { dms.listOpen = true; });
 }
 
 async function run(work: () => Promise<void>) {
@@ -1401,7 +1397,7 @@ let flyoutCloseTimer = 0;
 const showFlyout = (key: string, target: HTMLElement, options: Partial<Flyout> = {}) =>
   (flyout.value = { key, anchor: target.getBoundingClientRect(), focus: false, pinned: false, ...options });
 function toggleGroup(key: string, event: MouseEvent) {
-  if (!iconRail.value) { groupsOpen.value[key] = !groupsOpen.value[key]; return; }
+  if (!iconRail.value) { const next = openGroup.value === key ? null : key; setOpenGroup(next); if (next) revealGroup(next); return; }
   clearTimeout(flyoutOpenTimer);
   const keyboard = event.detail === 0;
   if (flyout.value?.key === key && (flyout.value.pinned || keyboard)) { flyout.value = null; return; }
@@ -1446,29 +1442,71 @@ const flyoutItems = computed<FlyoutItem[]>(() => current.value && flyoutGroup.va
   ? flyoutGroup.value.items.map((item) => ({ key: item, label: label(item), href: '/workspaces/' + current.value!.id + '/' + item, current: navPage.value === item }))
   : []);
 watch(iconRail, (on) => { if (!on) flyout.value = null; });
-// CRM and contact center operations pages sit under their own sidebar groups. The sidebar lists only the
-// pages in `sections`, which come from the server's role and plan check, so each level sees its own menu:
-// agents their work, managers the floor and campaigns, tenant admins everything plus Members and Settings.
-// Settings is the tenant admin's group; its pages join `items` once they exist, and it stays hidden until then.
-// Campaigns sit between CRM and Operations, because a campaign spans both. Its items are sub-pages of the one
-// campaigns section (section/sub-page), so the group shows when the person may open campaigns at all.
-const navGroups = [
-  { key: 'crm', label: 'CRM', icon: 'crm', items: ['contacts', 'companies', 'prospecting', 'leads'] },
-  { key: 'campaigns', label: 'Campaigns', icon: 'campaigns', items: ['campaigns/inbound', 'campaigns/outbound'] },
-  { key: 'operations', label: 'Operations', icon: 'operations', items: ['calls', 'call-records', 'quality', 'performance'] },
-  { key: 'finance', label: 'Finance', icon: 'finance', items: ['points', 'quotes', 'rules'] },
-  { key: 'hr', label: 'HR', icon: 'hr', items: [...hrSections, 'schedule-templates', 'attendance', 'pay-periods', 'hr-rules'] },
-  { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations', 'approval-rules', 'system-logs'] }
+// The sidebar (docs/10-navigation-by-role.md): a few pinned pages, then groups under category labels, arranged by the
+// work rather than by module. The sidebar lists only the pages in `sections`, which come from the server's role and
+// plan check, so each level sees its own menu; a category shows only when the person has a page in it, and a group
+// left with one page renders as a plain link. Campaign items are sub-pages of the one campaigns section
+// (section/sub-page), so that group shows when the person may open campaigns at all. Messages has no sidebar entry:
+// the chat button in the top bar opens it.
+type NavGroup = { key: string; label: string; icon: string; items: string[] };
+const navPinned = ['command', 'approvals', 'time-clock'];
+const navCategories: { key: string; label: string; groups: NavGroup[] }[] = [
+  { key: 'work', label: 'Work', groups: [
+    { key: 'floor', label: 'Floor', icon: 'calls', items: ['conversations', 'calls', 'call-records'] },
+    { key: 'campaigns', label: 'Campaigns', icon: 'campaigns', items: ['campaigns/inbound', 'campaigns/outbound'] },
+    { key: 'customers', label: 'Customers', icon: 'crm', items: ['contacts', 'companies', 'prospecting', 'leads'] },
+    { key: 'assistants', label: 'Assistants', icon: 'agents', items: ['agents'] }] },
+  { key: 'insights', label: 'Insights', groups: [
+    { key: 'reports', label: 'Reports', icon: 'analytics', items: ['analytics', 'quality', 'performance', 'exports'] }] },
+  { key: 'people', label: 'People', groups: [
+    { key: 'team', label: 'Team', icon: 'members', items: ['members', 'directory', 'teams'] },
+    { key: 'time-pay', label: 'Time & pay', icon: 'schedule', items: ['schedule', 'schedule-templates', 'attendance', 'pay-periods', 'hr-rules'] },
+    { key: 'incentives', label: 'Incentives', icon: 'finance', items: ['points', 'quotes', 'rules'] }] },
+  { key: 'admin', label: 'Admin', groups: [
+    { key: 'settings', label: 'Settings', icon: 'settings', items: ['general', 'integrations', 'approval-rules', 'system-logs'] }] }
 ];
 const navSection = (item: string) => item.split('/')[0]!;
 // A profile page has no sidebar entry of its own: it belongs to Settings › Approvals.
-const grouped = [...navGroups.flatMap((group) => group.items.map(navSection)), 'approval-profiles'];
-const visibleGroups = computed(() => navGroups.map((group) => ({ ...group, items: group.items.filter((item) => sections.value.includes(navSection(item))) }))
-  .filter((group) => group.items.length));
+const grouped = [...navCategories.flatMap((category) => category.groups.flatMap((group) => group.items.map(navSection))), 'approval-profiles'];
+const pinnedItems = computed(() => navPinned.filter((item) => sections.value.includes(item)));
+const visibleCategories = computed(() => navCategories.map((category) => ({ ...category,
+  groups: category.groups.map((group) => ({ ...group, items: group.items.filter((item) => sections.value.includes(navSection(item))) })).filter((group) => group.items.length) }))
+  .filter((category) => category.groups.length));
+// Groups that open a tree (or, in the icon rail, a flyout); a one-page group is a link and is left out.
+const visibleGroups = computed(() => visibleCategories.value.flatMap((category) => category.groups).filter((group) => group.items.length > 1));
 // The sidebar entry for the open page: a campaign's own page marks the list of its direction.
 const navPage = computed(() => section.value === 'approval-profiles' ? 'approval-rules' : section.value !== 'campaigns' ? section.value
   : campaignView.value ? 'campaigns/' + campaignView.value : detail.value ? 'campaigns/' + detail.value.campaign.direction : section.value);
-const groupsOpen = ref<Record<string, boolean>>({ crm: true, campaigns: true, operations: true, finance: true, hr: true, settings: true });
+const holdsCurrent = (group: NavGroup) => group.items.some((item) => item === navPage.value || navSection(item) === section.value);
+// Accordion: one group open at a time, remembered per browser like the rail collapse. Opening a page opens its group.
+const navOpenKey = 'cc:nav-open';
+// My time's status, shared from the header chip (web/MyTimeChip.vue) with the user menu's dot and status row.
+const myTime = ref<TimeStatus | null>(null);
+const openGroup = ref<string | null>(readNavOpen());
+function readNavOpen() { try { return localStorage.getItem(navOpenKey); } catch { return null; } }
+function setOpenGroup(key: string | null) {
+  openGroup.value = key;
+  try { if (key) localStorage.setItem(navOpenKey, key); else localStorage.removeItem(navOpenKey); } catch { /* this page view only */ }
+}
+// Keyed on a string, not the groups array: `sections` is rebuilt whenever the workspace context refreshes, and reacting
+// to that would close the group the person just opened. Only a new page or a different set of groups reopens one.
+watch(() => navPage.value + '|' + visibleGroups.value.map((group) => group.key).join(), () => {
+  const holder = visibleGroups.value.find(holdsCurrent); if (holder) setOpenGroup(holder.key);
+}, { immediate: true });
+// Once the opening animation ends, bring the whole group into view, centred, unless it is already fully visible, so a
+// click near the top never moves the list.
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+function revealGroup(key: string) {
+  window.setTimeout(() => {
+    const group = document.querySelector<HTMLElement>(`.nav-group[data-group="${key}"]`);
+    const list = group?.closest('nav');
+    if (!group || !list || openGroup.value !== key) return;
+    const box = group.getBoundingClientRect(), view = list.getBoundingClientRect();
+    const covered = parseFloat(getComputedStyle(list).scrollPaddingBottom) || 0;
+    if (box.top >= view.top && box.bottom <= view.bottom - covered) return;
+    group.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  }, reducedMotion.matches ? 0 : 210);
+}
 // The plan card is for the people who manage the workspace; other roles cannot change the plan.
 const showPlan = computed(() => !!current.value?.permissions.includes('members'));
 // The plan card can be closed for the rest of the sign-in; signing in again (or out) brings it back.
@@ -1671,28 +1709,37 @@ onBeforeUnmount(() => {
       :role="narrow ? 'dialog' : undefined" :aria-modal="narrow && drawerOpen ? 'true' : undefined" :aria-label="narrow ? 'Menu' : undefined">
       <button v-if="narrow" type="button" class="ghost icon-button drawer-close" aria-label="Close menu" @click="closeDrawer()"><Icon name="close" /></button>
       <a class="wordmark rail-brand" href="/?choose=1" aria-label="Contact Center Pro, choose a workspace" @click.prevent="navigate('/?choose=1')"><BrandLogo /><img class="rail-mark" :src="brandMark" alt="" width="34" height="34" decoding="async"></a>
-      <!-- Workspaces are switched from the user menu at the bottom of the sidebar. -->
+      <WorkspaceSwitcher v-if="current" :workspaces="workspaces.map((item) => ({ id: item.id, name: item.displayName, role: roleLabel(item.role), tone: tone(item.id) }))" :current-id="current.id"
+        @workspace="(id) => navigate('/workspaces/' + id + '/command')" @all="navigate('/?choose=1')" />
       <p v-if="!current" class="rail-scope" :title="iconRail ? 'Platform console' : undefined"><Icon name="platform" /><span class="nav-label">Platform console</span></p>
       <nav v-if="!current" v-overlay-scroll aria-label="Platform">
         <a v-for="page in platformPages" :key="page" :href="platformUrl(page)" :aria-current="view === 'platform' && platformPage === page ? 'page' : undefined"
           @click.prevent="navigate(platformUrl(page))" :title="iconRail ? platformPageLabels[page] : undefined"><Icon :name="platformIcons[page]" /><span class="nav-label">{{ platformPageLabels[page] }}</span></a>
       </nav>
       <nav v-else v-overlay-scroll aria-label="Workspace">
-        <a v-for="item in sections.filter((entry) => !grouped.includes(entry))" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
-          @click.prevent="item === 'messages' ? showChats() : navigate('/workspaces/' + current.id + '/' + item)" :title="iconRail ? label(item) : undefined"><Icon :name="item" /><span class="nav-label">{{ label(item) }}</span><span v-if="item === 'messages' && dms.unread" class="nav-count" :aria-label="dms.unread + ' unread'">{{ dms.unread > 99 ? '99+' : dms.unread }}</span><span v-if="item === 'approvals' && approvalState.toReview" class="nav-count" :aria-label="approvalState.toReview + ' waiting on you'">{{ approvalState.toReview > 99 ? '99+' : approvalState.toReview }}</span></a>
-        <template v-for="group in visibleGroups" :key="group.key">
-        <div class="nav-group">
-          <button type="button" class="nav-group-toggle" :class="{ 'has-current': group.items.some((item) => navSection(item) === section), 'flyout-open': flyout?.key === group.key }"
-            :aria-expanded="iconRail ? flyout?.key === group.key : groupsOpen[group.key]" :aria-controls="group.key + '-menu'" :aria-haspopup="iconRail ? 'menu' : undefined"
-            @click="toggleGroup(group.key, $event)" @pointerenter="hoverGroup(group.key, $event)" @pointerleave="leaveGroup">
-            <Icon :name="group.icon" /><span class="nav-label">{{ group.label }}</span><svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
-          </button>
-          <div v-show="groupsOpen[group.key]" :id="group.key + '-menu'" class="nav-sub">
-            <a v-for="item in group.items" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="navPage === item ? 'page' : undefined"
-              @click.prevent="navigate('/workspaces/' + current.id + '/' + item)">{{ label(item) }}</a>
+        <a v-for="item in pinnedItems" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="section === item ? 'page' : undefined"
+          @click.prevent="navigate('/workspaces/' + current.id + '/' + item)" :title="iconRail ? label(item) : undefined"><Icon :name="item" /><span class="nav-label">{{ label(item) }}</span><span v-if="item === 'approvals' && approvalState.toReview" class="nav-count" :aria-label="approvalState.toReview + ' waiting on you'">{{ approvalState.toReview > 99 ? '99+' : approvalState.toReview }}</span></a>
+        <div v-for="category in visibleCategories" :key="category.key" class="nav-category" role="group" :aria-labelledby="'nav-category-' + category.key">
+          <p :id="'nav-category-' + category.key" class="nav-category-label">{{ category.label }}</p>
+          <template v-for="group in category.groups" :key="group.key">
+          <a v-if="group.items.length === 1" :href="'/workspaces/' + current.id + '/' + group.items[0]" :aria-current="navPage === group.items[0] ? 'page' : undefined"
+            @click.prevent="navigate('/workspaces/' + current.id + '/' + group.items[0])" :title="iconRail ? label(group.items[0]!) : undefined"><Icon :name="group.icon" /><span class="nav-label">{{ label(group.items[0]!) }}</span></a>
+          <div v-else class="nav-group" :class="{ open: openGroup === group.key }" :data-group="group.key">
+            <button type="button" class="nav-group-toggle" :class="{ 'has-current': holdsCurrent(group), 'flyout-open': flyout?.key === group.key }"
+              :aria-expanded="iconRail ? flyout?.key === group.key : openGroup === group.key" :aria-controls="group.key + '-menu'" :aria-haspopup="iconRail ? 'menu' : undefined"
+              @click="toggleGroup(group.key, $event)" @pointerenter="hoverGroup(group.key, $event)" @pointerleave="leaveGroup">
+              <Icon :name="group.icon" /><span class="nav-label">{{ group.label }}</span><span v-if="holdsCurrent(group) && openGroup !== group.key" class="nav-dot" aria-hidden="true"></span><svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" /></svg>
+            </button>
+            <!-- The tree's lines are drawn by CSS on each row (style.css, "Sidebar tree"), so they grow with the open animation. -->
+            <div :id="group.key + '-menu'" class="nav-sub-wrap" :inert="iconRail || openGroup !== group.key">
+              <div class="nav-sub">
+                <a v-for="item in group.items" :key="item" :href="'/workspaces/' + current.id + '/' + item" :aria-current="navPage === item ? 'page' : undefined"
+                  @click.prevent="navigate('/workspaces/' + current.id + '/' + item)">{{ label(item) }}</a>
+              </div>
+            </div>
           </div>
+          </template>
         </div>
-        </template>
         <a v-if="person?.platform.length" href="/platform" class="nav-platform" :title="iconRail ? 'Platform console' : undefined" @click.prevent="navigate('/platform')"><Icon name="platform" /><span class="nav-label">Platform console</span></a>
       </nav>
       <div v-if="current && showPlan && !planHidden" ref="planCard" class="plan-card">
@@ -1705,8 +1752,7 @@ onBeforeUnmount(() => {
         <p v-else class="plan-meta">Every module is included.</p>
       </div>
       <UserMenu v-if="person" :subject="person.subject" :name="person.name" :first-name="person.firstName" :busy="busy" :can-profile="!!current?.permissions.includes('members')"
-        :workspaces="workspaces.map((item) => ({ id: item.id, name: item.displayName, role: roleLabel(item.role), tone: tone(item.id) }))" :current-id="current?.id ?? null"
-        @workspace="(id) => navigate('/workspaces/' + id + '/command')"
+        :role="current ? roleLabel(current.role) : null" :status="current && sections.includes('time-clock') ? myTime : null" @time="navigate(pageUrl('time-clock'))"
         :can-settings="!!current?.permissions.includes('settings')" @profile="openOwnProfile" @settings="navigate('/workspaces/' + current!.id + '/general')" @sign-out="logout" />
     </aside>
     <Teleport to="body">
@@ -1724,12 +1770,12 @@ onBeforeUnmount(() => {
           :aria-expanded="drawerOpen" @click="openDrawer"><Icon name="menu" /></button>
         <template v-if="!current">
           <p class="crumbs"><span>Platform</span><span aria-hidden="true">/</span><span>{{ platformPageLabels[platformPage] }}</span></p>
-          <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ person?.platform.map((item) => platformLabels[item] ?? item).join(' · ') }}</p><ThemeToggle /></div>
+          <div class="head-actions"><p class="role-chip"><span class="dot" aria-hidden="true"></span>{{ person?.platform.map((item) => platformLabels[item] ?? item).join(' · ') }}</p></div>
         </template>
         <template v-else>
         <p class="crumbs"><span>{{ current.displayName }}</span><span aria-hidden="true">/</span><span>{{ label(section) }}</span><template v-if="campaignView"><span aria-hidden="true">/</span><span>{{ label('campaigns/' + campaignView) }}</span></template><template v-if="crumb || detail"><span aria-hidden="true" class="hide-sm">/</span><span class="crumb-item hide-sm">{{ detail ? detail.campaign.name : crumb }}</span></template></p>
-        <!-- One plain row of icon actions (docs/UI-STANDARDS.md, "Top bar"): search, Assistant, dialer, chats, notifications, theme, and My time last, at the far right. -->
-        <div class="head-actions"><p v-if="trialDays !== null" class="role-chip trial-chip" :title="'Trial ends ' + new Date(current.trialEndsAt!).toLocaleDateString()">Trial · {{ trialDays === 1 ? '1 day' : trialDays + ' days' }} left</p><CommandSearch :key="'search-' + current.id" :tenant="current.id" :sections="sections" :pages="searchPages" :url="pageUrl" @navigate="navigate" /><button type="button" class="ghost icon-button head-assistant" aria-label="Assistant" :aria-expanded="section === 'command' ? undefined : showDock && assistant.dock === 'open'" data-tip="Assistant: ask about anything, or about this page" @click="summonAssistant"><Icon name="ai" /></button><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><ThemeToggle /><MyTimeChip v-if="sections.includes('time-clock')" :key="'my-time-' + current.id" :tenant="current.id" :page-url="pageUrl('time-clock')" @navigate="navigate" /></div>
+        <!-- One plain row of icon actions (docs/UI-STANDARDS.md, "Top bar"): search, Assistant, dialer, chats, notifications, and My time last (the theme is in the user menu), at the far right. -->
+        <div class="head-actions"><p v-if="trialDays !== null" class="role-chip trial-chip" :title="'Trial ends ' + new Date(current.trialEndsAt!).toLocaleDateString()">Trial · {{ trialDays === 1 ? '1 day' : trialDays + ' days' }} left</p><CommandSearch :key="'search-' + current.id" :tenant="current.id" :sections="sections" :pages="searchPages" :url="pageUrl" @navigate="navigate" /><button type="button" class="ghost icon-button head-assistant" aria-label="Assistant" :aria-expanded="section === 'command' ? undefined : showDock && assistant.dock === 'open'" data-tip="Assistant: ask about anything, or about this page" @click="summonAssistant"><Icon name="ai" /></button><Dialer :key="'dialer-' + current.id" :tenant="current.id" /><ChatList :tenant="current.id" @navigate="navigate" /><NotificationBell @navigate="openLink" /><MyTimeChip v-if="sections.includes('time-clock')" :key="'my-time-' + current.id" :tenant="current.id" :page-url="pageUrl('time-clock')" @navigate="navigate" @status="(status) => myTime = status" /></div>
         </template>
       </header>
 

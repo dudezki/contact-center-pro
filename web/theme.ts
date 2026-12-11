@@ -34,6 +34,13 @@ export function toggleTheme() {
   apply();
 }
 
+// Light, dark, or null to follow the system again (the user menu's System option clears the saved choice).
+export function setTheme(choice: Theme | null) {
+  theme.choice = choice;
+  try { if (choice) localStorage.setItem(key, choice); else localStorage.removeItem(key); } catch { /* the choice still holds for this visit */ }
+  apply();
+}
+
 export function startTheme() {
   media?.addEventListener('change', (event) => { theme.system = event.matches ? 'dark' : 'light'; apply(); });
   apply();

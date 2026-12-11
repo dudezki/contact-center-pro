@@ -15,7 +15,7 @@ type Now = { state: State; workDate: string; workedMinutes: number; breakMinutes
   shift: { label: string; breakMinutes: number; starts: string; template: { code: string; name: string } | null } | null };
 
 const props = defineProps<{ tenant: string; pageUrl: string }>();
-const emit = defineEmits<{ navigate: [url: string] }>();
+const emit = defineEmits<{ navigate: [url: string]; status: [status: { state: State; worked: string } | null] }>();
 const now = ref<Now | null>(null);
 const open = ref(false);
 const busy = ref(false);
@@ -51,6 +51,9 @@ const short = computed(() => shortWorked(worked.value));
 const long = computed(() => { const m = Math.floor(worked.value); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; });
 const sinceLabel = computed(() => now.value?.since ? new Date(now.value.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
 const label = computed(() => `My time: ${stateLabels[state.value]}, ${long.value} worked today`);
+// The sidebar's user menu shows the same status (web/UserMenu.vue), so it shares this chip's fetch instead of its own.
+watch([state, long], () => emit('status', { state: state.value, worked: long.value }), { immediate: true });
+onBeforeUnmount(() => emit('status', null));
 const lateNote = computed(() => state.value === 'late' ? `Your shift started at ${now.value?.shift?.starts ?? 'its start'}. Clock in now.`
   : state.value === 'absent' ? 'Past the absent time for today’s shift. Clock in if you are working, or file a correction.' : '');
 
