@@ -23,7 +23,7 @@ a one-off copy of these styles; if a shared piece lacks something, extend it in 
 | Long lists | `web/TablePager.vue` under the table (25 rows a page, "Showing 1–25 of 48", Previous/Next) over rows already loaded | Select-all selects the rows on the current page |
 | Row look | Shared `.inbox` CSS: tinted header row, 54px rows, tinted selected rows, row actions as one bordered `.view-actions` group; people get a toned initials avatar (`.person-cell`, `.row-avatar`) | Keep the detail line to one line (it ellipsizes); never let it widen the table |
 | Drawer form fields | `.side-form` labels: "optional" next to the label, 42px fields, `.field-icon` wrapper for a leading icon, help text under the field; footer Cancel then the primary action (brand colour) | Adapted from the "Add contact" spec |
-| Top bar actions and search | One plain row of 32px icon buttons at the right of the top bar, no border or dividers, hover fill only, names in tooltips and aria-labels: Search (`web/CommandSearch.vue`, also Cmd/Ctrl+K; pages plus contacts, leads, campaigns and members from the existing list APIs, so server role checks apply), Assistant, Dialer, Chats, Notifications, Theme (hidden under 560px; the user menu has it), and last, at the far right, My time (`web/MyTimeChip.vue`: clock, status dot and worked time, with a menu) | Adapted from the top nav spec. Add a new header action to this row as an icon, never as a labelled button |
+| Top bar actions and search | One plain row of 32px icon buttons at the right of the top bar, no border or dividers, hover fill only, names in tooltips and aria-labels: Search (`web/CommandSearch.vue`, also Cmd/Ctrl+K; pages plus contacts, leads, campaigns and members from the existing list APIs, so server role checks apply), Assistant, Dialer, Chats, Notifications, and last, at the far right, My time (`web/MyTimeChip.vue`: clock, status dot and worked time, with a menu) | Adapted from the top nav spec. Add a new header action to this row as an icon, never as a labelled button |
 | On/off choice in a form | `web/UiSwitch.vue` (native checkbox, `role="switch"`), several under one legend in `.switch-group` | No tabs, pill groups or big option cards for data entry. A choice among many is a `UiSelect`. Reference: "Who dials" in New campaign (two switches over one `agentMode` field; one always stays on) |
 | Create forms (New contact, New campaign, any "New …") | The shared drawer (`web/QuickView.vue`) with the form's submit and Cancel in its footer (`form="…-create-form"`), or a page of its own when the form is long | Never inline above a list. Reference: New campaign and New contact in `web/App.vue` |
 | Who works a record (people, teams, AI agent) | `web/StaffStack.vue`: a pill of overlapping avatar circles ringed in `--surface`, three then "+N", one button that opens everyone in a popover on the shared surface with a link to where they are changed; `with-agent` tucks it under an AI agent card | Reference: the campaign header. No grid of staff cards on an overview |
@@ -122,8 +122,21 @@ Two tiers, both through `confirmAction` (`web/confirm.ts`). The result afterward
 
 ## Navigation
 
-- **Sidebar by role** (docs/10-navigation-by-role.md). Groups such as CRM and Operations collapse; the brand stays
-  at the top and the nav scrolls between them. The plan card floats over the end of the nav, like a chat composer over
+- **Sidebar by role** (docs/10-navigation-by-role.md). The brand and the workspace row (`web/WorkspaceSwitcher.vue`,
+  the one place to switch workspaces) stay at the top, and the nav scrolls between them and the footer. The nav is a few
+  pinned pages, then groups under category labels (Work, Insights, People, Admin: 11px semibold uppercase, muted, 8%
+  tracking, not focusable). Rail 248 wide with 16 top and 12 side padding; rows 36 (32 for pages in a group, 44 on touch
+  screens); row padding 10, icon 18, icon-label gap 10.
+- **Sidebar groups are an accordion.** One group open at a time; opening a page opens its group; the open group is
+  remembered per browser (`cc:nav-open`). The block animates with `grid-template-rows` 0fr → 1fr over 200ms
+  (`cubic-bezier(.2,0,0,1)`), the closing group at the same time, and the chevron turns 90°; reduced motion makes it
+  instant. When the opened block is not fully visible, the nav scrolls it to the centre once the animation ends. A closed
+  group that holds the open page keeps a coral icon, an ink label and a dot. A closed block is `inert`.
+- **Sidebar tree and current page.** In an open group the trunk runs from under the group icon (x 19) to the last page,
+  and each page has its own elbow with a 6px rounded corner ending where the row starts (x 30; text at 38). Lines are
+  1.25px `--line-strong`; the current page's elbow is 1.75px `--signal`. They are borders on the rows' pseudo-elements
+  (`web/style.css`, "Sidebar tree"), so they need no markup and grow with the animation. A top-level current page has a
+  surface fill, a 1px line, a 3px coral bar and semibold ink; inside a tree the coral elbow replaces the bar. The plan card floats over the end of the nav, like a chat composer over
   its messages: the links scroll on under it, a shade (`--rail-shade`, 30% black in dark mode, faint in light) darkens the
   rail from just above the card to the bottom, and the card's fill and shadow lift it off. App.vue publishes the card's
   height as `--plan-overlap` so the nav can reach under it, keep its last link scrollable clear of it
@@ -138,9 +151,13 @@ Two tiers, both through `confirmAction` (`web/confirm.ts`). The result afterward
   it with focus inside, arrows move, Right opens and Left closes a submenu, Escape returns to the icon. Items with
   `children` open their own flyout beside them, so menus nest to any depth. Phones keep the drawer. Code: `web/App.vue`
   (`railCollapsed`, `.rail-toggle`), `web/style.css` ("Collapsible sidebar").
-- **The user menu is pinned to the bottom of the sidebar** and shows the person's first name (`firstName` from
-  `/api/me`, falling back to the sign-in name). It opens a dropdown with My profile, Workspace settings, the theme
-  switch and Sign out (`web/UserMenu.vue`).
+- **The user menu is pinned to the bottom of the sidebar** (`web/UserMenu.vue`). Its 48px trigger shows a 32px avatar
+  with a My time status dot (green clocked in, amber on break, none otherwise), the person's name, and "Role · status".
+  The status comes from the header's My time chip (`web/MyTimeChip.vue` emits it), so there is no second fetch. The
+  menu opens upward (beside the icon rail when collapsed): who they are (name, sign-in name), their My time status
+  (opens My time), My profile and Workspace settings when the role allows, the theme as a Light · Dark · System
+  segmented row (System clears the saved choice, `setTheme` in `web/theme.ts`; the menu stays open so the change shows),
+  and Sign out. Workspaces are not in it. Keyboard shortcuts and Help join it once they have content.
 - **Overflow tabs go in a More menu.** When tabs do not fit (phones, narrow columns), the extra ones move into a
   "More" or "…" dropdown measured by `ResizeObserver` (`web/OverflowTabs.vue`). Tabs never wrap to a second row
   and never scroll sideways.
@@ -156,7 +173,7 @@ Two tiers, both through `confirmAction` (`web/confirm.ts`). The result afterward
   select options, drawer and window titles, activity feeds, notifications, chat headers, search results, CSV
   exports, aria-labels and assistant answers.
 - Never show a sign-in name (`ns-agent`), a slug or a uuid as a label. Slugs and ids belong in URLs and keys only.
-- The sign-in name appears only where it is the information itself: "Signed in as" in the user menu, the sign-in
+- The sign-in name appears only where it is the information itself: the identity row of the user menu, the sign-in
   column or row on the Members page and member/HR profiles, platform grants (which are keyed by sign-in), and demo
   account lists. Removed people read "Former member".
 - The server returns the name (`name` fields, server/names.ts); the browser never derives a name from a sign-in.

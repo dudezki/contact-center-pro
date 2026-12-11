@@ -9,6 +9,24 @@ const browser = await chromium.launch({
   headless: true
 });
 
+// The sidebar's groups are an accordion (docs/UI-STANDARDS.md): a page inside a closed group is hidden until its group
+// opens, so open the group holding the page first. Pinned pages and one-page groups are plain links.
+async function navLink(page: Page, name: string) {
+  const menu = page.locator('#workspace-menu');
+  await menu.getByRole('navigation', { name: 'Workspace' }).waitFor();
+  const link = menu.getByRole('link', { name, exact: true });
+  // Wait until the entry is rendered (the menu fills in once the workspace context loads), visible or not.
+  await menu.locator('a', { hasText: new RegExp('^' + name + '$') }).first().waitFor({ state: 'attached' });
+  if (await link.count() === 0) {
+    const group = menu.locator('.nav-group').filter({ has: page.locator('.nav-sub a', { hasText: new RegExp('^' + name + '$') }) });
+    if (await group.count()) await group.locator('.nav-group-toggle').click();
+  }
+  return link;
+}
+
+// The workspace row at the top of the sidebar names the workspace this tab is in and the person's role there.
+const inWorkspace = (page: Page, name: string, role: string) => page.locator('.workspace-trigger').filter({ hasText: name }).filter({ hasText: role }).waitFor();
+
 async function login(page: Page, user: string, route = '/login') {
   const account = credentials.find((item) => item.user === user);
   assert.ok(account);
@@ -49,12 +67,12 @@ try {
   await page.goto(origin + '/?choose=1');
   await page.getByRole('heading', { name: 'Your workspaces' }).waitFor();
   await page.getByRole('link', { name: 'Beacon CX' }).click();
-  await page.getByText('Supervisor · Enterprise').waitFor();
+  await inWorkspace(page, 'Beacon CX', 'Supervisor');
   const beacon = new URL(page.url()).pathname;
-  await page.getByRole('link', { name: 'Analytics' }).waitFor();
+  await (await navLink(page, 'Analytics')).waitFor();
   const tab = await desktop.newPage();
   await tab.goto(origin + beacon);
-  await tab.getByText('Supervisor · Enterprise').waitFor();
+  await inWorkspace(tab, 'Beacon CX', 'Supervisor');
   let releaseResponse!: () => void;
   let startDelay!: () => void;
   const delayStarted = new Promise<void>((resolve) => { startDelay = resolve; });
@@ -64,32 +82,34 @@ try {
     await responseDelay;
     await route.fulfill({ json: [{ id: 'stale', status: 'open', queue: 'Old tenant response', subject: 'Old tenant response' }] }).catch(() => {});
   });
-  await page.getByRole('link', { name: 'Conversations' }).click();
+  await (await navLink(page, 'Conversations')).click();
   await delayStarted;
-  // Workspaces are switched from the user menu: left-aligned items, the current workspace checked.
-  await page.locator('.user-trigger').click();
+  // Workspaces are switched from the row at the top of the sidebar: left-aligned items, the current workspace checked.
+  await page.locator('.workspace-trigger').click();
   const atlas = page.getByRole('menuitemradio', { name: /Atlas Support/ });
-  assert.equal(await page.locator('#user-menu [role="menuitemradio"][aria-checked="true"]').count(), 1, 'the current workspace is checked');
+  assert.equal(await page.locator('#workspace-switch-menu [role="menuitemradio"][aria-checked="true"]').count(), 1, 'the current workspace is checked');
   assert.match(await atlas.evaluate((element) => getComputedStyle(element).justifyContent), /start/, 'menu items are left-aligned');
   await atlas.click();
-  await page.getByText('Agent · Starter').waitFor();
+  await inWorkspace(page, 'Atlas Support', 'Agent');
   releaseResponse();
   assert.equal(await page.getByText('Old tenant response').count(), 0);
-  assert.equal(await page.getByRole('link', { name: 'Analytics' }).count(), 0);
-  await tab.getByText('Supervisor · Enterprise').waitFor();
-  await page.getByRole('link', { name: 'Conversations' }).click();
+  assert.equal(await page.locator('#workspace-menu a', { hasText: /^Analytics$/ }).count(), 0);
+  await inWorkspace(tab, 'Beacon CX', 'Supervisor');
+  await (await navLink(page, 'Conversations')).click();
   await page.getByText('Account support').first().waitFor();
   assert.equal(await page.getByText('Priority care').count(), 0);
   assert.equal(await page.locator('main').evaluate((element) => document.activeElement === element), true);
-  await page.getByRole('link', { name: 'Analytics' }).click();
-  await page.getByRole('heading', { name: 'Analytics' }).waitFor();
+  // Atlas is on Starter, which has no Analytics: leave through the pinned Command Center, then come back.
+  await (await navLink(page, 'Command Center')).click();
+  await page.getByRole('heading', { name: 'Command Center' }).waitFor();
   await page.goBack();
   await page.getByRole('heading', { name: 'Conversations' }).waitFor();
-  // The retired Overview page: the sidebar no longer lists it, and its old address lands on Analytics.
+  // The retired Overview page: the sidebar no longer lists it, and its old address lands on Analytics when the role and
+  // plan have it, otherwise on the Command Center (this Starter agent; docs/10-navigation-by-role.md).
   assert.equal(await page.getByRole('link', { name: 'Overview' }).count(), 0);
   await page.goto(page.url().replace(/\/conversations$/, '/overview'));
-  await page.waitForURL(/\/analytics(\?.*)?$/);
-  await page.getByRole('heading', { name: 'Analytics' }).waitFor();
+  await page.waitForURL(/\/command(\?.*)?$/);
+  await page.getByRole('heading', { name: 'Command Center' }).waitFor();
   // Scrollbars stay hidden until the area scrolls, then hide again once it is idle.
   const scrollFlag = () => page.evaluate(() => document.querySelector('.stage')!.classList.contains('cc-scroll-active'));
   await page.setViewportSize({ width: 1440, height: 360 });
@@ -99,15 +119,21 @@ try {
   await page.waitForFunction(() => !document.querySelector('.stage')!.classList.contains('cc-scroll-active'), undefined, { timeout: 3000 });
   await page.locator('.stage').evaluate((element) => element.scrollTo(0, 0));
   await page.setViewportSize({ width: 1440, height: 900 });
-  // The theme switch in the top bar flips light and dark and remembers the choice.
+  // The user menu's theme row sets Light or Dark, remembers it, and System clears the saved choice.
   const surface = () => page.locator('.stage').evaluate((element) => getComputedStyle(element).backgroundColor);
   const light = await surface();
-  await page.getByRole('button', { name: 'Switch to dark mode' }).click();
+  await page.locator('.user-trigger').click();
+  await page.getByRole('menuitemradio', { name: 'Dark' }).click();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
   assert.notEqual(await surface(), light);
   await page.reload();
-  await page.getByRole('button', { name: 'Switch to light mode' }).click();
+  await page.locator('.user-trigger').click();
+  assert.equal(await page.getByRole('menuitemradio', { name: 'Dark' }).getAttribute('aria-checked'), 'true');
+  await page.getByRole('menuitemradio', { name: 'Light' }).click();
   assert.equal(await surface(), light);
+  await page.getByRole('menuitemradio', { name: 'System' }).click();
+  assert.equal(await page.evaluate(() => [document.documentElement.dataset.theme ?? null, localStorage.getItem('cc-theme')]).then(String), ',');
+  await page.keyboard.press('Escape');
 
   const mobile = await browser.newContext({
     viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce'
@@ -155,7 +181,7 @@ try {
   await drawer.waitFor({ state: 'hidden' });
   assert.equal(await small.getByRole('button', { name: 'Open menu' }).evaluate((element) => document.activeElement === element), true);
   await small.getByRole('button', { name: 'Open menu' }).click();
-  await small.getByRole('link', { name: 'Conversations' }).click();
+  await (await navLink(small, 'Conversations')).click();
   await small.getByRole('heading', { name: 'Conversations' }).waitFor();
   assert.equal(await small.getByRole('dialog', { name: 'Menu' }).count(), 0);
   await small.getByText('Account support').first().waitFor();
@@ -169,7 +195,7 @@ try {
   const adminContext = await browser.newContext();
   const admin = await adminContext.newPage();
   await login(admin, 'atlas-admin');
-  await admin.getByRole('link', { name: 'Members' }).click();
+  await (await navLink(admin, 'Members')).click();
   const memberRow = admin.getByRole('row').filter({ hasText: 'atlas-agent' });
   await memberRow.getByRole('checkbox', { name: 'Active' }).uncheck();
   const revokedAt = Date.now();
@@ -199,7 +225,7 @@ try {
   const manager = await managerContext.newPage();
   await login(manager, 'ns-manager');
   await manager.getByRole('heading', { name: 'Command Center' }).waitFor();
-  await manager.getByRole('link', { name: 'Call dashboard' }).click();
+  await (await navLink(manager, 'Call dashboard')).click();
   await manager.getByRole('button', { name: /^Barge into call with/ }).first().click();
   const bargePanel = manager.getByRole('dialog', { name: /call/ });
   await bargePanel.getByText('You’re on this call').waitFor();
@@ -221,7 +247,7 @@ try {
   await manager.keyboard.press('Escape');
   await callDrawer.waitFor({ state: 'hidden' });
   assert.equal(await viewCall.evaluate((element) => document.activeElement === element), true);
-  await manager.getByRole('link', { name: 'Contacts' }).click();
+  await (await navLink(manager, 'Contacts')).click();
   await manager.getByRole('heading', { name: 'Contacts' }).waitFor();
   // Table headers stick under the top bar while the page scrolls. The heading shows before the rows load, so wait for
   // them: scrolling an empty page does nothing and the header stays where it started.
@@ -288,7 +314,7 @@ try {
   if (!await historyButton.evaluate((button) => button === document.activeElement)) throw new Error('Focus did not return to the History button');
   // Enrichment: select contacts, pick Data Hub, review the fields found and apply the empty ones.
   const shots = process.env.CHECK_SHOTS;
-  await manager.getByRole('link', { name: 'Contacts', exact: true }).click();
+  await (await navLink(manager, 'Contacts')).click();
   await manager.getByRole('heading', { name: 'Contacts' }).waitFor();
   const boxes = manager.locator('tbody .check-col input[type=checkbox]');
   for (let index = 0; index < 8; index++) await boxes.nth(index).check();
@@ -356,7 +382,7 @@ try {
   ai.on('pageerror', (error) => failures.push(error.message));
   await login(ai, 'ns-admin');
   await ai.getByRole('heading', { name: 'Command Center' }).waitFor();
-  await ai.getByRole('link', { name: 'Assistants' }).click();
+  await (await navLink(ai, 'Assistants')).click();
   await ai.getByRole('button', { name: 'Edit QA reviewer' }).click();
   await ai.getByRole('textbox', { name: 'General instructions' }).waitFor();
   // Models come from Settings, Integrations; none are saved on a fresh database, so the agent uses the default.
@@ -766,7 +792,7 @@ try {
   reviewer.on('console', (message) => { if (/Content.Security.Policy|Refused to/i.test(message.text())) blocked.push(message.text()); });
   await login(reviewer, 'ns-quality');
   await reviewer.getByRole('heading', { name: 'Command Center' }).waitFor();
-  await reviewer.getByRole('link', { name: 'Quality', exact: true }).click();
+  await (await navLink(reviewer, 'Quality')).click();
   await reviewer.getByRole('button', { name: 'Score Order spotlights for delivery' }).click();
   const scoreDrawer = reviewer.getByRole('dialog', { name: 'Order spotlights for delivery' });
   const reviewTabs = scoreDrawer.getByRole('tablist', { name: 'Review' });
@@ -795,7 +821,7 @@ try {
   recordsPage.on('pageerror', (error) => failures.push(error.message));
   await login(recordsPage, 'ns-manager');
   await recordsPage.getByRole('heading', { name: 'Command Center' }).waitFor();
-  await recordsPage.getByRole('link', { name: 'Call records', exact: true }).click();
+  await (await navLink(recordsPage, 'Call records')).click();
   await recordsPage.getByRole('heading', { name: 'Call records', level: 1 }).waitFor();
   assert.match(recordsPage.url(), /\/call-records$/);
   await recordsPage.locator('.records-table tbody tr').first().waitFor();

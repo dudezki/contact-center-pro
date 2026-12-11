@@ -15,21 +15,35 @@ Signing in, or opening `/`, lands on a Command Center:
 
 The sidebar lists only the pages in `sections`, which come from the `context` endpoint's role and plan check (`server/policy.ts`). The server checks every request again, so the sidebar is a convenience and never an access control.
 
+The sidebar is arranged by the work, not by module (December 2026). A few pages are pinned at the top, then groups sit under category labels. `navCategories` in `web/App.vue` is the source of truth:
+
+| Category | Groups and pages |
+| --- | --- |
+| *(pinned)* | Command Center, Approvals (count of what waits on you), My time |
+| Work | Floor (Conversations, Call dashboard, Call records) · Campaigns (Inbound, Outbound) · Customers (Contacts, Companies, Prospecting, Leads) · Assistants |
+| Insights | Reports (Analytics, Quality, Team performance, Exports) |
+| People | Team (Members, Directory, Teams) · Time & pay (Schedule, Schedule templates, Attendance, Pay periods, HR rules) · Incentives (Agent points, Incentive quotes, Point rules) |
+| Admin | Settings (General, Integrations, Approvals, System Logs) |
+
+Every entry is filtered by `sections`. A category shows only when the person has a page in it, and a group left with one page renders as a plain link with that page's name (an agent sees Reports as a single Quality link, for example). So each level sees its own menu:
+
 | Level | Sidebar |
 | --- | --- |
-| Agent | Command Center, Conversations, Analytics (their own figures), Campaigns: Inbound and Outbound (their own), Operations: Call dashboard, Call records (their own calls), Quality |
-| Quality analyst | Command Center, Conversations, Analytics (scorecards only), Operations: Call dashboard, Call records, Quality |
-| Supervisor | Adds Exports, CRM (read only); Analytics covers their team (docs/25-analytics.md) |
-| Manager | Adds CRM editing, Team performance |
-| Tenant admin | Everything in the plan, Members, the Settings group and the plan card |
+| Agent | Command Center, My time; Floor (their own calls), Campaigns (their own), Assistants; Analytics (their own figures) and Quality under Reports |
+| Quality analyst | Floor, Reports with Analytics (scorecards only) and Quality |
+| Supervisor | Adds Exports and Customers (read only); Analytics covers their team (docs/25-analytics.md) |
+| Manager | Adds Customers editing, Team performance |
+| Tenant admin | Everything in the plan, Team, Settings and the plan card |
+
+Messages has no sidebar entry: the chat button in the top bar opens it. The workspace row at the top of the sidebar (`web/WorkspaceSwitcher.vue`) switches workspaces and links to the full list; the user menu at the bottom no longer lists them.
+
+Groups are an accordion: one open at a time, the group holding the open page opens on navigation, and the open group is remembered per browser as `cc:nav-open` (a group key only). Motion, tree lines and markers are in docs/UI-STANDARDS.md ("Sidebar groups are an accordion", "Sidebar tree and current page").
 
 There is no Overview page any more (December 2026). The `overview` plan module and permission stay: they are the base workspace access that opens the Command Center and Assistants, and `GET /api/tenants/:id/overview` still feeds the Command Center's figures and the assistant's Workload source. The Command Center's live figures and Analytics (docs/25-analytics.md) replaced the page, so `/workspaces/<id>/overview` redirects to Analytics when the role and plan have it, otherwise to the Command Center. On the plan card and the sign-in page the module is named Command Center.
 
 The plan card (plan name, seats, modules outside the plan) shows only to roles that manage members, because no other role can act on it.
 
-The Campaigns group (`navGroups` key `campaigns`) shows whenever `sections` includes `campaigns`. Its items, Inbound and Outbound, are sub-pages of that one section (`campaigns/inbound`, `campaigns/outbound`), so they behave like any group in the expanded sidebar and in the icon-rail flyout, and the top bar search lists them. A campaign's own page marks the list of its direction.
-
-The Settings group (`navGroups` key `settings` in `web/App.vue`) is the tenant admin's. It is empty and hidden until its pages are added to its `items` and returned in `sections` from a server permission.
+The Campaigns group shows whenever `sections` includes `campaigns`. Its items, Inbound and Outbound, are sub-pages of that one section (`campaigns/inbound`, `campaigns/outbound`), so they behave like any group in the expanded sidebar and in the icon-rail flyout, and the top bar search lists them. A campaign's own page marks the list of its direction, and an approval profile marks Settings › Approvals.
 
 ## Platform sidebar
 
