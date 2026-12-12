@@ -56,3 +56,18 @@ A table added later is not copied until it is added to the list in `create_demo_
    SMTP wins when both are set. Without either, every request fails with `email_unavailable` and nothing is kept. A wrong app password logs `email_failed smtp_535`.
 3. Optional: `DEMO_MAX_ACTIVE` (default 10). Each live copy is a full workspace that the call simulator also keeps moving.
 4. Redeploy. The migration runs in the build.
+
+## When the logins do not arrive
+
+The page shows "We could not send the email" (`502 email_failed`) or "Email is not set up" (`503 email_unavailable`), and the copy is removed. The function log (Vercel → Logs, or the error groups) says why, without the recipient:
+
+| Log line | Cause | Fix |
+|---|---|---|
+| `email_failed 403 validation_error check that the domain of EMAIL_FROM (…) is verified in Resend` | `EMAIL_FROM` is on a domain Resend has not verified, or the Resend account is in testing mode. Resend then delivers only to the account owner's own address | In Resend → Domains, add the domain and put its DKIM (`resend._domainkey`) and SPF/MX (`send.`) records at the domain's DNS host; wait for "Verified". Or set `EMAIL_FROM` to a domain that is already verified |
+| `email_failed 403 invalid_api_key check RESEND_API_KEY` / `email_failed 401 …` | The key is wrong or revoked | Create a new key in Resend and replace `RESEND_API_KEY` for Production |
+| `email_failed smtp_535` | Gmail refused the user or app password | Create a new app password for that account; set `SMTP_PASS` (or the shared `GMAIL_APP_PASSWORD`) |
+| `email_unavailable …` | Neither SMTP nor Resend is fully set for this environment | Set one of the two ways above, then redeploy |
+
+Changing an environment variable needs a redeploy before it applies. A request that succeeds only means the provider accepted the message: check the provider's log (Resend → Emails) and the requester's spam folder before looking further.
+
+**2026-12-12, production:** `EMAIL_FROM` was `no-reply@ccpro.app` and `ccpro.app` had no Resend DNS records, so every request ended in `email_failed 403` (seen 2026-12-07). The Gmail variables tried on 2026-12-07 to 12-09 failed with `smtp_535` and are no longer set for Production.
