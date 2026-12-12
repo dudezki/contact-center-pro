@@ -70,4 +70,4 @@ The page shows "We could not send the email" (`502 email_failed`) or "Email is n
 
 Changing an environment variable needs a redeploy before it applies. A request that succeeds only means the provider accepted the message: check the provider's log (Resend → Emails) and the requester's spam folder before looking further.
 
-**2026-12-12, production:** `EMAIL_FROM` was `no-reply@ccpro.app` and `ccpro.app` had no Resend DNS records, so every request ended in `email_failed 403` (seen 2026-12-07). The Gmail variables tried on 2026-12-07 to 12-09 failed with `smtp_535` and are no longer set for Production.
+**History (production):** on 2026-12-07 Resend refused sends from `no-reply@ccpro.app` with `403` (`ccpro.app` is not verified in Resend). The team's shared `GMAIL_USER` and `GMAIL_APP_PASSWORD` were then linked (last changed 2026-12-07 18:20 UTC), so SMTP wins. Gmail still answered `smtp_535` on 2026-12-09 09:36 UTC, on a deployment built after that change. No email errors since then, as of 2026-12-12.
