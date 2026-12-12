@@ -61,12 +61,18 @@ export async function sendEmail(email: Email) {
   }
   const key = process.env.RESEND_API_KEY;
   if (!key) {
-    if (process.env.VERCEL) return reject(503, 'email_unavailable');
+    if (process.env.VERCEL) {
+      console.error('email_unavailable no SMTP_USER/SMTP_PASS (or GMAIL_USER/GMAIL_APP_PASSWORD) and no RESEND_API_KEY');
+      return reject(503, 'email_unavailable');
+    }
     console.info(`email_not_sent (no RESEND_API_KEY): ${email.subject}: ${email.link}`);
     return;
   }
   const from = process.env.EMAIL_FROM;
-  if (!from) return reject(503, 'email_unavailable');
+  if (!from) {
+    console.error('email_unavailable RESEND_API_KEY is set but EMAIL_FROM is not');
+    return reject(503, 'email_unavailable');
+  }
   const base = (process.env.RESEND_BASE_URL ?? 'https://api.resend.com').replace(/\/$/, '');
   const response = await fetch(`${base}/emails`, {
     method: 'POST',
@@ -75,8 +81,23 @@ export async function sendEmail(email: Email) {
     signal: AbortSignal.timeout(10_000)
   }).catch(() => undefined);
   if (!response?.ok) {
-    // The status only: Resend's error body can repeat the recipient.
-    console.error('email_failed', response?.status ?? 'unreachable');
+    console.error('email_failed', ...(response ? await resendFailure(response) : ['unreachable']));
     reject(502, 'email_failed');
   }
 }
+
+// What a refused Resend send logs: the status, Resend's error name (a fixed code such as validation_error or
+// invalid_api_key) and a hint for the usual cause. Never Resend's message: it can repeat the recipient.
+// The common production case is 403 validation_error: EMAIL_FROM is on a domain that is not verified in Resend
+// (or the account is still in testing mode), so Resend delivers only to the account owner's own address.
+export async function resendFailure(response: Response): Promise<(string | number)[]> {
+  const body = await response.json().catch(() => undefined) as { name?: unknown } | undefined;
+  const name = typeof body?.name === 'string' && /^[a-z_]{1,40}$/.test(body.name) ? body.name : undefined;
+  const hint = response.status === 403 && name === 'validation_error'
+    ? `check that the domain of EMAIL_FROM (${senderDomain()}) is verified in Resend`
+    : response.status === 401 || name === 'invalid_api_key' || name === 'missing_api_key' ? 'check RESEND_API_KEY' : undefined;
+  return [response.status, ...(name ? [name] : []), ...(hint ? [hint] : [])];
+}
+
+// Only the domain of the sender, which is ours and public; the mailbox part is not logged.
+const senderDomain = () => /@([^\s<>@]+)>?\s*$/.exec(process.env.EMAIL_FROM ?? '')?.[1]?.toLowerCase() ?? 'unset';
